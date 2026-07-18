@@ -42,6 +42,16 @@ _SENSITIVE_QUERY_RE = re.compile(
     r"(?i)([?&](?:sig|signature|lsig|token|expire|ei|ip|ipbits|source|requiressl|"
     r"xpc|spc|sparams|key|auth|authorization)=)[^&\s]+"
 )
+_ENV_SECRET_RE = re.compile(
+    r"(?i)\b(([A-Z0-9_]*(?:API[_-]?KEY|ACCESS[_-]?KEY|TOKEN|SECRET|PASSWORD|"
+    r"PASSWD)[A-Z0-9_]*)\s*[:=]\s*)[^\s,;]+"
+)
+_URL_CREDENTIAL_RE = re.compile(
+    r"(?i)(https?://)[^:/@\s]+:[^@\s]+@"
+)
+_COOKIE_OPTION_RE = re.compile(
+    r"(?i)(--cookies(?:-from-browser)?(?:=|\s+))(?:\"[^\"]*\"|'[^']*'|\S+)"
+)
 
 
 @dataclass(slots=True)
@@ -255,6 +265,9 @@ def sanitize_log_line(line: str | bytes) -> str:
     text = _AUTH_RE.sub(r"\1[REDACTED]", text)
     text = _COOKIE_RE.sub(r"\1[REDACTED]", text)
     text = _SENSITIVE_QUERY_RE.sub(r"\1[REDACTED]", text)
+    text = _ENV_SECRET_RE.sub(r"\1[REDACTED]", text)
+    text = _URL_CREDENTIAL_RE.sub(r"\1[REDACTED]@", text)
+    text = _COOKIE_OPTION_RE.sub(r"\1[REDACTED]", text)
     return text
 
 

@@ -157,6 +157,12 @@ ApplicationWindow {
                     text: backend.proxyAvailable ? "代理可用" : "代理不可用"
                     statusColor: backend.proxyAvailable ? theme.success : theme.danger
                 }
+                StatusPill {
+                    theme: window.appTheme
+                    visible: backend.toolUpdateService.availableUpdateCount > 0
+                    text: "3 个媒体组件中有 " + backend.toolUpdateService.availableUpdateCount + " 个可更新"
+                    statusColor: theme.warning
+                }
                 ToolButton {
                     text: backend.darkTheme ? "浅色" : "深色"
                     font.pixelSize: 12
@@ -235,18 +241,21 @@ ApplicationWindow {
                         PrimaryButton {
                             theme: window.appTheme
                             text: backend.analysisBusy ? "取消分析" : "分析"
-                            enabled: backend.analysisBusy || urlField.text.trim().length > 0
+                            enabled: !backend.toolUpdateService.updating
+                                && (backend.analysisBusy || urlField.text.trim().length > 0)
                             onClicked: backend.analysisBusy ? backend.cancelAnalysis() : backend.analyze(urlField.text, window.selectedDownloadScope)
                         }
                         PrimaryButton {
                             theme: window.appTheme; primary: true; text: "立即下载"
-                            enabled: !backend.analysisBusy && urlField.text.trim().length > 0
+                            enabled: !backend.toolUpdateService.updating
+                                && !backend.analysisBusy && urlField.text.trim().length > 0
                                 && (window.selectedDownloadScope !== "playlist" || window.analysisMatchesSelection)
                             onClicked: backend.addDownload(urlField.text, true, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text, window.selectedDownloadScope)
                         }
                         PrimaryButton {
                             theme: window.appTheme; text: "加入队列"
-                            enabled: !backend.analysisBusy && urlField.text.trim().length > 0
+                            enabled: !backend.toolUpdateService.updating
+                                && !backend.analysisBusy && urlField.text.trim().length > 0
                                 && (window.selectedDownloadScope !== "playlist" || window.analysisMatchesSelection)
                             onClicked: backend.addDownload(urlField.text, false, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text, window.selectedDownloadScope)
                         }
@@ -345,7 +354,7 @@ ApplicationWindow {
                                 enabled: backend.analysisBusy || !!window.visibleAnalysisResult.title
                                 onClicked: compactAnalysis.open()
                             }
-                            PrimaryButton { theme: window.appTheme; compact: true; text: "全部开始"; onClicked: backend.startAll() }
+                            PrimaryButton { theme: window.appTheme; compact: true; text: "全部开始"; enabled: !backend.toolUpdateService.updating; onClicked: backend.startAll() }
                             PrimaryButton { theme: window.appTheme; compact: true; text: "清理已完成"; onClicked: backend.clearCompleted() }
                         }
 

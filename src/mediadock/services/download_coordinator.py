@@ -89,6 +89,15 @@ class DownloadCoordinator(QObject):
         item = self._downloads.get(str(task_id))
         return bool(item and item.is_running)
 
+    @property
+    def has_active_processes(self) -> bool:
+        """Include asynchronous pause/cancel teardown windows."""
+
+        return bool(
+            self._stopping
+            or any(downloader.is_running for downloader in self._downloads.values())
+        )
+
     def _progress(self, task_id: str, progress: dict[str, Any]) -> None:
         if self._queue is None:
             return

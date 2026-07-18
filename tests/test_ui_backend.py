@@ -82,9 +82,15 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
         root = engine.rootObjects()[0]
         settings_dialog = root.findChild(QObject, "settingsDialog")
         assert settings_dialog is not None
+        settings_navigation = root.findChild(QObject, "settingsNavigation")
+        tool_updates_page = root.findChild(QObject, "toolUpdatesPage")
+        assert settings_navigation is not None
+        assert tool_updates_page is not None
         settings_dialog.open()
+        settings_navigation.setProperty("currentIndex", 4)
         backend.toggleTheme()
         qapp.processEvents()
+        assert tool_updates_page.property("visible") is True
         settings_dialog.close()
 
         backend.addDownload(
@@ -112,6 +118,7 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
         "Cannot call method",
         "Cannot assign",
         "Unable to assign",
+        "Binding loop",
         "unavailable",
     )
     all_messages = warnings + qt_messages
@@ -286,4 +293,28 @@ def test_whole_playlist_requires_matching_scope_analysis(
 
     assert backend.taskModel.rowCount() == 0
     assert "请先按当前下载范围完成分析" in backend.statusMessage
+    backend.prepareExit()
+
+
+def test_media_task_cannot_start_during_tool_update(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    backend._tool_updates._operation = "update"
+
+    backend.addDownload(
+        "https://example.com/video",
+        True,
+        "原始最高",
+        "MKV",
+        str(tmp_path / "视频"),
+        False,
+        "direct",
+        "",
+    )
+    qapp.processEvents()
+
+    assert backend.taskModel.rowCount() == 0
+    assert "媒体工具正在更新" in backend.statusMessage
+    backend._tool_updates._operation = ""
     backend.prepareExit()

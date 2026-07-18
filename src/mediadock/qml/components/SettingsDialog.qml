@@ -77,11 +77,12 @@ Dialog {
 
             ListView {
                 id: nav
+                objectName: "settingsNavigation"
                 Layout.preferredWidth: 172
                 Layout.fillHeight: true
                 clip: true
                 currentIndex: 0
-                model: ["常规", "网络", "Cookie", "高级"]
+                model: ["常规", "网络", "Cookie", "高级", "工具与更新"]
                 Rectangle { anchors.fill: parent; z: -1; color: root.theme.background }
                 delegate: ItemDelegate {
                     id: navDelegate
@@ -213,6 +214,11 @@ Dialog {
                         }
                         Item { Layout.fillHeight: true }
                     }
+                }
+
+                ToolUpdatesPage {
+                    theme: root.theme
+                    service: root.backend.toolUpdateService
                 }
             }
         }

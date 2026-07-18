@@ -46,6 +46,7 @@ from mediadock.services.power_service import KeepAwakeService
 from mediadock.services.settings_service import SettingsService
 from mediadock.services.task_queue import TaskQueue
 from mediadock.services.thumbnail_cache import ThumbnailCache
+from mediadock.services.tool_update_service import ToolUpdateService
 from mediadock.sites import detect_site, inspect_youtube_url
 from mediadock.sites.base import hostname_from_url
 from mediadock.ui.task_model import TaskListModel, format_bytes
@@ -179,6 +180,18 @@ class AppBackend(QObject):
         self._analyzer.analysisCancelled.connect(self._analysis_cancelled)
         self._analyzer.logLine.connect(lambda line: self._log.append(line, level="warning", source="分析"))
 
+        self._tool_updates = ToolUpdateService(
+            self._current_settings,
+            busy_provider=self._media_tools_busy,
+            preference_reader=self._settings_service.get,
+            preference_writer=lambda key, value: self._settings_service.set(
+                key, value, save=True
+            ),
+            parent=self,
+        )
+        self._tool_updates.toastRequested.connect(self.toastRequested.emit)
+        self._tool_updates.operationFinished.connect(self._tool_operation_finished)
+
         self._diagnostics = SystemDiagnostics(self)
         self._diagnostics.completed.connect(self._diagnostics_completed)
         self._thumbnail_cache = ThumbnailCache(str(self._data_dir / "cache"), self)
@@ -215,6 +228,10 @@ class AppBackend(QObject):
     @Property(QObject, constant=True)
     def taskModel(self) -> QObject:
         return self._task_model
+
+    @Property(QObject, constant=True)
+    def toolUpdateService(self) -> QObject:
+        return self._tool_updates
 
     @Property(bool, notify=stateChanged)
     def darkTheme(self) -> bool:
@@ -353,6 +370,18 @@ class AppBackend(QObject):
         restored = len(self._queue.tasks)
         if restored:
             self._status_message = f"已恢复 {restored} 个历史任务；未完成任务保持暂停。"
+        if self._tool_updates.shouldCheckOnStartup:
+            QTimer.singleShot(700, self._tool_updates.detectAll)
+        self.stateChanged.emit()
+
+    def _media_tools_busy(self) -> bool:
+        if self._analyzer.is_running:
+            return True
+        return self._coordinator.has_active_processes
+
+    def _tool_operation_finished(self, operation: str, success: bool) -> None:
+        if success and operation.startswith("update"):
+            self.runDiagnostics()
         self.stateChanged.emit()
 
     @Slot()
@@ -466,6 +495,9 @@ class AppBackend(QObject):
     def _start_analysis(
         self, url: str, *, connectivity_test: str, download_scope: str = ""
     ) -> None:
+        if self._tool_updates.updating:
+            self.toastRequested.emit("媒体工具正在更新，请等待验证完成后再分析", "warning")
+            return
         if self._analysis_busy:
             self.toastRequested.emit("已有分析任务正在运行", "warning")
             return
@@ -627,6 +659,8 @@ class AppBackend(QObject):
     ) -> None:
         url = url.strip()
         try:
+            if immediate and self._tool_updates.updating:
+                raise ValueError("媒体工具正在更新，请稍后再启动任务")
             site = detect_site(url)
             quality = _QUALITY_FROM_LABEL.get(quality_label, QualityPreset.ORIGINAL)
             container = _CONTAINER_FROM_LABEL.get(container_label.lower(), ContainerFormat.MKV)
@@ -742,6 +776,9 @@ class AppBackend(QObject):
 
     @Slot(str)
     def resumeTask(self, task_id: str) -> None:
+        if self._tool_updates.updating:
+            self.toastRequested.emit("媒体工具正在更新，请稍后恢复任务", "warning")
+            return
         if self._coordinator.is_running(task_id):
             self.toastRequested.emit("原进程仍在结束，请稍后再恢复", "warning")
             return
@@ -760,6 +797,9 @@ class AppBackend(QObject):
 
     @Slot(str)
     def retryTask(self, task_id: str) -> None:
+        if self._tool_updates.updating:
+            self.toastRequested.emit("媒体工具正在更新，请稍后重试", "warning")
+            return
         try:
             self._queue.retry(task_id)
         except (KeyError, ValueError) as exc:
@@ -783,6 +823,9 @@ class AppBackend(QObject):
 
     @Slot()
     def startAll(self) -> None:
+        if self._tool_updates.updating:
+            self.toastRequested.emit("媒体工具正在更新，请稍后启动任务", "warning")
+            return
         started = self._queue.pump()
         self._status_message = f"已启动 {len(started)} 个任务" if started else "当前没有可启动的任务"
         self.stateChanged.emit()
@@ -930,6 +973,7 @@ class AppBackend(QObject):
         self._exit_prepared = True
         self._proxy_timer.stop()
         self._analyzer.close()
+        self._tool_updates.close()
         self._queue.shutdown()
         self._coordinator.close()
         self._database.pause_active_tasks()
