@@ -16,6 +16,7 @@ from typing import Any, Mapping, Sequence
 from mediadock.models.enums import (
     ContainerFormat,
     CookieMode,
+    DownloadScope,
     ProxyMode,
     QualityPreset,
     SiteType,
@@ -23,7 +24,7 @@ from mediadock.models.enums import (
 )
 from mediadock.models.settings import AppSettings
 from mediadock.models.task import DownloadTask
-from mediadock.sites import adapter_for_site, detect_site
+from mediadock.sites import adapter_for_site, detect_site, inspect_youtube_url
 from mediadock.sites.base import hostname_from_url, is_safe_http_url, parse_http_url
 
 
@@ -115,6 +116,7 @@ class DownloadOptions:
     archive_path: str | os.PathLike[str] | None = None
     task_kind: TaskKind | str = TaskKind.SINGLE
     is_playlist: bool | None = None
+    download_scope: DownloadScope | str | None = None
     audio_format: str | None = None
     custom_format: str | None = None
     custom_args: Sequence[str] = field(default_factory=tuple)
@@ -136,6 +138,7 @@ class DownloadOptions:
             archive_path=raw.get("archive_path"),
             task_kind=task.kind,
             is_playlist=task.is_playlist,
+            download_scope=raw.get("download_scope"),
             audio_format=raw.get("audio_format"),
             custom_format=raw.get("custom_format"),
             custom_args=raw.get("custom_args", ()),
@@ -226,6 +229,10 @@ def _validate_custom_args(custom_args: Sequence[str]) -> list[str]:
         "--ffmpeg-location",
         "--js-runtimes",
         "--no-js-runtimes",
+        "--no-playlist",
+        "--yes-playlist",
+        "--playlist-items",
+        "-i",
     }
     validated: list[str] = []
     for item in custom_args:
@@ -305,6 +312,30 @@ class CommandBuilder:
             return detected
         return requested_site
 
+    @staticmethod
+    def _youtube_scope(
+        url: str,
+        site: SiteType,
+        requested: DownloadScope | str | None,
+    ) -> DownloadScope | None:
+        if site is not SiteType.YOUTUBE:
+            return None
+        info = inspect_youtube_url(url)
+        if info.is_pure_playlist:
+            return DownloadScope.PLAYLIST
+        if not info.has_video:
+            return DownloadScope.PLAYLIST if info.has_playlist else None
+        if requested is None:
+            return DownloadScope.CURRENT_VIDEO
+        selected = (
+            requested
+            if isinstance(requested, DownloadScope)
+            else DownloadScope(str(requested).lower())
+        )
+        if selected is DownloadScope.PLAYLIST and not info.has_playlist:
+            return DownloadScope.CURRENT_VIDEO
+        return selected
+
     def _routing_and_cookie_args(
         self,
         *,
@@ -353,6 +384,9 @@ class CommandBuilder:
         options = self._normalise_request(request, overrides)
         parse_http_url(options.url)
         site = self._resolve_site(options.url, options.site)
+        download_scope = self._youtube_scope(
+            options.url, site, options.download_scope
+        )
         quality = _coerce_quality(options.quality, self.settings.general.quality)
         container = _coerce_container(
             options.container, self.settings.general.container
@@ -370,6 +404,8 @@ class CommandBuilder:
             cookie_mode=options.cookie_mode,
             cookie_file=options.cookie_file,
         )
+        if download_scope is DownloadScope.CURRENT_VIDEO:
+            arguments.append("--no-playlist")
 
         network = self.settings.network
         if site is SiteType.YOUTUBE:
@@ -482,11 +518,20 @@ class CommandBuilder:
                 arguments.extend(["--merge-output-format", container.value])
 
         task_kind = _coerce_optional_enum(TaskKind, options.task_kind) or TaskKind.SINGLE
-        use_playlist_template = (
-            options.is_playlist
-            if options.is_playlist is not None
-            else task_kind.uses_playlist_template
-        )
+        if download_scope is DownloadScope.CURRENT_VIDEO:
+            task_kind = TaskKind.SINGLE
+        elif download_scope is DownloadScope.PLAYLIST:
+            task_kind = TaskKind.PLAYLIST
+        if download_scope is DownloadScope.CURRENT_VIDEO:
+            use_playlist_template = False
+        elif download_scope is DownloadScope.PLAYLIST:
+            use_playlist_template = True
+        else:
+            use_playlist_template = (
+                options.is_playlist
+                if options.is_playlist is not None
+                else task_kind.uses_playlist_template
+            )
         output_template = (
             PLAYLIST_OUTPUT_TEMPLATE if use_playlist_template else SINGLE_OUTPUT_TEMPLATE
         )
@@ -536,9 +581,11 @@ class CommandBuilder:
         cookie_mode: CookieMode | str | None = None,
         cookie_file: str | os.PathLike[str] | None = None,
         flat_playlist: bool = True,
+        download_scope: DownloadScope | str | None = None,
     ) -> ProcessCommand:
         parse_http_url(url)
         resolved_site = self._resolve_site(url, site)
+        effective_scope = self._youtube_scope(url, resolved_site, download_scope)
         arguments = self._routing_and_cookie_args(
             url=url,
             site=resolved_site,
@@ -547,6 +594,8 @@ class CommandBuilder:
             cookie_mode=cookie_mode,
             cookie_file=cookie_file,
         )
+        if effective_scope is DownloadScope.CURRENT_VIDEO:
+            arguments.append("--no-playlist")
         arguments.extend(
             [
                 "--socket-timeout",

@@ -28,6 +28,7 @@ from mediadock.core.network_checker import NetworkChecker
 from mediadock.models.enums import (
     ContainerFormat,
     CookieMode,
+    DownloadScope,
     ProxyMode,
     QualityPreset,
     SiteType,
@@ -45,7 +46,7 @@ from mediadock.services.power_service import KeepAwakeService
 from mediadock.services.settings_service import SettingsService
 from mediadock.services.task_queue import TaskQueue
 from mediadock.services.thumbnail_cache import ThumbnailCache
-from mediadock.sites import detect_site
+from mediadock.sites import detect_site, inspect_youtube_url
 from mediadock.sites.base import hostname_from_url
 from mediadock.ui.task_model import TaskListModel, format_bytes
 
@@ -186,6 +187,7 @@ class AppBackend(QObject):
         self._analysis_busy = False
         self._analysis_result: dict[str, Any] = {}
         self._analysis_url = ""
+        self._analysis_scope = ""
         self._analysis_thumbnail_source = ""
         self._connectivity_test = ""
         self._proxy_available = False
@@ -404,6 +406,47 @@ class AppBackend(QObject):
         except (TypeError, ValueError):
             return "generic"
 
+    @Slot(str, result="QVariantMap")
+    def youtubeUrlInfo(self, url: str) -> dict[str, Any]:
+        try:
+            if detect_site(url) is not SiteType.YOUTUBE:
+                raise ValueError
+            info = inspect_youtube_url(url)
+        except (TypeError, ValueError):
+            return {
+                "isYouTube": False,
+                "hasVideo": False,
+                "hasPlaylist": False,
+                "isPurePlaylist": False,
+                "isMix": False,
+                "defaultScope": "",
+            }
+        return {
+            "isYouTube": True,
+            "hasVideo": info.has_video,
+            "hasPlaylist": info.has_playlist,
+            "isPurePlaylist": info.is_pure_playlist,
+            "isMix": info.is_mix,
+            "videoId": info.video_id,
+            "playlistId": info.playlist_id,
+            "defaultScope": info.default_scope.value,
+        }
+
+    @staticmethod
+    def _youtube_download_scope(url: str, requested: str = "") -> DownloadScope:
+        info = inspect_youtube_url(url)
+        if info.is_pure_playlist or not info.has_video:
+            return DownloadScope.PLAYLIST
+        if not requested:
+            return DownloadScope.CURRENT_VIDEO
+        try:
+            selected = DownloadScope(requested)
+        except ValueError:
+            selected = DownloadScope.CURRENT_VIDEO
+        if selected is DownloadScope.PLAYLIST and not info.has_playlist:
+            return DownloadScope.CURRENT_VIDEO
+        return selected
+
     @Slot()
     def requestPaste(self) -> None:
         clipboard: QClipboard = QGuiApplication.clipboard()
@@ -414,10 +457,15 @@ class AppBackend(QObject):
             self.toastRequested.emit("剪贴板中没有文本链接", "warning")
 
     @Slot(str)
-    def analyze(self, url: str) -> None:
-        self._start_analysis(url.strip(), connectivity_test="")
+    @Slot(str, str)
+    def analyze(self, url: str, download_scope: str = "") -> None:
+        self._start_analysis(
+            url.strip(), connectivity_test="", download_scope=download_scope
+        )
 
-    def _start_analysis(self, url: str, *, connectivity_test: str) -> None:
+    def _start_analysis(
+        self, url: str, *, connectivity_test: str, download_scope: str = ""
+    ) -> None:
         if self._analysis_busy:
             self.toastRequested.emit("已有分析任务正在运行", "warning")
             return
@@ -434,16 +482,25 @@ class AppBackend(QObject):
                 self.stateChanged.emit()
                 self.toastRequested.emit("代理不可用，YouTube 任务已进入等待网络状态", "warning")
                 return
-            command = CommandBuilder(self._settings_model).build_analysis_process_command(url, site=site)
+            effective_scope = ""
+            if site is SiteType.YOUTUBE:
+                effective_scope = self._youtube_download_scope(
+                    url, download_scope
+                ).value
+            command = CommandBuilder(self._settings_model).build_analysis_process_command(
+                url, site=site, download_scope=effective_scope or None
+            )
             self._analysis_result = {}
             self._analysis_thumbnail_source = ""
             self._analysis_url = url
+            self._analysis_scope = effective_scope
             self._connectivity_test = connectivity_test
             self._analyzer.yt_dlp_path = command.program
             self._analyzer.analyze(url, command=command, timeout_ms=90_000)
         except (TypeError, ValueError, OSError) as exc:
             self._analysis_result = {}
             self._analysis_url = ""
+            self._analysis_scope = ""
             self._analysis_thumbnail_source = ""
             self._status_message = f"无法开始分析：{exc}"
             self._log.append(str(exc), level="warning", source="分析")
@@ -468,6 +525,19 @@ class AppBackend(QObject):
             normalized_site = detect_site(self._analysis_url).value
         except (TypeError, ValueError):
             normalized_site = "generic"
+        effective_scope = self._analysis_scope
+        if normalized_site == SiteType.YOUTUBE.value and not effective_scope:
+            effective_scope = self._youtube_download_scope(self._analysis_url).value
+        if effective_scope == DownloadScope.CURRENT_VIDEO.value:
+            media_type = "single"
+            video_count = 1
+        else:
+            video_count = int(result.get("video_count") or 1)
+            if effective_scope == DownloadScope.PLAYLIST.value and media_type in {
+                "single",
+                "video",
+            }:
+                media_type = "playlist"
         display_type = {
             "single": "单视频",
             "video": "单视频",
@@ -477,12 +547,22 @@ class AppBackend(QObject):
         }.get(media_type, media_type)
         self._analysis_result = {
             **result,
+            "sourceUrl": self._analysis_url,
+            "media_type": media_type,
+            "video_count": video_count,
             "site": normalized_site,
             "siteName": _SITE_NAMES.get(normalized_site, "通用站点"),
             "uploader": result.get("author") or "",
             "durationText": _duration_text(result.get("duration")),
-            "videoCount": int(result.get("video_count") or 1),
+            "videoCount": video_count,
+            "estimatedCount": video_count,
             "mediaType": display_type,
+            "downloadScope": effective_scope,
+            "downloadScopeLabel": (
+                "整个播放列表"
+                if effective_scope == DownloadScope.PLAYLIST.value
+                else "仅当前视频"
+            ),
             "maxResolution": f"{int(max_resolution)}p" if max_resolution else "未知",
             "loginRequired": bool(result.get("requires_login")),
         }
@@ -508,6 +588,7 @@ class AppBackend(QObject):
         self._analysis_busy = False
         self._analysis_result = {}
         self._analysis_url = ""
+        self._analysis_scope = ""
         self._analysis_thumbnail_source = ""
         self._status_message = message
         self._log.append(raw or message, level="error", source="分析")
@@ -519,6 +600,7 @@ class AppBackend(QObject):
         self._analysis_busy = False
         self._analysis_result = {}
         self._analysis_url = ""
+        self._analysis_scope = ""
         self._analysis_thumbnail_source = ""
         self._status_message = "分析已取消"
         self._connectivity_test = ""
@@ -530,6 +612,7 @@ class AppBackend(QObject):
             self.stateChanged.emit()
 
     @Slot(str, bool, str, str, str, bool, str, str)
+    @Slot(str, bool, str, str, str, bool, str, str, str)
     def addDownload(
         self,
         url: str,
@@ -540,6 +623,7 @@ class AppBackend(QObject):
         force_direct: bool,
         generic_route: str,
         custom_format: str,
+        download_scope: str = "",
     ) -> None:
         url = url.strip()
         try:
@@ -566,12 +650,45 @@ class AppBackend(QObject):
                     self._settings_service.save_model(settings)
 
             cookie_mode = settings.cookies.mode_for(site, hostname)
-            matching_analysis = self._analysis_result if self._analysis_url == url else {}
+            effective_scope = ""
+            youtube_info = None
+            if site is SiteType.YOUTUBE:
+                youtube_info = inspect_youtube_url(url)
+                effective_scope = self._youtube_download_scope(
+                    url, download_scope
+                ).value
+            matching_analysis = (
+                self._analysis_result
+                if self._analysis_url == url
+                and (
+                    site is not SiteType.YOUTUBE
+                    or self._analysis_scope == effective_scope
+                )
+                else {}
+            )
+            if (
+                effective_scope == DownloadScope.PLAYLIST.value
+                and not matching_analysis
+            ):
+                raise ValueError("下载整个播放列表前，请先按当前下载范围完成分析")
             media_type = str(matching_analysis.get("media_type") or "single")
-            try:
-                kind = TaskKind(media_type)
-            except ValueError:
-                kind = TaskKind.PLAYLIST if int(matching_analysis.get("video_count") or 1) > 1 else TaskKind.SINGLE
+            if effective_scope == DownloadScope.CURRENT_VIDEO.value:
+                kind = TaskKind.SINGLE
+                total_items = 1
+            elif effective_scope == DownloadScope.PLAYLIST.value:
+                try:
+                    kind = TaskKind(media_type)
+                except ValueError:
+                    kind = TaskKind.PLAYLIST
+                if kind is TaskKind.SINGLE:
+                    kind = TaskKind.PLAYLIST
+                total_items = int(matching_analysis.get("video_count") or 1)
+            else:
+                try:
+                    kind = TaskKind(media_type)
+                except ValueError:
+                    kind = TaskKind.PLAYLIST if int(matching_analysis.get("video_count") or 1) > 1 else TaskKind.SINGLE
+                total_items = int(matching_analysis.get("video_count") or 1)
             task = DownloadTask(
                 url=url,
                 site=site,
@@ -584,7 +701,7 @@ class AppBackend(QObject):
                 cookie_mode=cookie_mode,
                 cookie_file=settings.cookies.cookie_file,
                 kind=kind,
-                total_items=int(matching_analysis.get("video_count") or 1),
+                total_items=total_items,
                 output_path=output_directory,
                 raw_options={
                     "proxy_url": settings.network.youtube_proxy,
@@ -593,12 +710,22 @@ class AppBackend(QObject):
                     "archive_path": settings.advanced.archive_path(site),
                     "custom_format": custom_format.strip(),
                     "audio_format": container.value if quality is QualityPreset.AUDIO_ONLY and container in {ContainerFormat.M4A, ContainerFormat.MP3} else None,
+                    "download_scope": effective_scope or None,
                 },
             )
             snapshot = self._queue.enqueue(task, start=bool(immediate))
             action = "已开始调度" if immediate else "已加入队列"
             self._status_message = f"{action}：{snapshot.get('title') or hostname}"
             self.toastRequested.emit(self._status_message, "info")
+            if (
+                youtube_info is not None
+                and youtube_info.is_mix
+                and effective_scope == DownloadScope.PLAYLIST.value
+            ):
+                self.toastRequested.emit(
+                    "这是 YouTube 自动生成的动态合辑，条目数量可能很多并会随时间变化。",
+                    "warning",
+                )
             self.stateChanged.emit()
         except (TypeError, ValueError, OSError, UnsafeCustomArgumentError) as exc:
             self._status_message = f"无法添加任务：{exc}"

@@ -90,7 +90,8 @@ SectionCard {
                 model: [
                     {label: "类型", value: root.result && root.result.mediaType ? root.result.mediaType : "—"},
                     {label: "时长", value: root.result && root.result.durationText ? root.result.durationText : "—"},
-                    {label: "视频数量", value: root.result && root.result.videoCount ? String(root.result.videoCount) : "1"},
+                    {label: "预计条目数量", value: root.result && root.result.estimatedCount ? String(root.result.estimatedCount) : "—"},
+                    {label: "下载范围", value: root.result && root.result.downloadScopeLabel ? root.result.downloadScopeLabel : "待选择"},
                     {label: "最高分辨率", value: root.result && root.result.maxResolution ? root.result.maxResolution : "待分析"},
                     {label: "登录状态", value: root.result && root.result.loginRequired ? "可能需要登录" : "未检测到要求"},
                     {label: "提取器", value: root.result && root.result.extractor ? root.result.extractor : "—"}

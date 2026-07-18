@@ -6,6 +6,7 @@ import "themes"
 
 ApplicationWindow {
     id: window
+    required property var backend
     width: Math.min(1360, Screen.desktopAvailableWidth > 0 ? Screen.desktopAvailableWidth : 1360)
     height: Math.min(860, Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight : 860)
     minimumWidth: 680
@@ -14,9 +15,22 @@ ApplicationWindow {
     title: "MediaDock"
     color: theme.background
 
-    Theme { id: theme; dark: backend.darkTheme }
+    Theme { id: theme; dark: window.backend.darkTheme }
     readonly property var appTheme: theme
-    readonly property var appBackend: backend
+    readonly property var appBackend: window.backend
+    property var youtubeContext: ({})
+    property string selectedDownloadScope: ""
+
+    readonly property bool analysisMatchesSelection:
+        backend.analysisResult.sourceUrl === urlField.text.trim()
+        && backend.analysisResult.downloadScope === selectedDownloadScope
+    readonly property var visibleAnalysisResult:
+        analysisMatchesSelection ? backend.analysisResult : ({})
+
+    function refreshUrlContext() {
+        youtubeContext = window.backend.youtubeUrlInfo(urlField.text)
+        selectedDownloadScope = youtubeContext.defaultScope || ""
+    }
 
     palette.window: theme.background
     palette.windowText: theme.text
@@ -47,6 +61,7 @@ ApplicationWindow {
 
     SettingsDialog {
         id: settingsDialog
+        objectName: "settingsDialog"
         theme: window.appTheme
         backend: window.appBackend
     }
@@ -63,7 +78,7 @@ ApplicationWindow {
         background: Rectangle { color: theme.surface; radius: theme.radiusLarge; border.width: 1; border.color: theme.border }
         contentItem: AnalysisCard {
             theme: window.appTheme
-            result: backend.analysisResult
+            result: window.visibleAnalysisResult
             busy: backend.analysisBusy
         }
     }
@@ -184,7 +199,7 @@ ApplicationWindow {
 
             SectionCard {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 166
+                Layout.preferredHeight: mixWarning.visible ? 218 : 190
                 theme: window.appTheme
 
                 ColumnLayout {
@@ -206,7 +221,8 @@ ApplicationWindow {
                             placeholderTextColor: theme.subtle
                             selectByMouse: true
                             inputMethodHints: Qt.ImhUrlCharactersOnly
-                            onAccepted: backend.analyze(urlField.text)
+                            onTextChanged: window.refreshUrlContext()
+                            onAccepted: backend.analyze(urlField.text, window.selectedDownloadScope)
                             background: Rectangle {
                                 radius: theme.radius
                                 color: theme.surface
@@ -220,17 +236,19 @@ ApplicationWindow {
                             theme: window.appTheme
                             text: backend.analysisBusy ? "取消分析" : "分析"
                             enabled: backend.analysisBusy || urlField.text.trim().length > 0
-                            onClicked: backend.analysisBusy ? backend.cancelAnalysis() : backend.analyze(urlField.text)
+                            onClicked: backend.analysisBusy ? backend.cancelAnalysis() : backend.analyze(urlField.text, window.selectedDownloadScope)
                         }
                         PrimaryButton {
                             theme: window.appTheme; primary: true; text: "立即下载"
                             enabled: !backend.analysisBusy && urlField.text.trim().length > 0
-                            onClicked: backend.addDownload(urlField.text, true, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text)
+                                && (window.selectedDownloadScope !== "playlist" || window.analysisMatchesSelection)
+                            onClicked: backend.addDownload(urlField.text, true, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text, window.selectedDownloadScope)
                         }
                         PrimaryButton {
                             theme: window.appTheme; text: "加入队列"
                             enabled: !backend.analysisBusy && urlField.text.trim().length > 0
-                            onClicked: backend.addDownload(urlField.text, false, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text)
+                                && (window.selectedDownloadScope !== "playlist" || window.analysisMatchesSelection)
+                            onClicked: backend.addDownload(urlField.text, false, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text, window.selectedDownloadScope)
                         }
                     }
 
@@ -269,6 +287,32 @@ ApplicationWindow {
                         }
                         Text { text: backend.diskFreeText || "磁盘容量待检测"; color: theme.muted; font.pixelSize: 11 }
                     }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: window.youtubeContext.isYouTube === true
+                        Text { text: "下载范围"; color: theme.muted; font.pixelSize: 12 }
+                        ComboBox {
+                            id: scopeCombo
+                            objectName: "downloadScopeCombo"
+                            Layout.preferredWidth: 150
+                            model: ["仅当前视频", "整个播放列表"]
+                            property var values: ["current_video", "playlist"]
+                            currentIndex: window.selectedDownloadScope === "playlist" ? 1 : 0
+                            enabled: window.youtubeContext.hasVideo && window.youtubeContext.hasPlaylist
+                            onActivated: window.selectedDownloadScope = values[currentIndex]
+                        }
+                        Text {
+                            id: mixWarning
+                            Layout.fillWidth: true
+                            visible: window.youtubeContext.isMix === true && window.selectedDownloadScope === "playlist"
+                            text: "这是 YouTube 自动生成的动态合辑，条目数量可能很多并会随时间变化。"
+                            color: theme.warning
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                        }
+                        Item { Layout.fillWidth: !mixWarning.visible }
+                    }
                 }
             }
 
@@ -298,7 +342,7 @@ ApplicationWindow {
                                 compact: true
                                 visible: window.compactMode
                                 text: "分析详情"
-                                enabled: backend.analysisBusy || !!backend.analysisResult.title
+                                enabled: backend.analysisBusy || !!window.visibleAnalysisResult.title
                                 onClicked: compactAnalysis.open()
                             }
                             PrimaryButton { theme: window.appTheme; compact: true; text: "全部开始"; onClicked: backend.startAll() }
@@ -361,7 +405,7 @@ ApplicationWindow {
                     Layout.maximumWidth: 420
                     Layout.fillHeight: true
                     theme: window.appTheme
-                    result: backend.analysisResult
+                    result: window.visibleAnalysisResult
                     busy: backend.analysisBusy
                 }
             }
@@ -425,9 +469,12 @@ ApplicationWindow {
         }
     }
 
-    Component.onCompleted: backend.uiReady()
+    Component.onCompleted: {
+        window.refreshUrlContext()
+        window.backend.uiReady()
+    }
     onClosing: function(close) {
-        backend.prepareExit()
+        window.backend.prepareExit()
         close.accepted = true
     }
 }

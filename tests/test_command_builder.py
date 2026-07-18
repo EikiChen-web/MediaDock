@@ -273,3 +273,70 @@ def test_url_is_always_last_and_not_shell_quoted(settings: AppSettings) -> None:
     command = CommandBuilder(settings).build(url)
     assert command[-2:] == ["--", url]
     assert '"' not in command[-1]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://youtu.be/QJHqqXpmH_I",
+        "https://youtu.be/QJHqqXpmH_I?list=PL123",
+        "https://www.youtube.com/watch?v=QJHqqXpmH_I",
+        "https://www.youtube.com/watch?v=QJHqqXpmH_I&list=PL123",
+        "https://music.youtube.com/watch?v=QJHqqXpmH_I&list=RDQJHqqXpmH_I",
+    ],
+)
+def test_youtube_video_urls_default_to_current_video(
+    settings: AppSettings, url: str
+) -> None:
+    assert "--no-playlist" in CommandBuilder(settings).build(url)
+
+
+def test_pure_youtube_playlist_does_not_force_current_video(
+    settings: AppSettings,
+) -> None:
+    command = CommandBuilder(settings).build(
+        "https://www.youtube.com/playlist?list=PL123"
+    )
+
+    assert "--no-playlist" not in command
+
+
+def test_explicit_whole_playlist_scope_overrides_video_url_default(
+    settings: AppSettings,
+) -> None:
+    command = CommandBuilder(settings).build(
+        "https://youtu.be/QJHqqXpmH_I?list=RDQJHqqXpmH_I",
+        download_scope="playlist",
+    )
+
+    assert "--no-playlist" not in command
+    assert argument_value(command, "-o") == PLAYLIST_OUTPUT_TEMPLATE
+
+
+def test_download_scope_has_priority_over_stale_playlist_flag(
+    settings: AppSettings,
+) -> None:
+    playlist = CommandBuilder(settings).build(
+        "https://youtu.be/QJHqqXpmH_I?list=PL123",
+        download_scope="playlist",
+        is_playlist=False,
+    )
+    current = CommandBuilder(settings).build(
+        "https://youtu.be/QJHqqXpmH_I?list=PL123",
+        download_scope="current_video",
+        is_playlist=True,
+    )
+
+    assert argument_value(playlist, "-o") == PLAYLIST_OUTPUT_TEMPLATE
+    assert argument_value(current, "-o") == SINGLE_OUTPUT_TEMPLATE
+
+
+def test_explicit_current_video_scope_adds_no_playlist_to_analysis(
+    settings: AppSettings,
+) -> None:
+    command = CommandBuilder(settings).build_analysis_command(
+        "https://www.youtube.com/watch?v=QJHqqXpmH_I&list=PL123",
+        download_scope="current_video",
+    )
+
+    assert "--no-playlist" in command

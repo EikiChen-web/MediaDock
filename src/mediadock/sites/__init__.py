@@ -12,7 +12,7 @@ from mediadock.models.enums import SiteType
 from .base import InvalidUrlError, SiteAdapter, SitePolicy, parse_http_url
 from .bilibili import BilibiliAdapter
 from .generic import GenericAdapter
-from .youtube import YouTubeAdapter
+from .youtube import YouTubeAdapter, YouTubeUrlInfo, inspect_youtube_url
 
 
 YOUTUBE_ADAPTER = YouTubeAdapter()
@@ -66,9 +66,11 @@ __all__ = [
     "SiteAdapter",
     "SitePolicy",
     "YouTubeAdapter",
+    "YouTubeUrlInfo",
     "adapter_for_site",
     "adapter_for_url",
     "detect_site",
     "detect_site_type",
     "get_site_adapter",
+    "inspect_youtube_url",
 ]

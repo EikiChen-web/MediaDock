@@ -7,13 +7,20 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-from PySide6.QtCore import QCoreApplication, Qt, QTimer, QUrl
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer, QUrl
 from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QIcon
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication
 
 from mediadock.ui.backend import AppBackend
+
+
+def dispose_qml_engine(engine: QQmlApplicationEngine) -> None:
+    """Synchronously finish QML deferred deletion while dependencies are alive."""
+
+    engine.deleteLater()
+    QCoreApplication.sendPostedEvents(engine, QEvent.Type.DeferredDelete)
 
 
 def package_root() -> Path:
@@ -70,11 +77,12 @@ def run_application(
     engine.warnings.connect(
         lambda warnings: [print(warning.toString(), file=sys.stderr) for warning in warnings]
     )
-    engine.rootContext().setContextProperty("backend", backend)
+    engine.setInitialProperties({"backend": backend})
     qml_path = package_root() / "qml" / "Main.qml"
     engine.load(QUrl.fromLocalFile(str(qml_path)))
     if not engine.rootObjects():
         backend.prepareExit()
+        dispose_qml_engine(engine)
         return 2
 
     app.aboutToQuit.connect(backend.prepareExit)
@@ -91,7 +99,15 @@ def run_application(
         QTimer.singleShot(1800, capture_and_quit)
     elif smoke_test:
         QTimer.singleShot(1800, app.quit)
-    return app.exec()
+    try:
+        exit_code = app.exec()
+    finally:
+        # QQmlContext does not own Python context objects.  Destroy the engine
+        # first, while backend/taskModel are still strongly referenced, so QML
+        # bindings cannot be reevaluated against a null context during shutdown.
+        backend.prepareExit()
+        dispose_qml_engine(engine)
+    return exit_code
 
 
-__all__ = ["package_root", "run_application"]
+__all__ = ["dispose_qml_engine", "package_root", "run_application"]

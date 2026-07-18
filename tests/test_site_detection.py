@@ -11,6 +11,7 @@ from mediadock.sites import (
     YouTubeAdapter,
     detect_site,
     get_site_adapter,
+    inspect_youtube_url,
 )
 from mediadock.sites.base import hostname_from_url, is_safe_http_url
 
@@ -86,3 +87,68 @@ def test_generic_domain_route_is_remembered() -> None:
     settings.network.domain_routes["media.example"] = ProxyMode.PROXY.value
     policy = GenericAdapter().policy(settings, "media.example")
     assert policy.proxy_mode is ProxyMode.PROXY
+
+
+@pytest.mark.parametrize(
+    ("url", "video_id", "playlist_id", "is_pure_playlist", "is_mix", "default_scope"),
+    [
+        ("https://youtu.be/QJHqqXpmH_I", "QJHqqXpmH_I", "", False, False, "current_video"),
+        (
+            "https://youtu.be/QJHqqXpmH_I?list=PL123",
+            "QJHqqXpmH_I",
+            "PL123",
+            False,
+            False,
+            "current_video",
+        ),
+        (
+            "https://www.youtube.com/watch?v=QJHqqXpmH_I",
+            "QJHqqXpmH_I",
+            "",
+            False,
+            False,
+            "current_video",
+        ),
+        (
+            "https://music.youtube.com/watch?v=QJHqqXpmH_I&list=PL456",
+            "QJHqqXpmH_I",
+            "PL456",
+            False,
+            False,
+            "current_video",
+        ),
+        (
+            "https://youtu.be/QJHqqXpmH_I?list=RDQJHqqXpmH_I",
+            "QJHqqXpmH_I",
+            "RDQJHqqXpmH_I",
+            False,
+            True,
+            "current_video",
+        ),
+        (
+            "https://www.youtube.com/playlist?list=PL789",
+            "",
+            "PL789",
+            True,
+            False,
+            "playlist",
+        ),
+    ],
+)
+def test_youtube_url_download_context(
+    url: str,
+    video_id: str,
+    playlist_id: str,
+    is_pure_playlist: bool,
+    is_mix: bool,
+    default_scope: str,
+) -> None:
+    info = inspect_youtube_url(url)
+
+    assert info.video_id == video_id
+    assert info.playlist_id == playlist_id
+    assert info.has_video is bool(video_id)
+    assert info.has_playlist is bool(playlist_id)
+    assert info.is_pure_playlist is is_pure_playlist
+    assert info.is_mix is is_mix
+    assert info.default_scope.value == default_scope

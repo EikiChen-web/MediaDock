@@ -108,6 +108,13 @@ class TaskKind(StringEnum):
         return self is not TaskKind.SINGLE
 
 
+class DownloadScope(StringEnum):
+    """The user-selected extent of a YouTube URL containing a video."""
+
+    CURRENT_VIDEO = "current_video"
+    PLAYLIST = "playlist"
+
+
 class Theme(StringEnum):
     DARK = "dark"
     LIGHT = "light"
@@ -130,6 +137,7 @@ __all__ = [
     "Container",
     "ContainerFormat",
     "CookieMode",
+    "DownloadScope",
     "LogLevel",
     "ProxyMode",
     "Quality",
