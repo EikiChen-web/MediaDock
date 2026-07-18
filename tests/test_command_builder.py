@@ -1,0 +1,275 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from mediadock.core.command_builder import (
+    AFTER_MOVE_TEMPLATE,
+    BEFORE_DOWNLOAD_TEMPLATE,
+    PLAYLIST_OUTPUT_TEMPLATE,
+    PROGRESS_PREFIX,
+    PROGRESS_TEMPLATE,
+    SINGLE_OUTPUT_TEMPLATE,
+    CommandBuilder,
+    UnsafeCustomArgumentError,
+    argument_value,
+)
+from mediadock.models.enums import (
+    ContainerFormat,
+    CookieMode,
+    ProxyMode,
+    QualityPreset,
+    SiteType,
+    TaskKind,
+)
+from mediadock.models.settings import AppSettings
+
+
+YOUTUBE_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+BILIBILI_URL = "https://www.bilibili.com/video/BV1xx411c7mD"
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> AppSettings:
+    value = AppSettings()
+    value.general.download_directory = str(tmp_path / "默认 下载目录")
+    value.advanced.archive_directory = str(tmp_path / "archives")
+    return value
+
+
+def test_youtube_uses_proxy_and_firefox_cookie(settings: AppSettings) -> None:
+    command = CommandBuilder(settings).build(YOUTUBE_URL)
+    assert argument_value(command, "--proxy") == "http://127.0.0.1:7897"
+    assert argument_value(command, "--cookies-from-browser") == "firefox"
+    assert argument_value(command, "--sleep-requests") == "2"
+    assert argument_value(command, "--sleep-interval") == "8"
+    assert argument_value(command, "--max-sleep-interval") == "15"
+
+
+def test_bilibili_explicitly_bypasses_proxy_and_has_no_cookie(settings: AppSettings) -> None:
+    command = CommandBuilder(settings).build(BILIBILI_URL)
+    proxy_index = command.index("--proxy")
+    assert command[proxy_index + 1] == ""
+    assert "--cookies-from-browser" not in command
+    assert "--cookies" not in command
+    assert "--sleep-interval" not in command
+
+
+def test_bilibili_remains_direct_even_if_proxy_is_requested(settings: AppSettings) -> None:
+    command = CommandBuilder(settings).build(
+        BILIBILI_URL, proxy_mode=ProxyMode.PROXY
+    )
+    assert argument_value(command, "--proxy") == ""
+
+
+def test_youtube_can_be_explicitly_forced_direct(settings: AppSettings) -> None:
+    command = CommandBuilder(settings).build(
+        YOUTUBE_URL, proxy_mode=ProxyMode.DIRECT
+    )
+    assert argument_value(command, "--proxy") == ""
+
+
+def test_original_best_format_and_mkv_merge(settings: AppSettings) -> None:
+    command = CommandBuilder(settings).build(YOUTUBE_URL)
+    assert argument_value(command, "-f") == "bv*+ba/b"
+    assert argument_value(command, "-S") == "res,fps,hdr:12"
+    assert argument_value(command, "--merge-output-format") == "mkv"
+
+
+@pytest.mark.parametrize(
+    ("quality", "expected"),
+    [
+        (QualityPreset.UHD_4K, "bv*[height<=2160]+ba/b[height<=2160]"),
+        (QualityPreset.QHD_2K, "bv*[height<=1440]+ba/b[height<=1440]"),
+        (QualityPreset.FULL_HD, "bv*[height<=1080]+ba/b[height<=1080]"),
+        (QualityPreset.HD, "bv*[height<=720]+ba/b[height<=720]"),
+    ],
+)
+def test_resolution_limit_format_generation(
+    settings: AppSettings, quality: QualityPreset, expected: str
+) -> None:
+    command = CommandBuilder(settings).build(
+        YOUTUBE_URL, quality=quality, container=ContainerFormat.MKV
+    )
+    assert argument_value(command, "-f") == expected
+
+
+def test_audio_only_command(settings: AppSettings) -> None:
+    command = CommandBuilder(settings).build(
+        YOUTUBE_URL,
+        quality=QualityPreset.AUDIO_ONLY,
+        container=ContainerFormat.MP3,
+    )
+    assert "-x" in command
+    assert argument_value(command, "--audio-format") == "mp3"
+    assert argument_value(command, "--audio-quality") == "0"
+    assert "-f" not in command
+    assert "--merge-output-format" not in command
+
+
+def test_cookie_file_is_one_qprocess_argument(settings: AppSettings, tmp_path: Path) -> None:
+    cookie_file = tmp_path / "浏览器 Cookie" / "cookies.txt"
+    command = CommandBuilder(settings).build(
+        BILIBILI_URL,
+        cookie_mode=CookieMode.FILE,
+        cookie_file=cookie_file,
+    )
+    assert argument_value(command, "--cookies") == str(cookie_file)
+
+
+def test_browser_cookie_modes_are_arrays(settings: AppSettings) -> None:
+    command = CommandBuilder(settings).build(
+        BILIBILI_URL, cookie_mode=CookieMode.FIREFOX
+    )
+    assert argument_value(command, "--cookies-from-browser") == "firefox"
+
+
+def test_archive_uses_site_specific_path(settings: AppSettings) -> None:
+    youtube = CommandBuilder(settings).build(YOUTUBE_URL)
+    bilibili = CommandBuilder(settings).build(BILIBILI_URL)
+    assert argument_value(youtube, "--download-archive").endswith(
+        "archive_youtube.txt"
+    )
+    assert argument_value(bilibili, "--download-archive").endswith(
+        "archive_bilibili.txt"
+    )
+
+
+def test_archive_can_be_disabled(settings: AppSettings) -> None:
+    command = CommandBuilder(settings).build(YOUTUBE_URL, archive_enabled=False)
+    assert "--download-archive" not in command
+
+
+def test_chinese_and_space_output_path_is_not_split(settings: AppSettings) -> None:
+    output = r"D:\媒体 下载\周杰伦"
+    command = CommandBuilder(settings).build(YOUTUBE_URL, output_directory=output)
+    assert argument_value(command, "-P") == output
+    assert output in command
+
+
+def test_single_and_playlist_templates(settings: AppSettings) -> None:
+    single = CommandBuilder(settings).build(YOUTUBE_URL)
+    playlist = CommandBuilder(settings).build(
+        "https://www.youtube.com/playlist?list=PL123",
+        task_kind=TaskKind.PLAYLIST,
+    )
+    assert argument_value(single, "-o") == SINGLE_OUTPUT_TEMPLATE
+    assert argument_value(playlist, "-o") == PLAYLIST_OUTPUT_TEMPLATE
+    assert "%(title).150B" in PLAYLIST_OUTPUT_TEMPLATE
+    assert "%(id)s" in PLAYLIST_OUTPUT_TEMPLATE
+    assert "--windows-filenames" in single
+
+
+def test_machine_progress_and_lifecycle_templates_are_present(settings: AppSettings) -> None:
+    command = CommandBuilder(settings).build(YOUTUBE_URL)
+    assert argument_value(command, "--progress-template") == PROGRESS_TEMPLATE
+    assert PROGRESS_PREFIX in PROGRESS_TEMPLATE
+    assert '"downloaded_bytes"' in PROGRESS_TEMPLATE
+    print_values = [
+        command[index + 1]
+        for index, value in enumerate(command[:-1])
+        if value == "--print"
+    ]
+    assert BEFORE_DOWNLOAD_TEMPLATE in print_values
+    assert AFTER_MOVE_TEMPLATE in print_values
+    assert not any("%(formats)" in value or "%(url)" in value for value in print_values)
+
+
+def test_mp4_prefers_compatible_streams_without_recode(settings: AppSettings) -> None:
+    command = CommandBuilder(settings).build(
+        YOUTUBE_URL, container=ContainerFormat.MP4
+    )
+    selector = argument_value(command, "-f")
+    assert "[ext=mp4]" in selector
+    assert "ba[ext=m4a]" in selector
+    assert argument_value(command, "--merge-output-format") == "mp4"
+    assert "--recode-video" not in command
+
+
+def test_custom_format_is_passed_as_one_argument(settings: AppSettings) -> None:
+    selector = "bv*[height<=480]+ba/b[height<=480]"
+    command = CommandBuilder(settings).build(
+        YOUTUBE_URL,
+        quality=QualityPreset.CUSTOM,
+        custom_format=selector,
+    )
+    assert argument_value(command, "-f") == selector
+
+
+def test_custom_arguments_must_not_be_a_shell_string(settings: AppSettings) -> None:
+    with pytest.raises(UnsafeCustomArgumentError):
+        CommandBuilder(settings).build(YOUTUBE_URL, custom_args="--limit-rate 1M")
+    with pytest.raises(UnsafeCustomArgumentError):
+        CommandBuilder(settings).build(YOUTUBE_URL, custom_args=["--exec", "calc.exe"])
+
+
+@pytest.mark.parametrize(
+    "custom_args",
+    [
+        ["--proxy", "http://example.com:8080"],
+        ["--output=elsewhere.%(ext)s"],
+        ["--cookies", "cookies.txt"],
+        ["https://example.com/extra-video"],
+        ["--", "https://example.com/extra-video"],
+    ],
+)
+def test_custom_arguments_cannot_override_owned_policy_or_add_urls(
+    settings: AppSettings, custom_args: list[str]
+) -> None:
+    with pytest.raises(UnsafeCustomArgumentError):
+        CommandBuilder(settings).build(YOUTUBE_URL, custom_args=custom_args)
+
+
+def test_bilibili_direct_setting_can_be_explicitly_disabled(settings: AppSettings) -> None:
+    settings.network.bilibili_force_direct = False
+    command = CommandBuilder(settings).build(BILIBILI_URL)
+
+    assert "--proxy" not in command
+
+
+def test_qprocess_contract_keeps_program_separate(settings: AppSettings) -> None:
+    process_command = CommandBuilder(settings).build_process_command(YOUTUBE_URL)
+    assert process_command.program == "yt-dlp"
+    assert process_command.arguments[-2:] == ("--", YOUTUBE_URL)
+    assert all(isinstance(argument, str) for argument in process_command.arguments)
+
+
+def test_analysis_command_uses_same_site_routes(settings: AppSettings) -> None:
+    builder = CommandBuilder(settings)
+    youtube = builder.build_analysis_command(YOUTUBE_URL)
+    bilibili = builder.build_analysis_command(BILIBILI_URL)
+    assert argument_value(youtube, "--proxy") == settings.network.youtube_proxy
+    assert argument_value(bilibili, "--proxy") == ""
+    assert "--dump-single-json" in youtube
+    assert "--flat-playlist" in youtube
+    assert "--skip-download" in youtube
+
+
+def test_spoofed_youtube_hostname_does_not_get_youtube_policy(settings: AppSettings) -> None:
+    command = CommandBuilder(settings).build(
+        "https://youtube.com.attacker.example/video"
+    )
+    assert "--cookies-from-browser" not in command
+    assert "--sleep-interval" not in command
+
+
+def test_manual_deno_path_is_forwarded_as_js_runtime(
+    settings: AppSettings, tmp_path: Path
+) -> None:
+    deno_path = tmp_path / "Deno Runtime" / "deno.exe"
+    settings.advanced.deno_path = str(deno_path)
+    builder = CommandBuilder(settings)
+
+    download = builder.build(YOUTUBE_URL)
+    analysis = builder.build_analysis_command(YOUTUBE_URL)
+
+    assert argument_value(download, "--js-runtimes") == f"deno:{deno_path}"
+    assert argument_value(analysis, "--js-runtimes") == f"deno:{deno_path}"
+
+
+def test_url_is_always_last_and_not_shell_quoted(settings: AppSettings) -> None:
+    url = "https://example.com/watch?name=%E4%B8%AD%E6%96%87&x=1"
+    command = CommandBuilder(settings).build(url)
+    assert command[-2:] == ["--", url]
+    assert '"' not in command[-1]

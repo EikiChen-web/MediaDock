@@ -1,0 +1,159 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Rectangle {
+    id: root
+    required property var theme
+    required property string taskId
+    required property string title
+    required property string site
+    required property string status
+    required property real progress
+    required property string speed
+    required property string sizeText
+    required property string eta
+    required property string resolution
+    property string thumbnail: ""
+    property int currentItem: 0
+    property int totalItems: 0
+    property string errorMessage: ""
+
+    signal pauseRequested(string taskId)
+    signal resumeRequested(string taskId)
+    signal cancelRequested(string taskId)
+    signal retryRequested(string taskId)
+    signal removeRequested(string taskId)
+    signal openFolderRequested(string taskId)
+
+    implicitHeight: details.visible ? 156 : 132
+    radius: theme.radius
+    color: mouse.hovered ? theme.cardHover : theme.surface
+    border.width: 1
+    border.color: status === "failed" ? Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.55) : theme.border
+    Behavior on color { ColorAnimation { duration: 140 } }
+
+    HoverHandler { id: mouse }
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.margins: 14
+        spacing: 14
+
+        Rectangle {
+            Layout.preferredWidth: 150
+            Layout.fillHeight: true
+            Layout.maximumHeight: 96
+            radius: theme.radiusSmall
+            color: theme.surfaceAlt
+            clip: true
+            Image {
+                id: thumbnailImage
+                anchors.fill: parent
+                source: root.thumbnail
+                asynchronous: true
+                cache: true
+                fillMode: Image.PreserveAspectCrop
+                visible: status === Image.Ready
+            }
+            Text {
+                anchors.centerIn: parent
+                visible: thumbnailImage.status !== Image.Ready
+                text: root.site === "youtube" ? "YT" : root.site === "bilibili" ? "B站" : "WEB"
+                color: theme.subtle
+                font.pixelSize: 18
+                font.weight: Font.Bold
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 7
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 9
+                Text {
+                    Layout.fillWidth: true
+                    text: root.title || "等待获取标题"
+                    color: theme.text
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                }
+                Rectangle {
+                    implicitWidth: stateText.implicitWidth + 16
+                    implicitHeight: 24
+                    radius: 12
+                    color: Qt.rgba(statusColor.r, statusColor.g, statusColor.b, 0.14)
+                    property color statusColor: root.status === "completed" ? theme.success
+                                              : root.status === "failed" ? theme.danger
+                                              : root.status === "waiting_network" ? theme.warning
+                                              : root.status === "downloading" || root.status === "merging" ? theme.info
+                                              : theme.muted
+                    Text {
+                        id: stateText
+                        anchors.centerIn: parent
+                        text: ({pending:"等待", analyzing:"分析中", waiting_network:"等待网络", downloading:"下载中", merging:"合并中", paused:"已暂停", completed:"已完成", failed:"失败", cancelled:"已取消", skipped:"已跳过"})[root.status] || root.status
+                        color: parent.statusColor
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Text { text: root.site === "youtube" ? "YouTube" : root.site === "bilibili" ? "Bilibili" : "通用站点"; color: theme.muted; font.pixelSize: 12 }
+                Text { text: root.resolution || "原始最高"; color: theme.muted; font.pixelSize: 12 }
+                Text { visible: root.totalItems > 1; text: root.currentItem + " / " + root.totalItems; color: theme.muted; font.pixelSize: 12 }
+                Item { Layout.fillWidth: true }
+                Text { text: root.speed || "—"; color: theme.text; font.pixelSize: 12 }
+                Text { text: root.sizeText || "—"; color: theme.muted; font.pixelSize: 12 }
+                Text { text: root.eta ? "ETA " + root.eta : ""; color: theme.muted; font.pixelSize: 12 }
+            }
+
+            ProgressBar {
+                Layout.fillWidth: true
+                from: 0
+                to: 100
+                value: Math.max(0, root.progress)
+                indeterminate: (root.status === "downloading" || root.status === "merging") && root.progress < 0
+                background: Rectangle { implicitHeight: 6; radius: 3; color: theme.surfaceAlt }
+                contentItem: Item {
+                    implicitHeight: 6
+                    Rectangle {
+                        width: parent.width * Math.max(0, Math.min(1, (root.progress >= 0 ? root.progress : 0) / 100))
+                        height: parent.height
+                        radius: 3
+                        color: root.status === "failed" ? theme.danger : theme.accent
+                        Behavior on width { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                    }
+                }
+            }
+
+            RowLayout {
+                id: details
+                Layout.fillWidth: true
+                spacing: 8
+                Text {
+                    Layout.fillWidth: true
+                    text: root.errorMessage
+                    visible: root.errorMessage.length > 0
+                    color: theme.danger
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                }
+                Item { Layout.fillWidth: root.errorMessage.length === 0 }
+                PrimaryButton { theme: root.theme; compact: true; text: "暂停"; visible: root.status === "downloading" || root.status === "merging"; onClicked: root.pauseRequested(root.taskId) }
+                PrimaryButton { theme: root.theme; compact: true; text: "恢复"; visible: root.status === "paused" || root.status === "waiting_network"; onClicked: root.resumeRequested(root.taskId) }
+                PrimaryButton { theme: root.theme; compact: true; text: "取消"; visible: ["pending","analyzing","waiting_network","downloading","merging","paused"].indexOf(root.status) >= 0; onClicked: root.cancelRequested(root.taskId) }
+                PrimaryButton { theme: root.theme; compact: true; text: "重试"; visible: root.status === "failed" || root.status === "cancelled"; onClicked: root.retryRequested(root.taskId) }
+                PrimaryButton { theme: root.theme; compact: true; text: "打开目录"; visible: root.status === "completed" || root.status === "skipped"; onClicked: root.openFolderRequested(root.taskId) }
+                PrimaryButton { theme: root.theme; compact: true; danger: true; text: "删除"; visible: ["downloading","merging","analyzing"].indexOf(root.status) < 0; onClicked: root.removeRequested(root.taskId) }
+            }
+        }
+    }
+}

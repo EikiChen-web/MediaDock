@@ -1,0 +1,600 @@
+"""SQLite persistence for MediaDock.
+
+The service deliberately exposes plain dictionaries.  This keeps the storage
+layer independent from the Qt models and also makes schema migrations possible
+without coupling them to a particular version of a dataclass.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import asdict, is_dataclass
+from datetime import datetime, timezone
+from enum import Enum
+import json
+from pathlib import Path
+import sqlite3
+import threading
+from typing import Any
+
+
+SCHEMA_VERSION = 2
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _json_default(value: Any) -> Any:
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, Path):
+        return str(value)
+    if is_dataclass(value):
+        return asdict(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def _normalise_value(value: Any) -> Any:
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, Path):
+        return str(value)
+    return value
+
+
+TASK_COLUMNS = (
+    "id",
+    "url",
+    "site",
+    "title",
+    "thumbnail",
+    "author",
+    "status",
+    "progress",
+    "downloaded_bytes",
+    "total_bytes",
+    "speed",
+    "eta",
+    "output_path",
+    "final_file_path",
+    "quality",
+    "container",
+    "proxy_mode",
+    "cookie_mode",
+    "cookie_file",
+    "kind",
+    "current_item",
+    "total_items",
+    "resolution",
+    "created_at",
+    "updated_at",
+    "error_code",
+    "error_message",
+    "raw_options_json",
+)
+
+
+class Database:
+    """Thread-safe, migration-aware SQLite repository.
+
+    A short-lived connection is used per operation.  QProcess callbacks and UI
+    actions can therefore persist from different threads without violating
+    sqlite3's connection affinity rule.
+    """
+
+    def __init__(self, path: str | Path, *, timeout: float = 10.0) -> None:
+        self.path = Path(path).expanduser()
+        self.timeout = timeout
+        self._migration_lock = threading.RLock()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.migrate()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(
+            self.path,
+            timeout=self.timeout,
+            isolation_level=None,
+        )
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 10000")
+        # WAL substantially reduces contention between UI reads and worker writes.
+        connection.execute("PRAGMA journal_mode = WAL")
+        return connection
+
+    @contextmanager
+    def connection(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def close(self) -> None:
+        """Compatibility no-op; operations do not keep connections open."""
+
+    def __enter__(self) -> "Database":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def migrate(self) -> None:
+        """Apply all missing migrations without replacing existing tables."""
+
+        with self._migration_lock, self.connection(write=True) as connection:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                )
+                """
+            )
+            applied = {
+                int(row["version"])
+                for row in connection.execute("SELECT version FROM schema_migrations")
+            }
+            migrations = {
+                1: self._migration_001,
+                2: self._migration_002,
+            }
+            for version in sorted(migrations):
+                if version in applied:
+                    continue
+                migrations[version](connection)
+                connection.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                    (version, _utc_now()),
+                )
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    @staticmethod
+    def _migration_001(connection: sqlite3.Connection) -> None:
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                site TEXT NOT NULL DEFAULT 'generic',
+                title TEXT NOT NULL DEFAULT '',
+                thumbnail TEXT NOT NULL DEFAULT '',
+                author TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                progress REAL NOT NULL DEFAULT 0,
+                downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+                total_bytes INTEGER,
+                speed REAL,
+                eta INTEGER,
+                output_path TEXT NOT NULL DEFAULT '',
+                final_file_path TEXT NOT NULL DEFAULT '',
+                quality TEXT NOT NULL DEFAULT 'original',
+                container TEXT NOT NULL DEFAULT 'mkv',
+                proxy_mode TEXT NOT NULL DEFAULT 'auto',
+                cookie_mode TEXT NOT NULL DEFAULT 'default',
+                cookie_file TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL DEFAULT 'single',
+                current_item INTEGER,
+                total_items INTEGER,
+                resolution TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                error_code TEXT,
+                error_message TEXT,
+                raw_options_json TEXT NOT NULL DEFAULT '{}'
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+            CREATE INDEX IF NOT EXISTS idx_tasks_created_at ON tasks(created_at);
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS download_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT,
+                url TEXT NOT NULL,
+                site TEXT NOT NULL DEFAULT 'generic',
+                title TEXT NOT NULL DEFAULT '',
+                output_path TEXT NOT NULL DEFAULT '',
+                completed_at TEXT NOT NULL,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE SET NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_history_task_id
+                ON download_history(task_id);
+            CREATE INDEX IF NOT EXISTS idx_history_completed_at
+                ON download_history(completed_at);
+
+            CREATE TABLE IF NOT EXISTS site_rules (
+                domain TEXT PRIMARY KEY,
+                route_mode TEXT NOT NULL DEFAULT 'auto',
+                cookie_mode TEXT NOT NULL DEFAULT 'default',
+                options_json TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+
+    @staticmethod
+    def _migration_002(connection: sqlite3.Connection) -> None:
+        """Retain analysis/playlist fields introduced after the first schema."""
+
+        existing = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
+        }
+        additions = {
+            "author": "TEXT NOT NULL DEFAULT ''",
+            "final_file_path": "TEXT NOT NULL DEFAULT ''",
+            "cookie_file": "TEXT NOT NULL DEFAULT ''",
+            "kind": "TEXT NOT NULL DEFAULT 'single'",
+            "current_item": "INTEGER",
+            "total_items": "INTEGER",
+            "resolution": "TEXT NOT NULL DEFAULT ''",
+        }
+        for column, declaration in additions.items():
+            if column not in existing:
+                connection.execute(
+                    f"ALTER TABLE tasks ADD COLUMN {column} {declaration}"
+                )
+
+    @property
+    def schema_version(self) -> int:
+        with self.connection() as connection:
+            row = connection.execute("PRAGMA user_version").fetchone()
+            return int(row[0]) if row else 0
+
+    @staticmethod
+    def _object_to_mapping(task: Mapping[str, Any] | Any) -> dict[str, Any]:
+        if isinstance(task, Mapping):
+            return dict(task)
+        if is_dataclass(task):
+            return asdict(task)
+        if hasattr(task, "to_dict"):
+            data = task.to_dict()
+            if isinstance(data, Mapping):
+                return dict(data)
+        if hasattr(task, "__dict__"):
+            return {
+                key: value
+                for key, value in vars(task).items()
+                if not key.startswith("_")
+            }
+        raise TypeError("task must be a mapping, dataclass, or object with to_dict()")
+
+    @classmethod
+    def _task_record(cls, task: Mapping[str, Any] | Any) -> dict[str, Any]:
+        source = cls._object_to_mapping(task)
+        now = _utc_now()
+        if not source.get("id"):
+            raise ValueError("task.id is required")
+        if not source.get("url"):
+            raise ValueError("task.url is required")
+
+        raw_options = source.get("raw_options_json", source.get("raw_options", {}))
+        if not isinstance(raw_options, str):
+            raw_options = json.dumps(
+                raw_options or {}, ensure_ascii=False, default=_json_default
+            )
+
+        defaults: dict[str, Any] = {
+            "site": "generic",
+            "title": "",
+            "thumbnail": "",
+            "author": "",
+            "status": "pending",
+            "progress": 0.0,
+            "downloaded_bytes": 0,
+            "total_bytes": None,
+            "speed": None,
+            "eta": None,
+            "output_path": "",
+            "final_file_path": "",
+            "quality": "original",
+            "container": "mkv",
+            "proxy_mode": "auto",
+            "cookie_mode": "default",
+            "cookie_file": "",
+            "kind": "single",
+            "current_item": None,
+            "total_items": None,
+            "resolution": "",
+            "created_at": now,
+            "updated_at": now,
+            "error_code": None,
+            "error_message": None,
+        }
+        record = {**defaults, **{k: v for k, v in source.items() if k in TASK_COLUMNS}}
+        record["id"] = str(source["id"])
+        record["url"] = str(source["url"])
+        record["raw_options_json"] = raw_options
+        for key, fallback in {
+            "site": "generic",
+            "title": "",
+            "thumbnail": "",
+            "author": "",
+            "status": "pending",
+            "output_path": "",
+            "final_file_path": "",
+            "quality": "original",
+            "container": "mkv",
+            "proxy_mode": "auto",
+            "cookie_mode": "default",
+            "cookie_file": "",
+            "kind": "single",
+            "resolution": "",
+        }.items():
+            if record.get(key) is None:
+                record[key] = fallback
+        record["updated_at"] = source.get("updated_at") or now
+        record["created_at"] = source.get("created_at") or now
+        return {key: _normalise_value(record.get(key)) for key in TASK_COLUMNS}
+
+    @staticmethod
+    def _decode_task(row: sqlite3.Row) -> dict[str, Any]:
+        result = dict(row)
+        try:
+            result["raw_options"] = json.loads(result["raw_options_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            result["raw_options"] = {}
+        return result
+
+    def upsert_task(self, task: Mapping[str, Any] | Any) -> dict[str, Any]:
+        record = self._task_record(task)
+        placeholders = ", ".join("?" for _ in TASK_COLUMNS)
+        updates = ", ".join(
+            f"{column}=excluded.{column}"
+            for column in TASK_COLUMNS
+            if column not in {"id", "created_at"}
+        )
+        sql = (
+            f"INSERT INTO tasks ({', '.join(TASK_COLUMNS)}) VALUES ({placeholders}) "
+            f"ON CONFLICT(id) DO UPDATE SET {updates}"
+        )
+        with self.connection(write=True) as connection:
+            connection.execute(sql, tuple(record[column] for column in TASK_COLUMNS))
+        saved = self.get_task(record["id"])
+        assert saved is not None
+        return saved
+
+    # Common service naming used by callers and older prototypes.
+    save_task = upsert_task
+
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM tasks WHERE id = ?", (str(task_id),)
+            ).fetchone()
+        return self._decode_task(row) if row else None
+
+    def list_tasks(
+        self,
+        statuses: Iterable[str | Enum] | None = None,
+    ) -> list[dict[str, Any]]:
+        parameters: list[Any] = []
+        sql = "SELECT * FROM tasks"
+        if statuses is not None:
+            normalised = [_normalise_value(status) for status in statuses]
+            if not normalised:
+                return []
+            sql += " WHERE status IN (" + ", ".join("?" for _ in normalised) + ")"
+            parameters.extend(normalised)
+        sql += " ORDER BY created_at ASC, id ASC"
+        with self.connection() as connection:
+            rows = connection.execute(sql, parameters).fetchall()
+        return [self._decode_task(row) for row in rows]
+
+    def update_task(self, task_id: str, **changes: Any) -> dict[str, Any] | None:
+        if not changes:
+            return self.get_task(task_id)
+        aliases = {"raw_options": "raw_options_json"}
+        clean: dict[str, Any] = {}
+        for key, value in changes.items():
+            key = aliases.get(key, key)
+            if key not in TASK_COLUMNS or key in {"id", "created_at"}:
+                raise ValueError(f"Unsupported task field: {key}")
+            if key == "raw_options_json" and not isinstance(value, str):
+                value = json.dumps(
+                    value or {}, ensure_ascii=False, default=_json_default
+                )
+            clean[key] = _normalise_value(value)
+        clean["updated_at"] = _utc_now()
+        assignments = ", ".join(f"{key} = ?" for key in clean)
+        with self.connection(write=True) as connection:
+            cursor = connection.execute(
+                f"UPDATE tasks SET {assignments} WHERE id = ?",
+                (*clean.values(), str(task_id)),
+            )
+        if cursor.rowcount == 0:
+            return None
+        return self.get_task(task_id)
+
+    def delete_task(self, task_id: str) -> bool:
+        with self.connection(write=True) as connection:
+            cursor = connection.execute(
+                "DELETE FROM tasks WHERE id = ?", (str(task_id),)
+            )
+        return cursor.rowcount > 0
+
+    def pause_active_tasks(self) -> int:
+        """Persist a crash/exit-safe state for processes that cannot survive exit."""
+
+        now = _utc_now()
+        with self.connection(write=True) as connection:
+            cursor = connection.execute(
+                """
+                UPDATE tasks SET status = 'paused', updated_at = ?
+                WHERE status IN ('analyzing', 'downloading', 'merging')
+                """,
+                (now,),
+            )
+        return cursor.rowcount
+
+    def set_setting(self, key: str, value: Any) -> None:
+        payload = json.dumps(value, ensure_ascii=False, default=_json_default)
+        with self.connection(write=True) as connection:
+            connection.execute(
+                """
+                INSERT INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json=excluded.value_json,
+                    updated_at=excluded.updated_at
+                """,
+                (key, payload, _utc_now()),
+            )
+
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT value_json FROM settings WHERE key = ?", (key,)
+            ).fetchone()
+        if not row:
+            return default
+        try:
+            return json.loads(row["value_json"])
+        except (TypeError, json.JSONDecodeError):
+            return default
+
+    def load_settings(self) -> dict[str, Any]:
+        with self.connection() as connection:
+            rows = connection.execute(
+                "SELECT key, value_json FROM settings ORDER BY key"
+            ).fetchall()
+        result: dict[str, Any] = {}
+        for row in rows:
+            try:
+                result[row["key"]] = json.loads(row["value_json"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+        return result
+
+    def add_history(
+        self,
+        task: Mapping[str, Any] | Any,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> int:
+        source = self._object_to_mapping(task)
+        metadata_payload = json.dumps(
+            metadata or source.get("raw_options") or {},
+            ensure_ascii=False,
+            default=_json_default,
+        )
+        with self.connection(write=True) as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO download_history(
+                    task_id, url, site, title, output_path, completed_at,
+                    metadata_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(source["id"]) if source.get("id") is not None else None,
+                    str(source.get("url", "")),
+                    _normalise_value(source.get("site", "generic")),
+                    str(source.get("title", "")),
+                    str(source.get("final_file_path") or source.get("output_path", "")),
+                    source.get("completed_at") or _utc_now(),
+                    metadata_payload,
+                ),
+            )
+            history_id = int(cursor.lastrowid)
+        return history_id
+
+    def list_history(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        safe_limit = max(0, int(limit))
+        with self.connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM download_history
+                ORDER BY completed_at DESC, id DESC LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["metadata"] = json.loads(item["metadata_json"] or "{}")
+            except (TypeError, json.JSONDecodeError):
+                item["metadata"] = {}
+            result.append(item)
+        return result
+
+    def set_site_rule(
+        self,
+        domain: str,
+        route_mode: str,
+        cookie_mode: str = "default",
+        *,
+        options: Mapping[str, Any] | None = None,
+    ) -> None:
+        normalised_domain = domain.strip().lower().rstrip(".")
+        if not normalised_domain:
+            raise ValueError("domain is required")
+        payload = json.dumps(options or {}, ensure_ascii=False, default=_json_default)
+        with self.connection(write=True) as connection:
+            connection.execute(
+                """
+                INSERT INTO site_rules(
+                    domain, route_mode, cookie_mode, options_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(domain) DO UPDATE SET
+                    route_mode=excluded.route_mode,
+                    cookie_mode=excluded.cookie_mode,
+                    options_json=excluded.options_json,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    normalised_domain,
+                    route_mode,
+                    cookie_mode,
+                    payload,
+                    _utc_now(),
+                ),
+            )
+
+    def get_site_rule(self, domain: str) -> dict[str, Any] | None:
+        normalised_domain = domain.strip().lower().rstrip(".")
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM site_rules WHERE domain = ?", (normalised_domain,)
+            ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        try:
+            result["options"] = json.loads(result["options_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            result["options"] = {}
+        return result
+
+    def list_site_rules(self) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM site_rules ORDER BY domain"
+            ).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["options"] = json.loads(item["options_json"] or "{}")
+            except (TypeError, json.JSONDecodeError):
+                item["options"] = {}
+            result.append(item)
+        return result
+
+
+__all__ = ["Database", "SCHEMA_VERSION", "TASK_COLUMNS"]

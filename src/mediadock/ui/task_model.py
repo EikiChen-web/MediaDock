@@ -1,0 +1,162 @@
+"""Read-only QML list model reflecting the task service."""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from PySide6.QtCore import QAbstractListModel, QByteArray, QModelIndex, Qt, Slot
+
+
+def format_bytes(value: Any) -> str:
+    try:
+        size = float(value)
+    except (TypeError, ValueError):
+        return "—"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024.0 or unit == "TB":
+            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
+        size /= 1024.0
+    return "—"
+
+
+def format_eta(value: Any) -> str:
+    try:
+        seconds = max(0, int(value))
+    except (TypeError, ValueError):
+        return ""
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+
+
+_QUALITY_LABELS = {
+    "original": "原始最高",
+    "2160p": "最高 4K",
+    "1440p": "最高 2K",
+    "1080p": "最高 1080p",
+    "720p": "最高 720p",
+    "audio": "仅音频",
+    "custom": "自定义格式",
+}
+
+
+class TaskListModel(QAbstractListModel):
+    TaskIdRole = Qt.UserRole + 1
+    TitleRole = Qt.UserRole + 2
+    SiteRole = Qt.UserRole + 3
+    StatusRole = Qt.UserRole + 4
+    ProgressRole = Qt.UserRole + 5
+    SpeedRole = Qt.UserRole + 6
+    SizeTextRole = Qt.UserRole + 7
+    EtaRole = Qt.UserRole + 8
+    ResolutionRole = Qt.UserRole + 9
+    ThumbnailRole = Qt.UserRole + 10
+    CurrentItemRole = Qt.UserRole + 11
+    TotalItemsRole = Qt.UserRole + 12
+    ErrorMessageRole = Qt.UserRole + 13
+
+    _ROLE_NAMES = {
+        TaskIdRole: b"taskId",
+        TitleRole: b"title",
+        SiteRole: b"site",
+        StatusRole: b"status",
+        ProgressRole: b"progress",
+        SpeedRole: b"speed",
+        SizeTextRole: b"sizeText",
+        EtaRole: b"eta",
+        ResolutionRole: b"resolution",
+        ThumbnailRole: b"thumbnail",
+        CurrentItemRole: b"currentItem",
+        TotalItemsRole: b"totalItems",
+        ErrorMessageRole: b"errorMessage",
+    }
+
+    def __init__(self, tasks: list[Mapping[str, Any]] | None = None, parent=None) -> None:
+        super().__init__(parent)
+        self._tasks = [dict(item) for item in (tasks or [])]
+        self._rows = {str(task.get("id")): index for index, task in enumerate(self._tasks)}
+
+    def roleNames(self) -> dict[int, QByteArray]:  # noqa: N802 - Qt API
+        return {role: QByteArray(name) for role, name in self._ROLE_NAMES.items()}
+
+    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
+        return 0 if parent.isValid() else len(self._tasks)
+
+    def data(self, index: QModelIndex, role: int = Qt.DisplayRole) -> Any:
+        if not index.isValid() or not 0 <= index.row() < len(self._tasks):
+            return None
+        task = self._tasks[index.row()]
+        if role == self.TaskIdRole:
+            return str(task.get("id", ""))
+        if role == self.TitleRole:
+            return str(task.get("title") or task.get("url") or "等待获取标题")
+        if role == self.SiteRole:
+            return str(task.get("site", "generic"))
+        if role == self.StatusRole:
+            return str(task.get("status", "pending"))
+        if role == self.ProgressRole:
+            progress = task.get("progress")
+            return -1.0 if progress is None else float(progress)
+        if role == self.SpeedRole:
+            speed = task.get("speed")
+            return f"{format_bytes(speed)}/s" if speed else ""
+        if role == self.SizeTextRole:
+            downloaded = task.get("downloaded_bytes")
+            total = task.get("total_bytes") or task.get("total_bytes_estimate")
+            if total:
+                return f"{format_bytes(downloaded or 0)} / {format_bytes(total)}"
+            return format_bytes(downloaded) if downloaded else ""
+        if role == self.EtaRole:
+            return format_eta(task.get("eta"))
+        if role == self.ResolutionRole:
+            return str(task.get("resolution") or _QUALITY_LABELS.get(str(task.get("quality")), "原始最高"))
+        if role == self.ThumbnailRole:
+            return str(task.get("thumbnail") or "")
+        if role == self.CurrentItemRole:
+            return int(task.get("current_item") or 0)
+        if role == self.TotalItemsRole:
+            return int(task.get("total_items") or 0)
+        if role == self.ErrorMessageRole:
+            return str(task.get("error_message") or "")
+        return None
+
+    @Slot(list)
+    def reset_tasks(self, tasks: list[Mapping[str, Any]]) -> None:
+        self.beginResetModel()
+        self._tasks = [dict(item) for item in tasks]
+        self._rows = {str(task.get("id")): index for index, task in enumerate(self._tasks)}
+        self.endResetModel()
+
+    def apply_event(self, event: str, task: Mapping[str, Any]) -> None:
+        task_id = str(task.get("id", ""))
+        if event == "removed":
+            row = self._rows.get(task_id)
+            if row is None:
+                return
+            self.beginRemoveRows(QModelIndex(), row, row)
+            self._tasks.pop(row)
+            self.endRemoveRows()
+            self._reindex()
+            return
+
+        row = self._rows.get(task_id)
+        if row is None:
+            row = len(self._tasks)
+            self.beginInsertRows(QModelIndex(), row, row)
+            self._tasks.append(dict(task))
+            self.endInsertRows()
+            self._rows[task_id] = row
+            return
+        self._tasks[row] = dict(task)
+        index = self.index(row, 0)
+        self.dataChanged.emit(index, index, list(self._ROLE_NAMES))
+
+    def task(self, task_id: str) -> dict[str, Any] | None:
+        row = self._rows.get(str(task_id))
+        return dict(self._tasks[row]) if row is not None else None
+
+    def _reindex(self) -> None:
+        self._rows = {str(task.get("id")): row for row, task in enumerate(self._tasks)}
+
+
+__all__ = ["TaskListModel", "format_bytes", "format_eta"]

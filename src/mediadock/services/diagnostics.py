@@ -1,0 +1,178 @@
+"""Non-fatal first-run environment diagnostics."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QObject, Signal, Slot
+
+from mediadock.core.network_checker import NetworkChecker
+
+
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+class SystemDiagnostics(QObject):
+    """Check local dependencies off the UI thread and emit a JSON-safe result."""
+
+    completed = Signal(dict)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._running = False
+
+    @Slot(dict)
+    def run(self, settings: dict[str, Any]) -> None:
+        if self._running:
+            return
+        self._running = True
+        snapshot = dict(settings)
+        threading.Thread(
+            target=self._collect_and_emit,
+            args=(snapshot,),
+            name="MediaDockDiagnostics",
+            daemon=True,
+        ).start()
+
+    def _collect_and_emit(self, settings: dict[str, Any]) -> None:
+        try:
+            result = self.collect(settings)
+        except Exception as exc:  # Diagnostics must never take the app down.
+            result = {
+                "ok": False,
+                "summary": f"环境检测失败：{type(exc).__name__}",
+                "tools": {},
+                "proxy_available": False,
+                "download_writable": False,
+                "disk_free": "未知",
+            }
+        self._running = False
+        self.completed.emit(result)
+
+    @staticmethod
+    def _resolve_executable(configured: str, fallback: str) -> str:
+        configured = str(configured or "").strip().strip('"')
+        if configured and configured.lower() != fallback.lower():
+            path = Path(configured).expanduser()
+            if path.is_dir():
+                path = path / f"{fallback}.exe"
+            if path.is_file():
+                return str(path)
+        return shutil.which(configured or fallback) or ""
+
+    @staticmethod
+    def _probe(path: str, arguments: list[str]) -> dict[str, Any]:
+        if not path:
+            return {"available": False, "path": "", "version": "", "hint": "未在 PATH 中找到"}
+        try:
+            proc = subprocess.run(
+                [path, *arguments],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=6,
+                shell=False,
+                creationflags=_NO_WINDOW,
+            )
+            output = (proc.stdout or proc.stderr or "").splitlines()
+            return {
+                "available": proc.returncode == 0,
+                "path": path,
+                "version": output[0].strip() if output else "",
+                "hint": "" if proc.returncode == 0 else f"退出码 {proc.returncode}",
+            }
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {
+                "available": False,
+                "path": path,
+                "version": "",
+                "hint": "无法执行或检测超时" if isinstance(exc, subprocess.TimeoutExpired) else str(exc),
+            }
+
+    @staticmethod
+    def _proxy_available(proxy_url: str, timeout: float = 0.7) -> bool:
+        # Startup diagnostics must never contact an arbitrary remote host.  The
+        # shared checker accepts loopback only; remote proxy connectivity is an
+        # explicit, user-triggered action in the settings page.
+        return NetworkChecker(timeout).check_proxy(proxy_url).available
+
+    @classmethod
+    def _resolve_ffmpeg_tool(cls, configured: str, tool: str) -> str:
+        configured = str(configured or "").strip().strip('"')
+        if not configured:
+            return cls._resolve_executable("", tool)
+        if configured.lower() in {"ffmpeg", "ffmpeg.exe", "ffprobe", "ffprobe.exe"}:
+            return cls._resolve_executable("", tool)
+        path = Path(configured).expanduser()
+        if path.is_dir():
+            candidate = path / f"{tool}.exe"
+            return str(candidate) if candidate.is_file() else cls._resolve_executable("", tool)
+        if path.is_file() and path.stem.lower() in {"ffmpeg", "ffprobe"}:
+            candidate = path.with_name(f"{tool}.exe")
+            return str(candidate) if candidate.is_file() else cls._resolve_executable("", tool)
+        return cls._resolve_executable(configured, tool)
+
+    @staticmethod
+    def _directory_status(raw_path: str) -> tuple[bool, str]:
+        path = Path(raw_path).expanduser()
+        if not path.is_dir():
+            return False, "未知"
+        try:
+            with tempfile.NamedTemporaryFile(prefix=".mediadock-write-test-", dir=path, delete=True):
+                pass
+            free = shutil.disk_usage(path).free
+            return True, _format_bytes(free)
+        except OSError:
+            return False, "未知"
+
+    @classmethod
+    def collect(cls, settings: dict[str, Any]) -> dict[str, Any]:
+        yt_path = cls._resolve_executable(settings.get("ytDlpPath", ""), "yt-dlp")
+        ffmpeg_config = settings.get("ffmpegPath", "")
+        ffmpeg_path = cls._resolve_ffmpeg_tool(ffmpeg_config, "ffmpeg")
+        ffprobe_path = cls._resolve_ffmpeg_tool(ffmpeg_config, "ffprobe")
+        deno_path = cls._resolve_executable(settings.get("denoPath", ""), "deno")
+        tools = {
+            "yt-dlp": cls._probe(yt_path, ["--version"]),
+            "ffmpeg": cls._probe(ffmpeg_path, ["-version"]),
+            "ffprobe": cls._probe(ffprobe_path, ["-version"]),
+            "deno": cls._probe(deno_path, ["--version"]),
+        }
+        proxy_ok = cls._proxy_available(settings.get("youtubeProxy", "http://127.0.0.1:7897"))
+        writable, disk_free = cls._directory_status(settings.get("downloadDirectory", r"G:\YouTube"))
+        missing = [name for name, probe in tools.items() if not probe["available"]]
+        problems: list[str] = []
+        if missing:
+            problems.append("缺少 " + "、".join(missing))
+        if not proxy_ok:
+            problems.append("YouTube 代理端口不可用")
+        if not writable:
+            problems.append("下载目录不存在或不可写")
+        return {
+            "ok": not missing and writable,
+            "summary": "；".join(problems) if problems else "本机工具与下载目录检测正常",
+            "tools": tools,
+            "proxy_available": proxy_ok,
+            "download_writable": writable,
+            "disk_free": disk_free,
+        }
+
+
+def _format_bytes(value: int | float | None) -> str:
+    if value is None:
+        return "未知"
+    size = float(value)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
+        size /= 1024
+    return "未知"
+
+
+__all__ = ["SystemDiagnostics"]
