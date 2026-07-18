@@ -57,6 +57,7 @@ Dialog {
 
     contentItem: ColumnLayout {
         spacing: 0
+        clip: true
 
         RowLayout {
             Layout.fillWidth: true
@@ -71,14 +72,20 @@ Dialog {
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
 
         RowLayout {
+            id: settingsBody
+            objectName: "settingsBody"
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumHeight: 0
             spacing: 0
+            clip: true
 
             ListView {
                 id: nav
                 objectName: "settingsNavigation"
+                Layout.minimumWidth: 172
                 Layout.preferredWidth: 172
+                Layout.maximumWidth: 172
                 Layout.fillHeight: true
                 clip: true
                 currentIndex: 0
@@ -101,8 +108,13 @@ Dialog {
             Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: theme.border }
 
             StackLayout {
+                id: settingsPages
+                objectName: "settingsPages"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.minimumWidth: 0
+                Layout.minimumHeight: 0
+                clip: true
                 currentIndex: nav.currentIndex
 
                 ScrollView {
@@ -219,14 +231,22 @@ Dialog {
                 ToolUpdatesPage {
                     theme: root.theme
                     service: root.backend.toolUpdateService
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumWidth: 0
+                    Layout.minimumHeight: 0
                 }
             }
         }
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
         RowLayout {
+            id: settingsActionBar
+            objectName: "settingsActionBar"
             Layout.fillWidth: true
+            Layout.minimumHeight: 68
             Layout.preferredHeight: 68
+            Layout.maximumHeight: 68
             Layout.leftMargin: 20; Layout.rightMargin: 20
             Text { Layout.fillWidth: true; text: backend.statusMessage || "设置保存到本机 JSON 文件"; color: theme.muted; font.pixelSize: 12; elide: Text.ElideRight }
             PrimaryButton { theme: root.theme; text: "取消"; onClicked: root.close() }

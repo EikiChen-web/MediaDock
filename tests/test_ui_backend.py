@@ -9,7 +9,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
 import pytest
-from PySide6.QtCore import QObject, QtMsgType, QUrl, qInstallMessageHandler
+from PySide6.QtCore import QObject, QPointF, QtMsgType, QUrl, qInstallMessageHandler
+from PySide6.QtGui import QFont
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtWidgets import QApplication
 
@@ -17,6 +18,7 @@ from mediadock.ui.backend import AppBackend
 from mediadock.core.command_builder import CommandBuilder
 from mediadock.models.enums import TaskKind
 from mediadock.models.task import DownloadTask
+from mediadock.models.tool_update import ToolUpdateStatus
 
 
 @pytest.fixture(scope="module")
@@ -120,6 +122,202 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
         "Unable to assign",
         "Binding loop",
         "unavailable",
+    )
+    all_messages = warnings + qt_messages
+    assert not [
+        message
+        for message in all_messages
+        if any(marker in message for marker in critical_markers)
+    ]
+
+
+def test_tool_updates_page_layout_scrolls_at_small_size_and_stays_stable(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mediadock.app import dispose_qml_engine
+
+    def settle() -> None:
+        for _ in range(6):
+            qapp.processEvents()
+
+    def geometry_in(item: QObject, target: QObject) -> tuple[float, float, float, float]:
+        point = item.mapToItem(target, QPointF(0, 0))  # type: ignore[attr-defined]
+        return (
+            float(point.x()),
+            float(point.y()),
+            float(item.property("width")),
+            float(item.property("height")),
+        )
+
+    def find_visual_item(item: QObject, object_name: str) -> QObject | None:
+        if item.objectName() == object_name:
+            return item
+        for child in item.childItems():  # type: ignore[attr-defined]
+            found = find_visual_item(child, object_name)
+            if found is not None:
+                return found
+        return None
+
+    def overlaps(first: tuple[float, float, float, float], second: tuple[float, float, float, float]) -> bool:
+        left, top, width, height = first
+        other_left, other_top, other_width, other_height = second
+        return (
+            max(left, other_left) < min(left + width, other_left + other_width) - 1
+            and max(top, other_top) < min(top + height, other_top + other_height) - 1
+        )
+
+    backend = make_backend(tmp_path, monkeypatch)
+    engine = QQmlApplicationEngine()
+    warnings: list[str] = []
+    qt_messages: list[str] = []
+    previous_handler = qInstallMessageHandler(
+        lambda kind, _context, message: qt_messages.append(message)
+        if kind in {QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg}
+        else None
+    )
+    engine.warnings.connect(lambda items: warnings.extend(item.toString() for item in items))
+    original_font = QFont(qapp.font())
+    scaled_font = QFont(original_font)
+    if original_font.pointSizeF() > 0:
+        scaled_font.setPointSizeF(original_font.pointSizeF() * 1.25)
+    elif original_font.pixelSize() > 0:
+        scaled_font.setPixelSize(round(original_font.pixelSize() * 1.25))
+    qapp.setFont(scaled_font)
+    engine.setInitialProperties({"backend": backend})
+    qml = Path(__file__).parents[1] / "src" / "mediadock" / "qml" / "Main.qml"
+
+    try:
+        engine.load(QUrl.fromLocalFile(str(qml)))
+        settle()
+        assert engine.rootObjects(), "Main.qml did not create an ApplicationWindow"
+        window = engine.rootObjects()[0]
+        window.setProperty("width", 800)
+        window.setProperty("height", 650)
+
+        settings_dialog = window.findChild(QObject, "settingsDialog")
+        navigation = window.findChild(QObject, "settingsNavigation")
+        assert settings_dialog is not None
+        assert navigation is not None
+        settings_dialog.open()
+        navigation.setProperty("currentIndex", 4)
+        settle()
+
+        page = window.findChild(QObject, "toolUpdatesPage")
+        preferences = window.findChild(QObject, "toolUpdatePreferences")
+        scroll = window.findChild(QObject, "toolUpdatesScroll")
+        content = window.findChild(QObject, "toolUpdatesContent")
+        footer = window.findChild(QObject, "settingsActionBar")
+        body = window.findChild(QObject, "settingsBody")
+        assert all(item is not None for item in (page, preferences, scroll, content, footer, body))
+        assert float(content.property("width")) <= float(scroll.property("availableWidth")) + 1
+        assert float(scroll.property("width")) <= float(page.property("width")) + 1
+
+        groups = [
+            window.findChild(QObject, "toolStartupCheck"),
+            window.findChild(QObject, "toolAutoInstallCheck"),
+            window.findChild(QObject, "toolFrequencyGroup"),
+            window.findChild(QObject, "toolChannelGroup"),
+        ]
+        assert all(group is not None for group in groups)
+        narrow_rects = [geometry_in(group, preferences) for group in groups]
+        assert len({round(rect[1]) for rect in narrow_rects}) == 2
+        for rect in narrow_rects:
+            assert rect[0] >= -1
+            assert rect[0] + rect[2] <= float(preferences.property("width")) + 1
+        assert not any(
+            overlaps(first, second)
+            for index, first in enumerate(narrow_rects)
+            for second in narrow_rects[index + 1 :]
+        )
+        frequency_combo = window.findChild(QObject, "toolFrequencyCombo")
+        channel_combo = window.findChild(QObject, "toolChannelCombo")
+        assert frequency_combo is not None and float(frequency_combo.property("width")) >= 88
+        assert channel_combo is not None and float(channel_combo.property("width")) >= 112
+
+        window.setProperty("width", 1360)
+        window.setProperty("height", 860)
+        settle()
+        wide_rects = [geometry_in(group, preferences) for group in groups]
+        assert len({round(rect[1]) for rect in wide_rects}) == 1
+
+        window.setProperty("width", 800)
+        window.setProperty("height", 650)
+        settle()
+        deno_card = find_visual_item(content, "toolCard_deno")
+        assert deno_card is not None
+        flickable = scroll.property("contentItem")
+        assert flickable is not None
+        content_height = float(flickable.property("contentHeight"))
+        viewport_height = float(flickable.property("height"))
+        maximum_y = max(0.0, content_height - viewport_height)
+        assert maximum_y > 0
+        flickable.setProperty("contentY", maximum_y)
+        settle()
+        assert abs(float(flickable.property("contentY")) - maximum_y) <= 2
+
+        deno_y = geometry_in(deno_card, content)[1]
+        deno_height = float(deno_card.property("height"))
+        target_y = min(maximum_y, max(0.0, deno_y + deno_height - viewport_height + 6))
+        flickable.setProperty("contentY", target_y)
+        settle()
+        deno_in_view = geometry_in(deno_card, scroll)
+        assert deno_in_view[1] >= -1
+        assert deno_in_view[1] + deno_in_view[3] <= float(scroll.property("height")) - 16 + 1
+
+        window_content = window.property("contentItem")
+        assert window_content is not None
+        scroll_in_dialog = geometry_in(scroll, window_content)
+        footer_in_dialog = geometry_in(footer, window_content)
+        body_in_dialog = geometry_in(body, window_content)
+        assert scroll_in_dialog[1] + scroll_in_dialog[3] <= footer_in_dialog[1] + 1
+        assert body_in_dialog[1] + body_in_dialog[3] <= footer_in_dialog[1] + 1
+        assert float(scroll.property("bottomPadding")) >= 16
+
+        service = backend._tool_updates
+        record = service._records["yt-dlp"]
+        record.path = "C:/Users/example/" + "very-long-directory/" * 8 + "yt-dlp.exe"
+        snapshots: list[tuple[float, float, float]] = []
+        progress_opacity: list[float] = []
+        for status, message in (
+            (ToolUpdateStatus.CHECKING, "正在检查版本"),
+            (ToolUpdateStatus.UP_TO_DATE, "当前版本已是最新"),
+            (ToolUpdateStatus.NOT_INSTALLED, "未找到可执行文件"),
+            (ToolUpdateStatus.UPDATE_FAILED, "更新失败：" + "较长的错误说明" * 12),
+        ):
+            record.status = status
+            record.message = message
+            service.toolsChanged.emit()
+            settle()
+            card = find_visual_item(content, "toolCard_yt-dlp")
+            actions = find_visual_item(card, "toolActions_yt-dlp") if card is not None else None
+            progress_area = find_visual_item(card, "toolProgressArea_yt-dlp") if card is not None else None
+            progress = find_visual_item(card, "toolProgress_yt-dlp") if card is not None else None
+            assert all(item is not None for item in (card, actions, progress_area, progress))
+            action_rect = geometry_in(actions, card)
+            progress_rect = geometry_in(progress_area, card)
+            snapshots.append((float(card.property("height")), action_rect[1], progress_rect[1]))
+            progress_opacity.append(float(progress.property("opacity")))
+
+        for component in range(3):
+            values = [snapshot[component] for snapshot in snapshots]
+            assert max(values) - min(values) <= 1
+        assert progress_opacity[0] == pytest.approx(1)
+        assert progress_opacity[1:] == pytest.approx([0, 0, 0])
+    finally:
+        qapp.setFont(original_font)
+        backend.prepareExit()
+        dispose_qml_engine(engine)
+        settle()
+        qInstallMessageHandler(previous_handler)
+
+    critical_markers = (
+        "TypeError",
+        "ReferenceError",
+        "Cannot read property",
+        "Cannot call method",
+        "Cannot assign",
+        "Unable to assign",
+        "Binding loop",
     )
     all_messages = warnings + qt_messages
     assert not [

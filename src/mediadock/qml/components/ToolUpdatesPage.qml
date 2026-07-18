@@ -8,6 +8,7 @@ Item {
     required property var theme
     required property var service
     property bool preferencesReady: false
+    clip: true
 
     Component.onCompleted: {
         startupCheck.checked = service.checkOnStartup
@@ -83,6 +84,8 @@ Item {
     }
 
     ColumnLayout {
+        id: toolUpdatesLayout
+        objectName: "toolUpdatesLayout"
         anchors.fill: parent
         anchors.margins: 22
         spacing: 12
@@ -101,95 +104,241 @@ Item {
             }
         }
 
-        RowLayout {
+        GridLayout {
+            id: toolUpdatePreferences
+            objectName: "toolUpdatePreferences"
             Layout.fillWidth: true
-            CheckBox { id: startupCheck; text: "启动时检查组件更新"; onToggled: root.savePreferences() }
-            CheckBox { id: autoInstallCheck; text: "自动安装更新（暂不启用）"; enabled: false; onToggled: root.savePreferences() }
-            Text { text: "检查频率"; color: root.theme.muted; font.pixelSize: 12 }
-            ComboBox {
-                id: frequencyCombo
-                property var values: ["daily", "weekly", "never"]
-                model: ["每天", "每周", "从不"]
-                onActivated: root.savePreferences()
+            Layout.minimumWidth: 0
+            columns: width >= 660 ? 4 : 2
+            columnSpacing: 12
+            rowSpacing: 8
+
+            CheckBox {
+                id: startupCheck
+                objectName: "toolStartupCheck"
+                Layout.fillWidth: true
+                text: "启动时检查组件更新"
+                font.pixelSize: 12
+                onToggled: root.savePreferences()
             }
-            Text { text: "yt-dlp 通道"; color: root.theme.muted; font.pixelSize: 12 }
-            ComboBox {
-                id: channelCombo
-                property var values: ["keep", "stable", "nightly"]
-                model: ["保持当前", "stable", "nightly"]
+
+            CheckBox {
+                id: autoInstallCheck
+                objectName: "toolAutoInstallCheck"
+                Layout.fillWidth: true
+                text: "自动安装更新"
+                font.pixelSize: 12
                 enabled: false
-                onActivated: root.savePreferences()
                 ToolTip.visible: hovered
-                ToolTip.text: "WinGet 更新保持包管理器当前通道；本版不自动切换 standalone/pip 通道。"
+                ToolTip.text: "暂不启用自动安装更新"
+                onToggled: root.savePreferences()
+            }
+
+            RowLayout {
+                id: frequencyGroup
+                objectName: "toolFrequencyGroup"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 6
+                Text { text: "检查频率"; color: root.theme.muted; font.pixelSize: 12 }
+                ComboBox {
+                    id: frequencyCombo
+                    objectName: "toolFrequencyCombo"
+                    Layout.minimumWidth: 88
+                    Layout.preferredWidth: 104
+                    Layout.fillWidth: true
+                    property var values: ["daily", "weekly", "never"]
+                    model: ["每天", "每周", "从不"]
+                    onActivated: root.savePreferences()
+                }
+            }
+
+            RowLayout {
+                id: channelGroup
+                objectName: "toolChannelGroup"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 6
+                Text { text: "yt-dlp 通道"; color: root.theme.muted; font.pixelSize: 12 }
+                ComboBox {
+                    id: channelCombo
+                    objectName: "toolChannelCombo"
+                    Layout.minimumWidth: 112
+                    Layout.preferredWidth: 128
+                    Layout.fillWidth: true
+                    property var values: ["keep", "stable", "nightly"]
+                    model: ["保持当前", "stable", "nightly"]
+                    enabled: false
+                    onActivated: root.savePreferences()
+                    ToolTip.visible: hovered
+                    ToolTip.text: "WinGet 更新保持包管理器当前通道；本版不自动切换 standalone/pip 通道。"
+                }
             }
         }
 
         ScrollView {
+            id: toolUpdatesScroll
+            objectName: "toolUpdatesScroll"
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumWidth: 0
+            Layout.minimumHeight: 0
+            clip: true
             contentWidth: availableWidth
+            bottomPadding: 18
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
             ColumnLayout {
-                width: parent.width
-                spacing: 10
+                id: toolUpdatesContent
+                objectName: "toolUpdatesContent"
+                width: toolUpdatesScroll.availableWidth
+                spacing: 12
 
                 Repeater {
                     model: root.service.tools
                     delegate: Rectangle {
+                        id: toolCard
                         required property var modelData
+                        objectName: "toolCard_" + modelData.key
                         Layout.fillWidth: true
-                        implicitHeight: 146
+                        Layout.minimumWidth: 0
+                        Layout.minimumHeight: 204
+                        Layout.preferredHeight: implicitHeight
+                        implicitHeight: Math.max(Layout.minimumHeight, cardContent.implicitHeight + 24)
                         radius: root.theme.radius
                         color: root.theme.background
                         border.width: 1
                         border.color: root.theme.border
 
                         ColumnLayout {
+                            id: cardContent
                             anchors.fill: parent
                             anchors.margins: 12
                             spacing: 6
+
                             RowLayout {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 Text { text: modelData.name; color: root.theme.text; font.pixelSize: 15; font.weight: Font.DemiBold }
-                                Text { text: modelData.statusLabel; color: modelData.status === "update_failed" ? root.theme.danger : modelData.status === "update_available" ? root.theme.warning : root.theme.muted; font.pixelSize: 12 }
                                 Item { Layout.fillWidth: true }
-                                PrimaryButton { theme: root.theme; compact: true; text: "检查更新"; enabled: !root.service.busy; onClicked: root.service.checkTool(modelData.key) }
+                                Text {
+                                    text: modelData.statusLabel
+                                    color: modelData.status === "update_failed" ? root.theme.danger : modelData.status === "update_available" ? root.theme.warning : root.theme.muted
+                                    font.pixelSize: 12
+                                }
+                            }
+
+                            GridLayout {
+                                objectName: "toolActions_" + modelData.key
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                columns: width >= 440 ? 4 : 2
+                                columnSpacing: 6
+                                rowSpacing: 6
+
+                                PrimaryButton { Layout.fillWidth: true; theme: root.theme; compact: true; text: "检查更新"; enabled: !root.service.busy; onClicked: root.service.checkTool(modelData.key) }
                                 PrimaryButton {
+                                    Layout.fillWidth: true
                                     theme: root.theme; compact: true; primary: true; text: "更新"
                                     enabled: !root.service.busy && modelData.canUpdate
                                     onClicked: { confirmDialog.updateAll = false; confirmDialog.toolKey = modelData.key; confirmDialog.open() }
                                 }
-                                PrimaryButton { theme: root.theme; compact: true; text: "打开目录"; enabled: modelData.canOpenDirectory; onClicked: root.service.openToolDirectory(modelData.key) }
-                                PrimaryButton { theme: root.theme; compact: true; text: "重新检测"; enabled: !root.service.busy; onClicked: root.service.detectTool(modelData.key) }
+                                PrimaryButton { Layout.fillWidth: true; theme: root.theme; compact: true; text: "打开目录"; enabled: modelData.canOpenDirectory; onClicked: root.service.openToolDirectory(modelData.key) }
+                                PrimaryButton { Layout.fillWidth: true; theme: root.theme; compact: true; text: "重新检测"; enabled: !root.service.busy; onClicked: root.service.detectTool(modelData.key) }
                             }
-                            Text { Layout.fillWidth: true; text: modelData.path || "未找到可执行文件"; color: root.theme.muted; font.pixelSize: 11; elide: Text.ElideMiddle }
-                            Text { Layout.fillWidth: true; visible: !!modelData.secondaryPath; text: modelData.secondaryPath ? "ffprobe: " + modelData.secondaryPath + "  ·  " + modelData.secondaryVersion : ""; color: root.theme.muted; font.pixelSize: 10; elide: Text.ElideMiddle }
-                            GridLayout {
-                                Layout.fillWidth: true; columns: 6; columnSpacing: 8
-                                Text { text: "当前版本"; color: root.theme.subtle; font.pixelSize: 10 }
-                                Text { text: modelData.version; color: root.theme.text; font.pixelSize: 11 }
-                                Text { text: "安装来源"; color: root.theme.subtle; font.pixelSize: 10 }
-                                Text { text: modelData.installSourceLabel; color: root.theme.text; font.pixelSize: 11 }
-                                Text { text: "最新版本"; color: root.theme.subtle; font.pixelSize: 10 }
-                                Text { text: modelData.latestVersion; color: root.theme.text; font.pixelSize: 11 }
-                                Text { text: "发布通道"; color: root.theme.subtle; font.pixelSize: 10 }
-                                Text { text: modelData.channel; color: root.theme.text; font.pixelSize: 11 }
-                                Text { text: "说明"; color: root.theme.subtle; font.pixelSize: 10 }
-                                Text { Layout.columnSpan: 3; Layout.fillWidth: true; text: modelData.message; color: root.theme.muted; font.pixelSize: 11; elide: Text.ElideRight }
-                            }
-                            ProgressBar {
+
+                            Text {
                                 Layout.fillWidth: true
-                                visible: modelData.status === "checking" || modelData.status === "updating"
-                                indeterminate: modelData.progress <= 0
-                                value: modelData.progress / 100
+                                Layout.minimumWidth: 0
+                                text: modelData.path || "未找到可执行文件"
+                                color: root.theme.muted
+                                font.pixelSize: 11
+                                maximumLineCount: 1
+                                elide: Text.ElideMiddle
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: modelData.secondaryPath ? "ffprobe: " + modelData.secondaryPath + "  ·  " + modelData.secondaryVersion : " "
+                                opacity: modelData.secondaryPath ? 1 : 0
+                                color: root.theme.muted
+                                font.pixelSize: 10
+                                maximumLineCount: 1
+                                elide: Text.ElideMiddle
+                            }
+
+                            GridLayout {
+                                id: metadataGrid
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                columns: width >= 440 ? 4 : 2
+                                columnSpacing: 12
+                                rowSpacing: 4
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 1
+                                    Text { text: "当前版本"; color: root.theme.subtle; font.pixelSize: 10 }
+                                    Text { Layout.fillWidth: true; text: modelData.version; color: root.theme.text; font.pixelSize: 11; elide: Text.ElideRight }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 1
+                                    Text { text: "安装来源"; color: root.theme.subtle; font.pixelSize: 10 }
+                                    Text { Layout.fillWidth: true; text: modelData.installSourceLabel; color: root.theme.text; font.pixelSize: 11; elide: Text.ElideRight }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 1
+                                    Text { text: "最新版本"; color: root.theme.subtle; font.pixelSize: 10 }
+                                    Text { Layout.fillWidth: true; text: modelData.latestVersion; color: root.theme.text; font.pixelSize: 11; elide: Text.ElideRight }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 1
+                                    Text { text: "发布通道"; color: root.theme.subtle; font.pixelSize: 10 }
+                                    Text { Layout.fillWidth: true; text: modelData.channel; color: root.theme.text; font.pixelSize: 11; elide: Text.ElideRight }
+                                }
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.minimumHeight: 32
+                                Layout.preferredHeight: 32
+                                Layout.maximumHeight: 32
+                                text: "说明  " + (modelData.message || "—")
+                                color: root.theme.muted
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
+                            }
+
+                            Item {
+                                objectName: "toolProgressArea_" + modelData.key
+                                Layout.fillWidth: true
+                                Layout.minimumHeight: 6
+                                Layout.preferredHeight: 6
+                                Layout.maximumHeight: 6
+                                clip: true
+                                ProgressBar {
+                                    objectName: "toolProgress_" + modelData.key
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    height: 4
+                                    opacity: modelData.status === "checking" || modelData.status === "updating" ? 1 : 0
+                                    indeterminate: opacity > 0 && modelData.progress <= 0
+                                    value: modelData.progress / 100
+                                }
                             }
                         }
                     }
                 }
 
                 Rectangle {
+                    objectName: "toolUpdateLogCard"
                     Layout.fillWidth: true
-                    implicitHeight: 160
+                    Layout.minimumHeight: 160
+                    Layout.preferredHeight: 176
+                    implicitHeight: 176
                     radius: root.theme.radius
                     color: root.theme.background
                     border.width: 1
@@ -216,6 +365,13 @@ Item {
                             }
                         }
                     }
+                }
+
+                Item {
+                    objectName: "toolUpdatesBottomPadding"
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: 8
+                    Layout.preferredHeight: 8
                 }
             }
         }
