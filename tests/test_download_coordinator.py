@@ -94,11 +94,30 @@ def test_download_directory_is_not_replaced_by_media_filenames(tmp_path) -> None
     coordinator.set_queue(queue)
 
     partial_file = str(tmp_path / "chosen download directory" / "video.part")
+    expected_file = str(tmp_path / "chosen download directory" / "video.webm")
     moved_file = str(tmp_path / "chosen download directory" / "video.mkv")
     coordinator._progress(task["id"], {"filename": partial_file})
     coordinator._info(
         task["id"],
-        {"event": "after_move", "filepath": moved_file, "resolution": "1080p"},
+        {
+            "event": "before_dl",
+            "title": "yt-dlp 返回的真实标题",
+            "filepath": expected_file,
+        },
+    )
+    before_move = queue.get_task(task["id"])
+    assert before_move is not None
+    assert before_move["expected_filename"] == expected_file
+    assert before_move["media_title"] == "yt-dlp 返回的真实标题"
+    assert not before_move.get("final_filepath")
+    coordinator._info(
+        task["id"],
+        {
+            "event": "after_move",
+            "title": "yt-dlp 返回的真实标题",
+            "filepath": moved_file,
+            "resolution": "1080p",
+        },
     )
     coordinator._completed(task["id"], moved_file)
 
@@ -106,6 +125,9 @@ def test_download_directory_is_not_replaced_by_media_filenames(tmp_path) -> None
     assert saved is not None
     assert saved["output_path"] == output_directory
     assert saved["filename"] == partial_file
+    assert saved["expected_filename"] == expected_file
+    assert saved["media_title"] == "yt-dlp 返回的真实标题"
+    assert saved["final_filepath"] == moved_file
     assert saved["final_file_path"] == moved_file
     assert saved["status"] == "completed"
 

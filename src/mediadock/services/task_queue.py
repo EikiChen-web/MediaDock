@@ -193,7 +193,9 @@ class TaskQueue:
             "url": url,
             "site": _normalise_site(source.get("site"), url),
             "title": str(source.get("title", "")),
+            "media_title": str(source.get("media_title") or source.get("title", "")),
             "thumbnail": str(source.get("thumbnail", "")),
+            "thumbnail_url": str(source.get("thumbnail_url") or source.get("thumbnail", "")),
             "status": status,
             "progress": float(source.get("progress") or 0.0),
             "downloaded_bytes": int(source.get("downloaded_bytes") or 0),
@@ -201,6 +203,9 @@ class TaskQueue:
             "speed": source.get("speed"),
             "eta": source.get("eta"),
             "output_path": str(source.get("output_path", "")),
+            "expected_filename": str(source.get("expected_filename") or source.get("filename", "")),
+            "final_filepath": str(source.get("final_filepath") or source.get("final_file_path", "")),
+            "final_file_path": str(source.get("final_file_path") or source.get("final_filepath", "")),
             "quality": str(_enum_value(source.get("quality", "original"))),
             "container": str(_enum_value(source.get("container", "mkv"))),
             "proxy_mode": str(proxy_mode if proxy_mode is not None else "auto").lower(),
@@ -555,8 +560,12 @@ class TaskQueue:
             "speed",
             "eta",
             "filename",
+            "expected_filename",
             "output_path",
             "final_file_path",
+            "final_filepath",
+            "media_title",
+            "title",
             "fragment_index",
             "fragment_count",
             "playlist_index",
@@ -577,10 +586,26 @@ class TaskQueue:
                     "percent": "progress",
                     "playlist_index": "current_item",
                     "playlist_count": "total_items",
+                    "filename": "expected_filename",
                 }.get(key, key)
-                if destination in {"filename", "output_path", "final_file_path"}:
+                if destination in {
+                    "expected_filename",
+                    "output_path",
+                    "final_file_path",
+                    "final_filepath",
+                    "media_title",
+                    "title",
+                }:
                     if value:
                         task[destination] = str(value)
+                        if key == "filename":
+                            task["filename"] = str(value)
+                        elif destination in {"final_file_path", "final_filepath"}:
+                            task["final_file_path"] = str(value)
+                            task["final_filepath"] = str(value)
+                        elif destination in {"media_title", "title"}:
+                            task["media_title"] = str(value)
+                            task["title"] = str(value)
                 else:
                     task[destination] = value
             if task.get("total_bytes") is None and task.get("total_bytes_estimate"):
@@ -610,6 +635,7 @@ class TaskQueue:
         task_id: str,
         *,
         final_file_path: str | None = None,
+        final_filepath: str | None = None,
         schedule: bool = True,
     ) -> dict[str, Any]:
         task_id = str(task_id)
@@ -617,8 +643,10 @@ class TaskQueue:
             task = self._tasks.get(task_id)
             if task is None:
                 raise KeyError(task_id)
-            if final_file_path:
-                task["final_file_path"] = final_file_path
+            final_path = final_filepath or final_file_path
+            if final_path:
+                task["final_filepath"] = str(final_path)
+                task["final_file_path"] = str(final_path)
             task["progress"] = 100.0
             task["speed"] = None
             task["eta"] = 0

@@ -374,6 +374,7 @@ ApplicationWindow {
                                 theme: window.appTheme
                                 taskId: model.taskId
                                 title: model.title
+                                mediaTitle: model.mediaTitle
                                 site: model.site
                                 status: model.status
                                 progress: model.progress
@@ -382,6 +383,9 @@ ApplicationWindow {
                                 eta: model.eta
                                 resolution: model.resolution
                                 thumbnail: model.thumbnail
+                                thumbnailUrl: model.thumbnailUrl
+                                expectedFilename: model.expectedFilename
+                                finalFilepath: model.finalFilepath
                                 currentItem: model.currentItem
                                 totalItems: model.totalItems
                                 errorMessage: model.errorMessage
@@ -390,6 +394,7 @@ ApplicationWindow {
                                 onCancelRequested: function(id) { backend.cancelTask(id) }
                                 onRetryRequested: function(id) { backend.retryTask(id) }
                                 onRemoveRequested: function(id) { backend.removeTask(id) }
+                                onOpenFileRequested: function(id) { backend.openTaskFile(id) }
                                 onOpenFolderRequested: function(id) { backend.openTaskFolder(id) }
                             }
 

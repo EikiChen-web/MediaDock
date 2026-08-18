@@ -42,7 +42,9 @@ class DownloadTask:
     id: str = field(default_factory=lambda: str(uuid4()))
     site: SiteType = SiteType.GENERIC
     title: str = ""
+    media_title: str = ""
     thumbnail: str = ""
+    thumbnail_url: str = ""
     author: str = ""
     status: TaskStatus = TaskStatus.PENDING
     progress: float = 0.0
@@ -52,6 +54,8 @@ class DownloadTask:
     eta: int | None = None
     output_path: str = ""
     final_file_path: str = ""
+    expected_filename: str = ""
+    final_filepath: str = ""
     quality: QualityPreset = QualityPreset.ORIGINAL
     container: ContainerFormat = ContainerFormat.MKV
     proxy_mode: ProxyMode | None = None
@@ -81,6 +85,12 @@ class DownloadTask:
         self.cookie_mode = _enum_or_default(CookieMode, self.cookie_mode, None)
         self.kind = _enum_or_default(TaskKind, self.kind, TaskKind.SINGLE)
         self.progress = min(100.0, max(0.0, float(self.progress)))
+        self.media_title = self.media_title or self.title
+        self.title = self.title or self.media_title
+        self.thumbnail_url = self.thumbnail_url or self.thumbnail
+        self.thumbnail = self.thumbnail or self.thumbnail_url
+        self.final_filepath = self.final_filepath or self.final_file_path
+        self.final_file_path = self.final_file_path or self.final_filepath
 
     @property
     def is_playlist(self) -> bool:
@@ -126,7 +136,9 @@ class DownloadTask:
                 SiteType, data.get("site"), SiteType.GENERIC
             ),
             "title": str(data.get("title", "")),
+            "media_title": str(data.get("media_title") or data.get("title", "")),
             "thumbnail": str(data.get("thumbnail", "")),
+            "thumbnail_url": str(data.get("thumbnail_url") or data.get("thumbnail", "")),
             "author": str(data.get("author", "")),
             "status": _enum_or_default(
                 TaskStatus, data.get("status"), TaskStatus.PENDING
@@ -138,6 +150,8 @@ class DownloadTask:
             "eta": data.get("eta"),
             "output_path": str(data.get("output_path", "")),
             "final_file_path": str(data.get("final_file_path", "")),
+            "expected_filename": str(data.get("expected_filename") or data.get("filename", "")),
+            "final_filepath": str(data.get("final_filepath") or data.get("final_file_path", "")),
             "quality": _enum_or_default(
                 QualityPreset, data.get("quality"), QualityPreset.ORIGINAL
             ),

@@ -19,7 +19,7 @@ import threading
 from typing import Any
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _utc_now() -> str:
@@ -49,7 +49,9 @@ TASK_COLUMNS = (
     "url",
     "site",
     "title",
+    "media_title",
     "thumbnail",
+    "thumbnail_url",
     "author",
     "status",
     "progress",
@@ -59,6 +61,8 @@ TASK_COLUMNS = (
     "eta",
     "output_path",
     "final_file_path",
+    "expected_filename",
+    "final_filepath",
     "quality",
     "container",
     "proxy_mode",
@@ -145,6 +149,7 @@ class Database:
             migrations = {
                 1: self._migration_001,
                 2: self._migration_002,
+                3: self._migration_003,
             }
             for version in sorted(migrations):
                 if version in applied:
@@ -250,6 +255,38 @@ class Database:
                     f"ALTER TABLE tasks ADD COLUMN {column} {declaration}"
                 )
 
+    @staticmethod
+    def _migration_003(connection: sqlite3.Connection) -> None:
+        """Persist explicit display metadata and yt-dlp's two path stages."""
+
+        existing = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
+        }
+        additions = {
+            "media_title": "TEXT NOT NULL DEFAULT ''",
+            "thumbnail_url": "TEXT NOT NULL DEFAULT ''",
+            "expected_filename": "TEXT NOT NULL DEFAULT ''",
+            "final_filepath": "TEXT NOT NULL DEFAULT ''",
+        }
+        for column, declaration in additions.items():
+            if column not in existing:
+                connection.execute(
+                    f"ALTER TABLE tasks ADD COLUMN {column} {declaration}"
+                )
+        connection.execute(
+            "UPDATE tasks SET media_title = title "
+            "WHERE media_title = '' AND title <> ''"
+        )
+        connection.execute(
+            "UPDATE tasks SET thumbnail_url = thumbnail "
+            "WHERE thumbnail_url = '' AND thumbnail <> ''"
+        )
+        connection.execute(
+            "UPDATE tasks SET final_filepath = final_file_path "
+            "WHERE final_filepath = '' AND final_file_path <> ''"
+        )
+
     @property
     def schema_version(self) -> int:
         with self.connection() as connection:
@@ -292,7 +329,9 @@ class Database:
         defaults: dict[str, Any] = {
             "site": "generic",
             "title": "",
+            "media_title": "",
             "thumbnail": "",
+            "thumbnail_url": "",
             "author": "",
             "status": "pending",
             "progress": 0.0,
@@ -302,6 +341,8 @@ class Database:
             "eta": None,
             "output_path": "",
             "final_file_path": "",
+            "expected_filename": "",
+            "final_filepath": "",
             "quality": "original",
             "container": "mkv",
             "proxy_mode": "auto",
@@ -320,14 +361,37 @@ class Database:
         record["id"] = str(source["id"])
         record["url"] = str(source["url"])
         record["raw_options_json"] = raw_options
+        record["media_title"] = str(
+            source.get("media_title") or source.get("title") or ""
+        )
+        record["title"] = str(source.get("title") or record["media_title"])
+        record["thumbnail_url"] = str(
+            source.get("thumbnail_url") or source.get("thumbnail") or ""
+        )
+        record["thumbnail"] = str(
+            source.get("thumbnail") or record["thumbnail_url"]
+        )
+        record["expected_filename"] = str(
+            source.get("expected_filename") or source.get("filename") or ""
+        )
+        record["final_filepath"] = str(
+            source.get("final_filepath") or source.get("final_file_path") or ""
+        )
+        record["final_file_path"] = str(
+            source.get("final_file_path") or record["final_filepath"]
+        )
         for key, fallback in {
             "site": "generic",
             "title": "",
+            "media_title": "",
             "thumbnail": "",
+            "thumbnail_url": "",
             "author": "",
             "status": "pending",
             "output_path": "",
             "final_file_path": "",
+            "expected_filename": "",
+            "final_filepath": "",
             "quality": "original",
             "container": "mkv",
             "proxy_mode": "auto",
@@ -504,8 +568,12 @@ class Database:
                     str(source["id"]) if source.get("id") is not None else None,
                     str(source.get("url", "")),
                     _normalise_value(source.get("site", "generic")),
-                    str(source.get("title", "")),
-                    str(source.get("final_file_path") or source.get("output_path", "")),
+                    str(source.get("media_title") or source.get("title", "")),
+                    str(
+                        source.get("final_filepath")
+                        or source.get("final_file_path")
+                        or source.get("output_path", "")
+                    ),
                     source.get("completed_at") or _utc_now(),
                     metadata_payload,
                 ),

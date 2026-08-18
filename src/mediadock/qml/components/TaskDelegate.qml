@@ -7,6 +7,7 @@ Rectangle {
     required property var theme
     required property string taskId
     required property string title
+    property string mediaTitle: ""
     required property string site
     required property string status
     required property real progress
@@ -15,6 +16,9 @@ Rectangle {
     required property string eta
     required property string resolution
     property string thumbnail: ""
+    property string thumbnailUrl: ""
+    property string expectedFilename: ""
+    property string finalFilepath: ""
     property int currentItem: 0
     property int totalItems: 0
     property string errorMessage: ""
@@ -24,7 +28,17 @@ Rectangle {
     signal cancelRequested(string taskId)
     signal retryRequested(string taskId)
     signal removeRequested(string taskId)
+    signal openFileRequested(string taskId)
     signal openFolderRequested(string taskId)
+
+    function basename(path) {
+        var normalized = (path || "").replace(/\\/g, "/")
+        var separator = normalized.lastIndexOf("/")
+        return separator >= 0 ? normalized.substring(separator + 1) : normalized
+    }
+
+    readonly property string displayedPath: finalFilepath || expectedFilename
+    readonly property string displayedFilename: basename(displayedPath)
 
     implicitHeight: details.visible ? 156 : 132
     radius: theme.radius
@@ -49,14 +63,16 @@ Rectangle {
             clip: true
             Image {
                 id: thumbnailImage
+                objectName: "taskThumbnailImage"
                 anchors.fill: parent
-                source: root.thumbnail
+                source: root.thumbnailUrl || root.thumbnail
                 asynchronous: true
                 cache: true
                 fillMode: Image.PreserveAspectCrop
                 visible: status === Image.Ready
             }
             Text {
+                objectName: "taskThumbnailPlaceholder"
                 anchors.centerIn: parent
                 visible: thumbnailImage.status !== Image.Ready
                 text: root.site === "youtube" ? "YT" : root.site === "bilibili" ? "B站" : "WEB"
@@ -75,8 +91,9 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 9
                 Text {
+                    objectName: "taskMediaTitle"
                     Layout.fillWidth: true
-                    text: root.title || "等待获取标题"
+                    text: root.mediaTitle || root.title || "等待获取标题"
                     color: theme.text
                     font.pixelSize: 14
                     font.weight: Font.DemiBold
@@ -139,18 +156,24 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 8
                 Text {
+                    id: secondaryInfo
+                    objectName: "taskFilenameText"
                     Layout.fillWidth: true
-                    text: root.errorMessage
-                    visible: root.errorMessage.length > 0
-                    color: theme.danger
+                    text: root.errorMessage || root.displayedFilename
+                    visible: text.length > 0
+                    color: root.errorMessage.length > 0 ? theme.danger : theme.muted
                     font.pixelSize: 11
-                    elide: Text.ElideRight
+                    elide: root.errorMessage.length > 0 ? Text.ElideRight : Text.ElideMiddle
+                    ToolTip.visible: filenameHover.hovered && root.errorMessage.length === 0 && root.displayedPath.length > 0
+                    ToolTip.text: root.displayedPath
+                    HoverHandler { id: filenameHover }
                 }
-                Item { Layout.fillWidth: root.errorMessage.length === 0 }
+                Item { Layout.fillWidth: !secondaryInfo.visible }
                 PrimaryButton { theme: root.theme; compact: true; text: "暂停"; visible: root.status === "downloading" || root.status === "merging"; onClicked: root.pauseRequested(root.taskId) }
                 PrimaryButton { theme: root.theme; compact: true; text: "恢复"; visible: root.status === "paused" || root.status === "waiting_network"; onClicked: root.resumeRequested(root.taskId) }
                 PrimaryButton { theme: root.theme; compact: true; text: "取消"; visible: ["pending","analyzing","waiting_network","downloading","merging","paused"].indexOf(root.status) >= 0; onClicked: root.cancelRequested(root.taskId) }
                 PrimaryButton { theme: root.theme; compact: true; text: "重试"; visible: root.status === "failed" || root.status === "cancelled"; onClicked: root.retryRequested(root.taskId) }
+                PrimaryButton { objectName: "taskOpenFileButton"; theme: root.theme; compact: true; text: "打开文件"; visible: root.status === "completed" && root.finalFilepath.length > 0; onClicked: root.openFileRequested(root.taskId) }
                 PrimaryButton { theme: root.theme; compact: true; text: "打开目录"; visible: root.status === "completed" || root.status === "skipped"; onClicked: root.openFolderRequested(root.taskId) }
                 PrimaryButton { theme: root.theme; compact: true; danger: true; text: "删除"; visible: ["downloading","merging","analyzing"].indexOf(root.status) < 0; onClicked: root.removeRequested(root.taskId) }
             }

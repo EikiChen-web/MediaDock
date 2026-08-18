@@ -92,12 +92,15 @@ def test_typed_task_playlist_fields_survive_restart(tmp_path) -> None:
         id="typed",
         url="https://www.bilibili.com/video/BV1test",
         site=SiteType.BILIBILI,
+        media_title="真实媒体标题",
+        thumbnail_url="https://i.example.test/cover.jpg",
+        expected_filename=r"D:\视频\预期文件.webm",
+        final_filepath=r"D:\视频\真实成品 (1).mkv",
         author="UP 主",
         kind=TaskKind.PLAYLIST,
         current_item=2,
         total_items=8,
         resolution="2160p",
-        final_file_path=r"D:\视频\成品.mkv",
     )
     database.save_task(typed)
 
@@ -108,4 +111,8 @@ def test_typed_task_playlist_fields_survive_restart(tmp_path) -> None:
     assert restored.kind is TaskKind.PLAYLIST
     assert restored.current_item == 2
     assert restored.total_items == 8
-    assert restored.final_file_path.endswith("成品.mkv")
+    assert restored.media_title == "真实媒体标题"
+    assert restored.thumbnail_url.endswith("cover.jpg")
+    assert restored.expected_filename.endswith("预期文件.webm")
+    assert restored.final_filepath.endswith("真实成品 (1).mkv")
+    assert restored.final_file_path == restored.final_filepath

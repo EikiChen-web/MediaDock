@@ -10,13 +10,13 @@ os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
 import pytest
 from PySide6.QtCore import QObject, QPointF, QtMsgType, QUrl, qInstallMessageHandler
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtWidgets import QApplication
 
 from mediadock.ui.backend import AppBackend
 from mediadock.core.command_builder import CommandBuilder
-from mediadock.models.enums import TaskKind
+from mediadock.models.enums import TaskKind, TaskStatus
 from mediadock.models.task import DownloadTask
 from mediadock.models.tool_update import ToolUpdateStatus
 
@@ -33,6 +33,11 @@ def make_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AppBackend:
     backend = AppBackend()
     # UI tests validate the bridge itself; executable probing has its own tests.
     backend._diagnostics.run = lambda _settings: None  # type: ignore[method-assign]
+    backend._tool_updates._preference_reader = (
+        lambda key, default: {"check_on_startup": False}
+        if key == "tool_updates"
+        else default
+    )
     return backend
 
 
@@ -54,6 +59,45 @@ def test_backend_adds_pending_generic_task_without_starting_process(
     assert backend.taskModel.rowCount() == 1
     assert backend.waitingCount == 1
     assert backend.taskModel.task(backend._queue.tasks[0]["id"])["proxy_mode"] == "direct"
+    backend.prepareExit()
+
+
+def test_open_task_file_and_folder_use_exact_final_filepath(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    output_directory = tmp_path / "下载目录"
+    output_directory.mkdir()
+    final_file = output_directory / "FFmpeg 清理后的文件名 (2).mkv"
+    final_file.write_bytes(b"fixture")
+    guessed_file = output_directory / "媒体标题.mkv"
+    opened: list[QUrl] = []
+    monkeypatch.setattr(
+        QDesktopServices,
+        "openUrl",
+        lambda url: opened.append(url) or True,
+    )
+    backend._queue.enqueue(
+        DownloadTask(
+            id="open-final",
+            url="https://example.com/video",
+            media_title="媒体标题",
+            expected_filename=str(guessed_file),
+            final_filepath=str(final_file),
+            output_path=str(output_directory),
+            status=TaskStatus.COMPLETED,
+        )
+    )
+
+    backend.openTaskFile("open-final")
+    backend.openTaskFolder("open-final")
+    qapp.processEvents()
+
+    assert [Path(url.toLocalFile()) for url in opened] == [
+        final_file,
+        final_file.parent,
+    ]
+    assert guessed_file not in [Path(url.toLocalFile()) for url in opened]
     backend.prepareExit()
 
 
@@ -95,18 +139,49 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
         assert tool_updates_page.property("visible") is True
         settings_dialog.close()
 
-        backend.addDownload(
-            "https://www.bilibili.com/video/BV1xx411c7mD",
-            False,
-            "最高 1080p",
-            "MKV",
-            str(tmp_path / "视频"),
-            False,
-            "auto",
-            "",
+        final_path = tmp_path / "视频" / "清理后的真实文件名 (1).mkv"
+        backend._queue.enqueue(
+            DownloadTask(
+                id="completed-card",
+                url="https://www.bilibili.com/video/BV1xx411c7mD",
+                media_title="yt-dlp 返回的视频真实标题",
+                thumbnail_url=QUrl.fromLocalFile(
+                    str(tmp_path / "不存在的缩略图.jpg")
+                ).toString(),
+                expected_filename=str(tmp_path / "视频" / "预期文件.webm"),
+                final_filepath=str(final_path),
+                status=TaskStatus.COMPLETED,
+                output_path=str(tmp_path / "视频"),
+            )
         )
         qapp.processEvents()
         assert backend.taskModel.rowCount() == 1
+        visual_root = root.property("contentItem")
+
+        def find_visual(item: QObject, name: str) -> QObject | None:
+            if item.objectName() == name:
+                return item
+            for child in item.childItems():  # type: ignore[attr-defined]
+                found = find_visual(child, name)
+                if found is not None:
+                    return found
+            return None
+
+        title_item = find_visual(visual_root, "taskMediaTitle")
+        filename_item = find_visual(visual_root, "taskFilenameText")
+        thumbnail_item = find_visual(visual_root, "taskThumbnailImage")
+        placeholder_item = find_visual(visual_root, "taskThumbnailPlaceholder")
+        open_file_button = find_visual(visual_root, "taskOpenFileButton")
+        assert title_item is not None
+        assert title_item.property("text") == "yt-dlp 返回的视频真实标题"
+        assert filename_item is not None
+        assert filename_item.property("text") == final_path.name
+        assert thumbnail_item is not None
+        assert Path(thumbnail_item.property("source").toLocalFile()).name == (
+            "不存在的缩略图.jpg"
+        )
+        assert placeholder_item is not None and placeholder_item.property("visible")
+        assert open_file_button is not None and open_file_button.property("visible")
         backend.prepareExit()
         dispose_qml_engine(engine)
         qapp.processEvents()
@@ -287,6 +362,7 @@ def test_tool_updates_page_layout_scrolls_at_small_size_and_stays_stable(
             record.status = status
             record.message = message
             service.toolsChanged.emit()
+            settle()
             settle()
             card = find_visual_item(content, "toolCard_yt-dlp")
             actions = find_visual_item(card, "toolActions_yt-dlp") if card is not None else None

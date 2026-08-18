@@ -599,6 +599,7 @@ class AppBackend(QObject):
             "loginRequired": bool(result.get("requires_login")),
         }
         thumbnail = str(result.get("thumbnail") or "")
+        self._analysis_result["thumbnail_url"] = thumbnail
         self._analysis_thumbnail_source = ""
         if thumbnail:
             parsed_thumbnail = urlsplit(thumbnail)
@@ -727,7 +728,13 @@ class AppBackend(QObject):
                 url=url,
                 site=site,
                 title=str(matching_analysis.get("title") or hostname or url),
+                media_title=str(matching_analysis.get("title") or hostname or url),
                 thumbnail=str(matching_analysis.get("thumbnail") or ""),
+                thumbnail_url=str(
+                    matching_analysis.get("thumbnail_url")
+                    or matching_analysis.get("thumbnail")
+                    or ""
+                ),
                 author=str(matching_analysis.get("author") or ""),
                 quality=quality,
                 container=container,
@@ -815,11 +822,27 @@ class AppBackend(QObject):
     def openTaskFolder(self, task_id: str) -> None:
         task = self._queue.get_task(task_id)
         if task:
-            final_file = str(task.get("final_file_path") or "")
+            final_file = str(
+                task.get("final_filepath") or task.get("final_file_path") or ""
+            )
             directory = str(Path(final_file).parent) if final_file else str(
                 task.get("output_path") or self.downloadDirectory
             )
             self.openDirectory(directory)
+
+    @Slot(str)
+    def openTaskFile(self, task_id: str) -> None:
+        task = self._queue.get_task(task_id)
+        if not task:
+            self.toastRequested.emit("任务不存在", "warning")
+            return
+        final_file = Path(
+            str(task.get("final_filepath") or task.get("final_file_path") or "")
+        ).expanduser()
+        if not final_file.is_file():
+            self.toastRequested.emit("最终文件不存在或尚未生成", "warning")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(final_file)))
 
     @Slot()
     def startAll(self) -> None:
@@ -844,11 +867,13 @@ class AppBackend(QObject):
         if event == "waiting_network":
             self._status_message = "代理不可用：YouTube 任务正在等待网络"
         elif event == "completed":
-            self._status_message = f"下载完成：{task.get('title') or task.get('url')}"
+            media_title = task.get("media_title") or task.get("title") or task.get("url")
+            final_filepath = task.get("final_filepath") or task.get("final_file_path")
+            self._status_message = f"下载完成：{media_title}"
             self.toastRequested.emit(self._status_message, "info")
             self._notifications.download_completed(
-                str(task.get("title") or task.get("url") or "任务"),
-                str(task.get("final_file_path") or task.get("output_path") or ""),
+                str(media_title or "任务"),
+                str(final_filepath or task.get("output_path") or ""),
             )
             completion_action = self._settings_model.general.completion_behavior
             if completion_action == "open_folder":

@@ -54,6 +54,10 @@ class TaskListModel(QAbstractListModel):
     CurrentItemRole = Qt.UserRole + 11
     TotalItemsRole = Qt.UserRole + 12
     ErrorMessageRole = Qt.UserRole + 13
+    MediaTitleRole = Qt.UserRole + 14
+    ThumbnailUrlRole = Qt.UserRole + 15
+    ExpectedFilenameRole = Qt.UserRole + 16
+    FinalFilepathRole = Qt.UserRole + 17
 
     _ROLE_NAMES = {
         TaskIdRole: b"taskId",
@@ -69,6 +73,10 @@ class TaskListModel(QAbstractListModel):
         CurrentItemRole: b"currentItem",
         TotalItemsRole: b"totalItems",
         ErrorMessageRole: b"errorMessage",
+        MediaTitleRole: b"mediaTitle",
+        ThumbnailUrlRole: b"thumbnailUrl",
+        ExpectedFilenameRole: b"expectedFilename",
+        FinalFilepathRole: b"finalFilepath",
     }
 
     def __init__(self, tasks: list[Mapping[str, Any]] | None = None, parent=None) -> None:
@@ -89,7 +97,12 @@ class TaskListModel(QAbstractListModel):
         if role == self.TaskIdRole:
             return str(task.get("id", ""))
         if role == self.TitleRole:
-            return str(task.get("title") or task.get("url") or "等待获取标题")
+            return str(
+                task.get("media_title")
+                or task.get("title")
+                or task.get("url")
+                or "等待获取标题"
+            )
         if role == self.SiteRole:
             return str(task.get("site", "generic"))
         if role == self.StatusRole:
@@ -118,6 +131,14 @@ class TaskListModel(QAbstractListModel):
             return int(task.get("total_items") or 0)
         if role == self.ErrorMessageRole:
             return str(task.get("error_message") or "")
+        if role == self.MediaTitleRole:
+            return str(task.get("media_title") or task.get("title") or "")
+        if role == self.ThumbnailUrlRole:
+            return str(task.get("thumbnail_url") or task.get("thumbnail") or "")
+        if role == self.ExpectedFilenameRole:
+            return str(task.get("expected_filename") or task.get("filename") or "")
+        if role == self.FinalFilepathRole:
+            return str(task.get("final_filepath") or task.get("final_file_path") or "")
         return None
 
     @Slot(list)

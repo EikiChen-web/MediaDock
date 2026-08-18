@@ -232,7 +232,7 @@ Item {
                                 objectName: "toolActions_" + modelData.key
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                columns: width >= 440 ? 4 : 2
+                                columns: width >= 400 ? 4 : 2
                                 columnSpacing: 6
                                 rowSpacing: 6
 
@@ -271,7 +271,7 @@ Item {
                                 id: metadataGrid
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                columns: width >= 440 ? 4 : 2
+                                columns: width >= 400 ? 4 : 2
                                 columnSpacing: 12
                                 rowSpacing: 4
 

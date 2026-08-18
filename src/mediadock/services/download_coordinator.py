@@ -114,12 +114,18 @@ class DownloadCoordinator(QObject):
     def _info(self, task_id: str, info: dict[str, Any]) -> None:
         if self._queue is None:
             return
+        event = str(info.get("event") or "").lower()
         changes = {
-            "final_file_path": info.get("filepath"),
+            "media_title": info.get("title"),
             "resolution": info.get("resolution"),
             "current_item": info.get("playlist_index"),
             "total_items": info.get("playlist_count", info.get("n_entries")),
         }
+        filepath = info.get("filepath")
+        if filepath and event in {"before_dl", "before"}:
+            changes["expected_filename"] = filepath
+        elif filepath and event in {"after_move", "after", "completed"}:
+            changes["final_filepath"] = filepath
         try:
             self._queue.update_progress(task_id, **{k: v for k, v in changes.items() if v is not None})
         except (KeyError, ValueError):
@@ -135,7 +141,7 @@ class DownloadCoordinator(QObject):
     def _completed(self, task_id: str, path: str) -> None:
         if self._queue is not None:
             try:
-                self._queue.complete(task_id, final_file_path=path or None)
+                self._queue.complete(task_id, final_filepath=path or None)
             except (KeyError, ValueError):
                 pass
         self._cleanup(task_id)
