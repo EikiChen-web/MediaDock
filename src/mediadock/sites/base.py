@@ -116,6 +116,11 @@ class SiteAdapter(ABC):
     ) -> SitePolicy:
         return self.policy(settings, hostname)
 
+    def command_options(self) -> tuple[str, ...]:
+        """Return site-owned yt-dlp options for analysis and downloads."""
+
+        return ()
+
 
 def detect_site(url: str) -> SiteType:
     # Local import prevents a base/registry import cycle.

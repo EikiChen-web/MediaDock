@@ -28,6 +28,8 @@ from mediadock.models.settings import AppSettings
 
 YOUTUBE_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 BILIBILI_URL = "https://www.bilibili.com/video/BV1xx411c7mD"
+TIKTOK_URL = "https://www.tiktok.com/@leedo0804_official/video/7665895821728025863"
+GENERIC_URL = "https://example.org/video/1"
 
 
 @pytest.fixture
@@ -244,6 +246,37 @@ def test_analysis_command_uses_same_site_routes(settings: AppSettings) -> None:
     assert "--dump-single-json" in youtube
     assert "--flat-playlist" in youtube
     assert "--skip-download" in youtube
+
+
+def test_tiktok_download_command_includes_temporary_referer(settings: AppSettings) -> None:
+    command = CommandBuilder(settings).build(TIKTOK_URL)
+
+    assert argument_value(command, "--referer") == "https://www.tiktok.com/"
+    assert "--impersonate" not in command
+    assert "--cookies-from-browser" not in command
+
+
+def test_tiktok_analysis_command_includes_temporary_referer(settings: AppSettings) -> None:
+    command = CommandBuilder(settings).build_analysis_command(TIKTOK_URL)
+
+    assert argument_value(command, "--referer") == "https://www.tiktok.com/"
+    assert "--impersonate" not in command
+    assert "--cookies-from-browser" not in command
+
+
+def test_youtube_command_does_not_include_tiktok_referer(settings: AppSettings) -> None:
+    assert "--referer" not in CommandBuilder(settings).build(YOUTUBE_URL)
+    assert "--referer" not in CommandBuilder(settings).build_analysis_command(YOUTUBE_URL)
+
+
+def test_bilibili_command_does_not_include_tiktok_referer(settings: AppSettings) -> None:
+    assert "--referer" not in CommandBuilder(settings).build(BILIBILI_URL)
+    assert "--referer" not in CommandBuilder(settings).build_analysis_command(BILIBILI_URL)
+
+
+def test_generic_command_does_not_include_tiktok_referer(settings: AppSettings) -> None:
+    assert "--referer" not in CommandBuilder(settings).build(GENERIC_URL)
+    assert "--referer" not in CommandBuilder(settings).build_analysis_command(GENERIC_URL)
 
 
 def test_spoofed_youtube_hostname_does_not_get_youtube_policy(settings: AppSettings) -> None:

@@ -12,17 +12,20 @@ from mediadock.models.enums import SiteType
 from .base import InvalidUrlError, SiteAdapter, SitePolicy, parse_http_url
 from .bilibili import BilibiliAdapter
 from .generic import GenericAdapter
+from .tiktok import TIKTOK_COMMAND_OPTIONS, TikTokAdapter
 from .youtube import YouTubeAdapter, YouTubeUrlInfo, inspect_youtube_url
 
 
 YOUTUBE_ADAPTER = YouTubeAdapter()
 BILIBILI_ADAPTER = BilibiliAdapter()
 GENERIC_ADAPTER = GenericAdapter()
+TIKTOK_ADAPTER = TikTokAdapter()
 
 # Specific adapters must precede the generic HTTP(S) fallback.
 SITE_ADAPTERS: tuple[SiteAdapter, ...] = (
     YOUTUBE_ADAPTER,
     BILIBILI_ADAPTER,
+    TIKTOK_ADAPTER,
     GENERIC_ADAPTER,
 )
 
@@ -46,6 +49,7 @@ def adapter_for_site(site: SiteType | str) -> SiteAdapter:
     return {
         SiteType.YOUTUBE: YOUTUBE_ADAPTER,
         SiteType.BILIBILI: BILIBILI_ADAPTER,
+        SiteType.TIKTOK: TIKTOK_ADAPTER,
         SiteType.GENERIC: GENERIC_ADAPTER,
     }[site_type]
 
@@ -59,12 +63,15 @@ __all__ = [
     "BILIBILI_ADAPTER",
     "GENERIC_ADAPTER",
     "SITE_ADAPTERS",
+    "TIKTOK_ADAPTER",
+    "TIKTOK_COMMAND_OPTIONS",
     "YOUTUBE_ADAPTER",
     "BilibiliAdapter",
     "GenericAdapter",
     "InvalidUrlError",
     "SiteAdapter",
     "SitePolicy",
+    "TikTokAdapter",
     "YouTubeAdapter",
     "YouTubeUrlInfo",
     "adapter_for_site",

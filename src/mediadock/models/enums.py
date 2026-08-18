@@ -26,6 +26,7 @@ class StringEnum(str, Enum):
 class SiteType(StringEnum):
     YOUTUBE = "youtube"
     BILIBILI = "bilibili"
+    TIKTOK = "tiktok"
     GENERIC = "generic"
 
 

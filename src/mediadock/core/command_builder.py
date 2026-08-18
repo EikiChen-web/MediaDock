@@ -404,6 +404,7 @@ class CommandBuilder:
             cookie_mode=options.cookie_mode,
             cookie_file=options.cookie_file,
         )
+        arguments.extend(adapter_for_site(site).command_options())
         if download_scope is DownloadScope.CURRENT_VIDEO:
             arguments.append("--no-playlist")
 
@@ -594,6 +595,7 @@ class CommandBuilder:
             cookie_mode=cookie_mode,
             cookie_file=cookie_file,
         )
+        arguments.extend(adapter_for_site(resolved_site).command_options())
         if effective_scope is DownloadScope.CURRENT_VIDEO:
             arguments.append("--no-playlist")
         arguments.extend(
