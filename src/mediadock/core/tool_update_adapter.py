@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mediadock.core.process_manager import ProcessSpec
+from mediadock.core.tool_resolver import is_project_local_tool_path
 from mediadock.models.tool_update import ToolInstallSource
 
 
@@ -169,6 +170,8 @@ def classify_install_source(
     """Classify the executable actually in use, not merely an installed package."""
 
     path = Path(executable_path)
+    if is_project_local_tool_path(tool_key, executable_path):
+        return ToolInstallSource.PROJECT_LOCAL
     try:
         canonical = str(path.resolve(strict=False)).lower()
     except OSError:

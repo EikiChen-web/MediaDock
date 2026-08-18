@@ -59,8 +59,8 @@ Item {
                 id: confirmText
                 Layout.fillWidth: true
                 text: confirmDialog.updateAll
-                    ? "将按 yt-dlp、Deno、FFmpeg 顺序通过 WinGet 更新，并在每项完成后验证版本。"
-                    : "将通过 WinGet 更新此组件。MediaDock 不会静默获取管理员权限。"
+                    ? "这是 Windows 系统共享工具。升级可能影响其他应用和开发项目。\n将按 yt-dlp、Deno、FFmpeg 顺序通过 WinGet 更新，并在每项完成后验证版本。"
+                    : "这是 Windows 系统共享工具。升级可能影响其他应用和开发项目。\n将通过 WinGet 更新此组件；MediaDock 不会静默获取管理员权限。"
                 color: root.theme.text
                 wrapMode: Text.Wrap
             }
@@ -203,8 +203,9 @@ Item {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Layout.minimumHeight: 204
-                        Layout.preferredHeight: implicitHeight
-                        implicitHeight: Math.max(Layout.minimumHeight, cardContent.implicitHeight + 24)
+                        Layout.preferredHeight: 204
+                        Layout.maximumHeight: 204
+                        implicitHeight: 204
                         radius: root.theme.radius
                         color: root.theme.background
                         border.width: 1
@@ -297,18 +298,23 @@ Item {
                                 }
                             }
 
-                            Text {
+                            Item {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 Layout.minimumHeight: 32
                                 Layout.preferredHeight: 32
                                 Layout.maximumHeight: 32
-                                text: "说明  " + (modelData.message || "—")
-                                color: root.theme.muted
-                                font.pixelSize: 11
-                                wrapMode: Text.Wrap
-                                maximumLineCount: 2
-                                elide: Text.ElideRight
+                                implicitHeight: 32
+                                clip: true
+                                Text {
+                                    anchors.fill: parent
+                                    text: "说明  " + (modelData.message || "—")
+                                    color: root.theme.muted
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 2
+                                    elide: Text.ElideRight
+                                }
                             }
 
                             Item {

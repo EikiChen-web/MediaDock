@@ -5,12 +5,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
+& (Join-Path $PSScriptRoot "dev_shell.ps1") -Quiet
 $Python = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
     throw "Virtual environment not found. Run scripts\install.ps1 first."
 }
 
-$env:PYTHONPATH = Join-Path $ProjectRoot "src"
 Push-Location $ProjectRoot
 try {
     & $Python -m mediadock @ApplicationArguments

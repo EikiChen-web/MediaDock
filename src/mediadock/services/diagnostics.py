@@ -13,6 +13,7 @@ from typing import Any
 from PySide6.QtCore import QObject, Signal, Slot
 
 from mediadock.core.network_checker import NetworkChecker
+from mediadock.core.tool_resolver import resolve_tool_path
 
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -57,14 +58,7 @@ class SystemDiagnostics(QObject):
 
     @staticmethod
     def _resolve_executable(configured: str, fallback: str) -> str:
-        configured = str(configured or "").strip().strip('"')
-        if configured and configured.lower() != fallback.lower():
-            path = Path(configured).expanduser()
-            if path.is_dir():
-                path = path / f"{fallback}.exe"
-            if path.is_file():
-                return str(path)
-        return shutil.which(configured or fallback) or ""
+        return resolve_tool_path(fallback, configured)
 
     @staticmethod
     def _probe(path: str, arguments: list[str]) -> dict[str, Any]:
@@ -104,19 +98,7 @@ class SystemDiagnostics(QObject):
 
     @classmethod
     def _resolve_ffmpeg_tool(cls, configured: str, tool: str) -> str:
-        configured = str(configured or "").strip().strip('"')
-        if not configured:
-            return cls._resolve_executable("", tool)
-        if configured.lower() in {"ffmpeg", "ffmpeg.exe", "ffprobe", "ffprobe.exe"}:
-            return cls._resolve_executable("", tool)
-        path = Path(configured).expanduser()
-        if path.is_dir():
-            candidate = path / f"{tool}.exe"
-            return str(candidate) if candidate.is_file() else cls._resolve_executable("", tool)
-        if path.is_file() and path.stem.lower() in {"ffmpeg", "ffprobe"}:
-            candidate = path.with_name(f"{tool}.exe")
-            return str(candidate) if candidate.is_file() else cls._resolve_executable("", tool)
-        return cls._resolve_executable(configured, tool)
+        return resolve_tool_path(tool, configured)
 
     @staticmethod
     def _directory_status(raw_path: str) -> tuple[bool, str]:

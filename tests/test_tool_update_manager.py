@@ -192,8 +192,9 @@ def test_ffmpeg_and_ffprobe_must_share_install_directory(tmp_path: Path) -> None
 
 
 def test_service_detects_current_deno_as_winget_and_up_to_date(
-    qapp: QApplication, tmp_path: Path
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv("MEDIADOCK_PROJECT_ROOT", raising=False)
     package_root = (
         tmp_path
         / "Microsoft"
@@ -249,6 +250,48 @@ def test_service_detects_current_deno_as_winget_and_up_to_date(
     assert deno_info["version"] == "2.9.3"
     assert deno_info["latestVersion"] == "2.9.3"
     assert deno_info["status"] == "up_to_date"
+
+
+def test_project_local_tools_never_enqueue_winget(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "MediaDock"
+    paths = {
+        "yt-dlp": root / "tools" / "yt-dlp" / "yt-dlp.exe",
+        "ffmpeg": root / "tools" / "ffmpeg" / "ffmpeg.exe",
+        "ffprobe": root / "tools" / "ffmpeg" / "ffprobe.exe",
+        "deno": root / "tools" / "deno" / "deno.exe",
+        "winget": tmp_path / "system" / "winget.exe",
+    }
+    for path in paths.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    monkeypatch.setenv("MEDIADOCK_PROJECT_ROOT", str(root))
+
+    def respond(spec: ProcessSpec) -> tuple[int, str]:
+        assert spec.program != str(paths["winget"])
+        if spec.arguments == ("--version",):
+            return 0, "2026.07.04" if "yt-dlp" in spec.program else "deno 2.9.5 (stable)"
+        if spec.arguments == ("-version",):
+            return 0, "ffmpeg version 9.0.1"
+        raise AssertionError(spec)
+
+    manager = FakeProcessManager(respond)
+    service = ToolUpdateService(
+        lambda: AppSettings(),
+        process_manager=manager,
+        path_resolver=lambda name: str(paths[name]) if name in paths else None,
+    )
+    service.detectAll()
+    wait_until(qapp, lambda: not service.busy)
+
+    assert all(
+        item["installSource"] == "project_local"
+        and item["installSourceLabel"] == "项目本地工具"
+        and item["canUpdate"] is False
+        for item in service.tools
+    )
+    assert not [spec for spec in manager.specs if "winget" in spec.program.lower()]
 
 
 def test_running_media_task_blocks_component_update(qapp: QApplication) -> None:

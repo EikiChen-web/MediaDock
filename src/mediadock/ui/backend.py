@@ -25,6 +25,7 @@ from mediadock.core.command_builder import (
     validate_custom_arguments,
 )
 from mediadock.core.network_checker import NetworkChecker
+from mediadock.core.tool_resolver import resolve_tool_path
 from mediadock.models.enums import (
     ContainerFormat,
     CookieMode,
@@ -135,10 +136,18 @@ class AppBackend(QObject):
         super().__init__(parent)
         self._data_dir = application_data_directory()
         self._data_dir.mkdir(parents=True, exist_ok=True)
+        for relative in ("archives", "cache", "downloads"):
+            (self._data_dir / relative).mkdir(parents=True, exist_ok=True)
+        isolated_data = bool(os.environ.get("MEDIADOCK_DATA_DIR"))
+        defaults = {"archive_directory": str(self._data_dir / "archives")}
+        if isolated_data:
+            defaults["download_directory"] = str(self._data_dir / "downloads")
         self._settings_service = SettingsService(
             self._data_dir / "settings.json",
-            defaults={"archive_directory": str(self._data_dir / "archives")},
+            defaults=defaults,
         )
+        if isolated_data and not self._settings_service.path.exists():
+            self._settings_service.save()
         self._settings_model = self._settings_service.load_model()
         self._database = Database(self._data_dir / "mediadock.db")
         self._log = LogBuffer(parent=self)
@@ -173,7 +182,10 @@ class AppBackend(QObject):
         self.queueEvent.connect(self._apply_queue_event)
         self._task_model = TaskListModel(self._queue.tasks, self)
 
-        self._analyzer = MediaAnalyzer(self._settings_model.advanced.yt_dlp_path, parent=self)
+        self._analyzer = MediaAnalyzer(
+            self._current_settings().advanced.yt_dlp_path,
+            parent=self,
+        )
         self._analyzer.analysisStarted.connect(self._analysis_started)
         self._analyzer.analysisCompleted.connect(self._analysis_completed)
         self._analyzer.analysisFailed.connect(self._analysis_failed)
@@ -223,7 +235,22 @@ class AppBackend(QObject):
         self._log.append("MediaDock 已启动；下载命令将通过 QProcess 参数数组执行。")
 
     def _current_settings(self) -> AppSettings:
-        return self._settings_model
+        model = AppSettings.from_dict(self._settings_model.to_dict())
+        advanced = model.advanced
+        advanced.yt_dlp_path = (
+            resolve_tool_path("yt-dlp", advanced.yt_dlp_path)
+            or advanced.yt_dlp_path
+            or "yt-dlp"
+        )
+        resolved_ffmpeg = resolve_tool_path("ffmpeg", advanced.ffmpeg_path)
+        if resolved_ffmpeg:
+            advanced.ffmpeg_path = resolved_ffmpeg
+        advanced.deno_path = (
+            resolve_tool_path("deno", advanced.deno_path)
+            or advanced.deno_path
+            or "deno"
+        )
+        return model
 
     @Property(QObject, constant=True)
     def taskModel(self) -> QObject:
@@ -955,7 +982,7 @@ class AppBackend(QObject):
                 and int(self._queue.summary()["active"]) > 0
             )
             self._queue.set_max_concurrent(self._settings_model.advanced.concurrent_downloads)
-            self._analyzer.yt_dlp_path = self._settings_model.advanced.yt_dlp_path
+            self._analyzer.yt_dlp_path = self._current_settings().advanced.yt_dlp_path
             self._status_message = "设置已安全保存"
             self.toastRequested.emit(self._status_message, "info")
             self.runDiagnostics()

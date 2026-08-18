@@ -8,6 +8,7 @@ from .enums import StringEnum
 
 
 class ToolInstallSource(StringEnum):
+    PROJECT_LOCAL = "project_local"
     WINGET = "winget"
     STANDALONE_BINARY = "standalone_binary"
     PIP = "pip"
@@ -28,6 +29,7 @@ class ToolUpdateStatus(StringEnum):
 
 
 _SOURCE_LABELS = {
+    ToolInstallSource.PROJECT_LOCAL: "项目本地工具",
     ToolInstallSource.WINGET: "WinGet",
     ToolInstallSource.STANDALONE_BINARY: "独立程序",
     ToolInstallSource.PIP: "pip",

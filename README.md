@@ -24,12 +24,10 @@ MediaDock 是面向 Windows 10/11 的现代桌面媒体下载器。它使用 PyS
 ## 系统要求
 
 - Windows 10 或 Windows 11（x64）
-- Python 3.11+（仅开发运行需要）
-- yt-dlp
-- FFmpeg（同时需要 `ffmpeg` 和 `ffprobe`）
-- Deno
+- 项目本地 CPython 3.12 x64（仅开发运行需要，位于 `.runtime\python`）
+- 项目本地 yt-dlp、FFmpeg/ffprobe 与 Deno（开发环境位于 `tools`）
 
-第一版 exe 不内置上述媒体工具。程序会自动搜索 PATH，也可在“设置 → 高级”中指定路径。缺失工具、代理端口未监听或下载目录不可写时，应用会显示具体提示，不会崩溃。
+第一版 exe 不内置上述媒体工具。普通发行版仍可使用用户配置的绝对路径或搜索 PATH；由 `scripts\dev_shell.ps1` 启动的开发环境会优先使用项目 `tools` 目录。缺失工具、代理端口未监听或下载目录不可写时，应用会显示具体提示，不会崩溃。
 
 ## 工具与更新
 
@@ -43,7 +41,9 @@ MediaDock 是面向 Windows 10/11 的现代桌面媒体下载器。它使用 PyS
 
 本版自动更新范围有意保持保守：
 
+- 项目本地二进制显示为“项目本地工具”，只检测版本，绝不调用 WinGet。
 - 只有确认当前正在使用的程序来自对应 WinGet 包时，“更新”按钮才可用。
+- 对 Windows 系统共享工具执行更新前，界面明确提示：“这是 Windows 系统共享工具。升级可能影响其他应用和开发项目。”
 - 更新命令固定为 `winget upgrade -e --id <精确包 ID>`，不会使用 `upgrade --all`、`--ignore-security-hash`，也不会静默申请管理员权限。
 - standalone、pip 和自定义路径会显示版本与友好说明，但不会被 MediaDock 自动覆盖；请使用其原安装方式更新。
 - 更新后立即重新运行版本命令；FFmpeg 还会同时验证 `ffmpeg`、`ffprobe` 及二者目录一致性。
@@ -52,9 +52,11 @@ MediaDock 是面向 Windows 10/11 的现代桌面媒体下载器。它使用 PyS
 
 启动检查默认开启，自动安装默认关闭。工具检查和更新日志均异步显示并经过 Cookie、Authorization、代理凭据、令牌及签名媒体 URL 脱敏。
 
-可在 PowerShell 中先检查：
+可在隔离开发 shell 中检查实际解析路径和版本：
 
 ```powershell
+.\scripts\dev_shell.ps1
+Get-Command python, yt-dlp, ffmpeg, ffprobe, deno | Select-Object Name, Source
 python --version
 yt-dlp --version
 ffmpeg -version
@@ -64,37 +66,35 @@ deno --version
 
 ## 安装开发环境
 
+开发环境不会使用 WindowsApps、系统 Python、Codex Runtime 或其他项目的 Python。经 SHA-256 验证的 CPython 3.12 x64 standalone runtime 先解压到 `.runtime\python`；当前精确来源和校验值记录在 `tools\manifest.json`。
+
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
 .\scripts\install.ps1
 ```
 
-如果 Python 不在 PATH：
-
-```powershell
-.\scripts\install.ps1 -PythonPath "C:\Path\To\python.exe"
-```
-
-脚本创建 `.venv`，安装 PySide6、pytest 与 Nuitka，并以 editable 模式安装 MediaDock。
+安装脚本只接受 `.runtime\python\python.exe` 作为 bootstrap。若旧 `.venv` 存在且 `.venv.pre-reinstall` 不存在，脚本先安全重命名旧环境，再创建新 `.venv`；它始终通过 `.venv\Scripts\python.exe -m pip` 安装 PySide6、pytest、Nuitka 和 editable MediaDock。脚本不会删除旧环境。
 
 ## 开发运行
 
 ```powershell
+.\scripts\dev_shell.ps1
 .\scripts\run_dev.ps1
 ```
 
-也可以直接运行：
+`dev_shell.ps1` 仅修改当前 PowerShell 进程及其子进程；关闭该 shell 后所有变量和 PATH 前缀自动消失。它会打印每个数据/缓存变量以及 Python、yt-dlp、FFmpeg/ffprobe、Deno 的实际绝对解析路径。
+
+也可以在已进入隔离 shell 后直接运行：
 
 ```powershell
-$env:PYTHONPATH = "$PWD\src"
 .\.venv\Scripts\python.exe -m mediadock
 ```
 
-首次启动默认值：
+隔离开发环境首次启动默认值：
 
 | 设置 | 默认值 |
 |---|---|
-| 下载目录 | `G:\YouTube` |
+| 下载目录 | `.data\downloads` |
 | YouTube 代理 | `http://127.0.0.1:7897` |
 | YouTube Cookie | Firefox |
 | Bilibili 路由 | 强制直连 |
@@ -103,7 +103,7 @@ $env:PYTHONPATH = "$PWD\src"
 | 同时下载任务 | 1 |
 | Archive 去重 | 启用 |
 
-如果 `G:` 不存在，请先在主界面或设置页选择可写目录。
+普通发行版不设置 `MEDIADOCK_DATA_DIR`，因此仍保留原有 `%LOCALAPPDATA%\MediaDock` 数据路径和 `G:\YouTube` 首次下载目录行为。
 
 ## 网络路由
 
@@ -148,6 +148,17 @@ Windows Chrome 可能因为 App-Bound Encryption 导致 yt-dlp 无法通过 DPAP
 - Archive：`%LOCALAPPDATA%\MediaDock\archives\archive_<site>.txt`
 - 缩略图缓存：`%LOCALAPPDATA%\MediaDock\cache\thumbnails`
 
+隔离开发 shell 将上述运行状态改到项目内：
+
+| 状态 | 开发路径 |
+|---|---|
+| 设置 | `.data\settings.json` |
+| 任务数据库 | `.data\mediadock.db` |
+| Archive | `.data\archives` |
+| 缩略图缓存 | `.data\cache\thumbnails` |
+| 下载 | `.data\downloads` |
+| pip / pycache / Nuitka / pytest / TEMP | `.cache` 对应子目录 |
+
 安全边界：
 
 - QML 不生成 yt-dlp 参数。
@@ -160,6 +171,7 @@ Windows Chrome 可能因为 App-Bound Encryption 导致 yt-dlp 无法通过 DPAP
 ## 测试
 
 ```powershell
+.\scripts\dev_shell.ps1
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
@@ -168,9 +180,7 @@ Windows Chrome 可能因为 App-Bound Encryption 导致 yt-dlp 无法通过 DPAP
 界面离屏冒烟：
 
 ```powershell
-$env:PYTHONPATH = "$PWD\src"
 $env:QT_QPA_PLATFORM = "offscreen"
-$env:MEDIADOCK_DATA_DIR = "$env:TEMP\MediaDockSmoke"
 .\.venv\Scripts\python.exe -m mediadock --smoke-test
 ```
 
@@ -188,7 +198,7 @@ $env:MEDIADOCK_DATA_DIR = "$env:TEMP\MediaDockSmoke"
 .\scripts\build.ps1 -Standalone
 ```
 
-单文件输出路径：`dist\MediaDock.exe`；`-Standalone` 输出路径：`dist\main.dist\MediaDock.exe`。打包脚本使用 Nuitka 的 PySide6 插件，包含 QML、主题、图标和应用资源，但不包含 yt-dlp、FFmpeg 或 Deno。
+单文件输出路径：`dist\isolated\MediaDock.exe`；`-Standalone` 输出路径：`dist\isolated\main.dist\MediaDock.exe`。打包脚本只使用项目 `.venv`，并把 Nuitka 与 TEMP 缓存写入 `.cache`。它直接读取已跟踪的 ICO，不在正常构建中重写源码资源。打包结果包含 QML、主题、图标和应用资源，但不包含 yt-dlp、FFmpeg 或 Deno。
 
 清理中间文件（默认保留 exe）：
 

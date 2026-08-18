@@ -1,7 +1,10 @@
 # Python environments and caches
+.runtime/
 .venv/
+.venv.pre-reinstall/
 venv/
 .agents/
+.cache/
 .pip-cache/
 .nuitka-cache/
 __pycache__/
@@ -24,11 +27,13 @@ build/
 *.dist/
 *.onefile-build/
 *.cmdline
+nuitka-crash-report.xml
 *.exe
 *.dll
 *.pyd
 
 # Runtime state and user data
+.data/
 *.db
 *.db-*
 *.sqlite
@@ -48,6 +53,12 @@ downloads/
 data/
 logs/
 cache/
+MediaDock-review.zip
+
+# Project-local media tool binaries
+tools/yt-dlp/
+tools/ffmpeg/
+tools/deno/
 
 # Downloaded media (never commit real downloads)
 *.mp4

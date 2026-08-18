@@ -9,9 +9,18 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
 import pytest
-from PySide6.QtCore import QObject, QPointF, QtMsgType, QUrl, qInstallMessageHandler
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEvent,
+    QObject,
+    QPointF,
+    QtMsgType,
+    QUrl,
+    qInstallMessageHandler,
+)
 from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from mediadock.ui.backend import AppBackend
@@ -28,6 +37,13 @@ def qapp() -> QApplication:
     return app
 
 
+def settle_qt_events(qapp: QApplication, iterations: int = 6) -> None:
+    for _ in range(iterations):
+        qapp.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QTest.qWait(5)
+
+
 def make_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AppBackend:
     monkeypatch.setenv("MEDIADOCK_DATA_DIR", str(tmp_path / "用户数据"))
     backend = AppBackend()
@@ -39,6 +55,21 @@ def make_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AppBackend:
         else default
     )
     return backend
+
+
+def test_development_data_override_contains_all_runtime_state(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    data = tmp_path / "用户数据"
+
+    assert backend._settings_service.path == data / "settings.json"
+    assert backend._database.path == data / "mediadock.db"
+    assert backend._settings_model.general.download_directory == str(data / "downloads")
+    assert backend._settings_model.advanced.archive_directory == str(data / "archives")
+    assert all((data / name).is_dir() for name in ("archives", "cache", "downloads"))
+    assert (data / "settings.json").is_file()
+    backend.prepareExit()
 
 
 def test_backend_adds_pending_generic_task_without_starting_process(
@@ -122,7 +153,7 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
     qml = Path(__file__).parents[1] / "src" / "mediadock" / "qml" / "Main.qml"
     try:
         engine.load(QUrl.fromLocalFile(str(qml)))
-        qapp.processEvents()
+        settle_qt_events(qapp)
         assert engine.rootObjects(), "Main.qml did not create an ApplicationWindow"
 
         root = engine.rootObjects()[0]
@@ -135,7 +166,7 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
         settings_dialog.open()
         settings_navigation.setProperty("currentIndex", 4)
         backend.toggleTheme()
-        qapp.processEvents()
+        settle_qt_events(qapp)
         assert tool_updates_page.property("visible") is True
         settings_dialog.close()
 
@@ -154,7 +185,7 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
                 output_path=str(tmp_path / "视频"),
             )
         )
-        qapp.processEvents()
+        settle_qt_events(qapp)
         assert backend.taskModel.rowCount() == 1
         visual_root = root.property("contentItem")
 
@@ -212,8 +243,7 @@ def test_tool_updates_page_layout_scrolls_at_small_size_and_stays_stable(
     from mediadock.app import dispose_qml_engine
 
     def settle() -> None:
-        for _ in range(6):
-            qapp.processEvents()
+        settle_qt_events(qapp)
 
     def geometry_in(item: QObject, target: QObject) -> tuple[float, float, float, float]:
         point = item.mapToItem(target, QPointF(0, 0))  # type: ignore[attr-defined]

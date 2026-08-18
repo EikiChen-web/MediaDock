@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
-import shutil
 from typing import Any, Callable
 
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
@@ -15,6 +14,7 @@ from PySide6.QtGui import QDesktopServices
 
 from mediadock.core.process_manager import ProcessManager, ProcessSpec
 from mediadock.core.progress_parser import sanitize_log_line
+from mediadock.core.tool_resolver import development_project_root, resolve_tool_path
 from mediadock.core.tool_update_adapter import (
     ToolUpdateAdapter,
     classify_install_source,
@@ -63,7 +63,8 @@ class ToolUpdateService(QObject):
         self._busy_provider = busy_provider or (lambda: False)
         self._preference_reader = preference_reader or (lambda _key, default: default)
         self._preference_writer = preference_writer
-        self._path_resolver = path_resolver or shutil.which
+        self._path_resolver = path_resolver or resolve_tool_path
+        self._development_isolation = development_project_root() is not None
         self._adapters = {item.key: item for item in default_tool_adapters()}
         self._records = {
             item.key: ToolInfo(item.key, item.name, item.package_id)
@@ -178,7 +179,11 @@ class ToolUpdateService(QObject):
         self._operation = "detect"
         self._operation_failed = False
         self._no_update_tools.clear()
-        self._winget_path = self._path_resolver("winget") or ""
+        # An isolated development session must not inspect shared WinGet state
+        # automatically. Project-local tools are version-probed directly.
+        self._winget_path = (
+            "" if self._development_isolation else self._path_resolver("winget") or ""
+        )
         settings = self._settings_provider()
         configured = {
             "yt-dlp": settings.advanced.yt_dlp_path,
@@ -227,7 +232,22 @@ class ToolUpdateService(QObject):
                         self._version_handler(key, "secondary_version"),
                     )
                 )
-            if self._winget_path:
+            source_without_winget = classify_install_source(
+                tool_key=key,
+                executable_path=record.path,
+                configured_path=classification_path,
+                winget_listed=False,
+                package_id=adapter.package_id,
+            )
+            if source_without_winget is ToolInstallSource.PROJECT_LOCAL:
+                record.source = ToolInstallSource.PROJECT_LOCAL
+                record.status = ToolUpdateStatus.MANUAL
+                record.message = "项目本地工具；仅检测版本，不调用 WinGet"
+            elif self._development_isolation:
+                record.source = source_without_winget
+                record.status = ToolUpdateStatus.MANUAL
+                record.message = "开发隔离模式：共享工具仅检测版本，不查询或调用 WinGet"
+            elif self._winget_path:
                 self._pending.append(
                     _Step(
                         key,
@@ -237,13 +257,7 @@ class ToolUpdateService(QObject):
                     )
                 )
             else:
-                record.source = classify_install_source(
-                    tool_key=key,
-                    executable_path=record.path,
-                    configured_path=classification_path,
-                    winget_listed=False,
-                    package_id=adapter.package_id,
-                )
+                record.source = source_without_winget
                 record.status = ToolUpdateStatus.MANUAL
                 record.message = "WinGet 不可用；当前来源仅支持检测"
         self.toolsChanged.emit()
@@ -300,6 +314,10 @@ class ToolUpdateService(QObject):
         for key in keys:
             record = self._records[key]
             adapter = self._adapters[key]
+            if record.source is ToolInstallSource.PROJECT_LOCAL:
+                record.status = ToolUpdateStatus.MANUAL
+                record.message = "项目本地工具禁止调用 WinGet；请由项目维护流程更新"
+                continue
             if record.source is not ToolInstallSource.WINGET:
                 record.status = ToolUpdateStatus.MANUAL
                 record.message = "当前为手动安装，无法安全自动更新"
@@ -442,7 +460,7 @@ class ToolUpdateService(QObject):
             if winget_reports_no_update(output):
                 record.latest_version = record.version
                 record.status = ToolUpdateStatus.UP_TO_DATE
-                record.message = "WinGet 未发现可用更新"
+                record.message = "Windows 系统共享工具；WinGet 未发现可用更新"
                 record.progress = 100
                 return True
             latest = parse_winget_latest_version(output, record.version)
@@ -450,10 +468,10 @@ class ToolUpdateService(QObject):
                 record.latest_version = latest
                 if latest == record.version:
                     record.status = ToolUpdateStatus.UP_TO_DATE
-                    record.message = "WinGet 发布版本与当前版本一致"
+                    record.message = "Windows 系统共享工具；WinGet 发布版本与当前版本一致"
                 else:
                     record.status = ToolUpdateStatus.UPDATE_AVAILABLE
-                    record.message = f"可更新到 {latest}"
+                    record.message = f"Windows 系统共享工具；可更新到 {latest}"
                 record.progress = 100
                 return True
             return self._fail(key, "无法确认 WinGet 更新状态")
@@ -538,7 +556,7 @@ class ToolUpdateService(QObject):
                 QTimer.singleShot(0, self._run_next)
                 return
             record.status = ToolUpdateStatus.UPDATING
-            record.message = "正在通过 WinGet 更新"
+            record.message = "正在通过 WinGet 更新 Windows 系统共享工具"
             record.progress = 0
             self.toolsChanged.emit()
         self._append_log(

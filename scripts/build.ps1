@@ -5,6 +5,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
+& (Join-Path $PSScriptRoot "dev_shell.ps1") -Quiet
 $Python = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
     throw "Virtual environment not found. Run scripts\install.ps1 first."
@@ -15,8 +16,13 @@ $Main = Join-Path $SourceRoot "mediadock\main.py"
 $Qml = Join-Path $SourceRoot "mediadock\qml"
 $Resources = Join-Path $SourceRoot "mediadock\resources"
 $Icon = Join-Path $Resources "icons\mediadock.ico"
-$Output = Join-Path $ProjectRoot "dist"
-New-Item -ItemType Directory -Force -Path $Output | Out-Null
+$DistRoot = Join-Path $ProjectRoot "dist"
+$Output = Join-Path $DistRoot "isolated"
+$NuitkaCache = Join-Path $ProjectRoot ".cache\nuitka"
+if (-not (Test-Path -LiteralPath $Icon -PathType Leaf)) {
+    throw "Tracked application icon is missing: $Icon"
+}
+New-Item -ItemType Directory -Force -Path $NuitkaCache | Out-Null
 
 $SavedEnvironment = @{
     PYTHONPATH = [Environment]::GetEnvironmentVariable("PYTHONPATH", "Process")
@@ -24,29 +30,19 @@ $SavedEnvironment = @{
 }
 try {
     $env:PYTHONPATH = $SourceRoot
-    $env:NUITKA_CACHE_DIR = Join-Path $ProjectRoot ".nuitka-cache"
-    & $Python (Join-Path $PSScriptRoot "generate_icon.py")
-    if ($LASTEXITCODE -ne 0) { throw "Application icon generation failed." }
+    $env:NUITKA_CACHE_DIR = $NuitkaCache
+    $WorkRoot = Join-Path $NuitkaCache "work"
+    $BuildOutput = Join-Path $WorkRoot ([Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $BuildOutput | Out-Null
 
 $Mode = if ($Standalone) { "standalone" } else { "onefile" }
 $ConsoleMode = if ($Console) { "force" } else { "disable" }
 $OutputFilename = if ($Console) { "MediaDock-Diagnostic.exe" } else { "MediaDock.exe" }
-$PythonBase = (& $Python -c "import sys; print(sys.base_prefix)").Trim()
-$RuntimeDlls = @()
-$StableAbiDll = Join-Path $PythonBase "python3.dll"
-if (Test-Path -LiteralPath $StableAbiDll -PathType Leaf) {
-    $RuntimeDlls += Get-Item -LiteralPath $StableAbiDll
-}
-$PythonDllDirectory = Join-Path $PythonBase "DLLs"
-if (Test-Path -LiteralPath $PythonDllDirectory -PathType Container) {
-    foreach ($Pattern in "sqlite3.dll", "libffi*.dll", "libcrypto*.dll", "libssl*.dll") {
-        $RuntimeDlls += Get-ChildItem -File -LiteralPath $PythonDllDirectory -Filter $Pattern
-    }
-}
 $Arguments = @(
     "-m", "nuitka",
     "--mode=$Mode",
     "--assume-yes-for-downloads",
+    "--mingw64",
     "--enable-plugin=pyside6",
     "--include-qt-plugins=qml",
     "--windows-console-mode=$ConsoleMode",
@@ -56,16 +52,13 @@ $Arguments = @(
     "--file-description=MediaDock video downloader",
     "--file-version=0.1.0.0",
     "--product-version=0.1.0.0",
-    "--output-dir=$Output",
+    "--output-dir=$BuildOutput",
     "--output-filename=$OutputFilename",
     "--include-data-dir=$Qml=mediadock/qml",
     "--include-data-dir=$Resources=mediadock/resources",
     "--nofollow-import-to=pytest,coverage",
     "--remove-output"
 )
-foreach ($RuntimeDll in $RuntimeDlls) {
-    $Arguments += "--include-data-files=$($RuntimeDll.FullName)=$($RuntimeDll.Name)"
-}
 $Arguments += $Main
 
 Push-Location $ProjectRoot
@@ -78,13 +71,55 @@ try {
     Pop-Location
 }
 
-$Expected = if ($Standalone) {
-    Join-Path $Output "main.dist\$OutputFilename"
+$Built = if ($Standalone) {
+    Join-Path $BuildOutput "main.dist\$OutputFilename"
 } else {
-    Join-Path $Output $OutputFilename
+    Join-Path $BuildOutput $OutputFilename
 }
+    if (-not (Test-Path -LiteralPath $Built -PathType Leaf)) {
+        throw "Build completed but the executable was not found: $Built"
+    }
+
+    $PublishId = [Guid]::NewGuid().ToString("N")
+    $PublishStage = Join-Path $DistRoot (".isolated-publish-" + $PublishId)
+    New-Item -ItemType Directory -Force -Path $DistRoot | Out-Null
+    New-Item -ItemType Directory -Path $PublishStage | Out-Null
+
+    if ($Standalone) {
+        $StagedDirectory = Join-Path $PublishStage "main.dist"
+        Copy-Item -LiteralPath (Split-Path -Parent $Built) -Destination $StagedDirectory -Recurse
+        $StagedExpected = Join-Path $StagedDirectory $OutputFilename
+    } else {
+        $StagedExpected = Join-Path $PublishStage $OutputFilename
+        Copy-Item -LiteralPath $Built -Destination $StagedExpected
+    }
+    if (-not (Test-Path -LiteralPath $StagedExpected -PathType Leaf)) {
+        throw "Build completed but the staged executable was not found: $StagedExpected"
+    }
+
+    $PreviousOutput = $null
+    if (Test-Path -LiteralPath $Output) {
+        $PreviousOutput = Join-Path $DistRoot ("isolated.pre-publish-" + $PublishId)
+        Move-Item -LiteralPath $Output -Destination $PreviousOutput
+    }
+    try {
+        Move-Item -LiteralPath $PublishStage -Destination $Output
+    } catch {
+        if ($PreviousOutput -and
+            -not (Test-Path -LiteralPath $Output) -and
+            (Test-Path -LiteralPath $PreviousOutput)) {
+            Move-Item -LiteralPath $PreviousOutput -Destination $Output
+        }
+        throw
+    }
+
+    $Expected = if ($Standalone) {
+        Join-Path $Output "main.dist\$OutputFilename"
+    } else {
+        Join-Path $Output $OutputFilename
+    }
     if (-not (Test-Path -LiteralPath $Expected -PathType Leaf)) {
-        throw "Build completed but the executable was not found: $Expected"
+        throw "Build completed but the published executable was not found: $Expected"
     }
     Write-Host "Built $Expected" -ForegroundColor Green
 } finally {

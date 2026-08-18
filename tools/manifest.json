@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "policy": {
+    "installation_scope": "project_local",
+    "winget_allowed": false,
+    "binary_directories_tracked_by_git": false
+  },
+  "python_runtime": {
+    "version": "3.12.14",
+    "implementation": "CPython",
+    "architecture": "x86_64-pc-windows-msvc",
+    "distribution": "astral-sh/python-build-standalone install_only_stripped",
+    "release": "20260814",
+    "path": ".runtime/python/python.exe",
+    "asset": "cpython-3.12.14+20260814-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+    "source_url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260814/cpython-3.12.14%2B20260814-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+    "release_metadata_url": "https://github.com/astral-sh/python-build-standalone/releases/tag/20260814",
+    "sha256": "89f18f6932917163b74339ebcec2645c8e47ae7f1c5f2ac37f2b4f4cf3beb647",
+    "size_bytes": 21976599,
+    "license": "Python-2.0 runtime; MPL-2.0 build tooling; bundled notices in .runtime/python/LICENSE.txt",
+    "downloaded_at": "2026-08-18T07:34:56Z"
+  },
+  "tools": [
+    {
+      "key": "yt-dlp",
+      "version": "2026.07.04",
+      "path": "tools/yt-dlp/yt-dlp.exe",
+      "asset": "yt-dlp.exe",
+      "source_url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.07.04/yt-dlp.exe",
+      "checksum_url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.07.04/SHA2-256SUMS",
+      "sha256": "52fe3c26dcf71fbdc85b528589020bb0b8e383155cfa81b64dd447bbe35e24b8",
+      "binary_sha256": "52fe3c26dcf71fbdc85b528589020bb0b8e383155cfa81b64dd447bbe35e24b8",
+      "size_bytes": 18226085,
+      "license": "Unlicense for yt-dlp; bundled executable also contains third-party license notices",
+      "license_url": "https://github.com/yt-dlp/yt-dlp/blob/2026.07.04/LICENSE",
+      "downloaded_at": "2026-08-18T07:39:22Z"
+    },
+    {
+      "key": "ffmpeg",
+      "version": "9.0.1-essentials_build-www.gyan.dev",
+      "paths": {
+        "ffmpeg": "tools/ffmpeg/ffmpeg.exe",
+        "ffprobe": "tools/ffmpeg/ffprobe.exe"
+      },
+      "asset": "ffmpeg-9.0.1-essentials_build.zip",
+      "source_url": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.1-essentials_build.zip",
+      "checksum_url": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.1-essentials_build.zip.sha256",
+      "sha256": "fec81ae03971d9dd4be3ebe02e263bd2ec1d789483f931bdba5f5715e65da2e9",
+      "binary_sha256": {
+        "ffmpeg": "72a489eccd008c2ec2c0a5856c5c75bc3d8bbfa90166c4566865c246445e6aa3",
+        "ffprobe": "19202b23c0043f15ad1b7bce2344f406fd52bd6efd8f995ce02e7392a1cec52f"
+      },
+      "size_bytes": 111253802,
+      "license": "GPL-3.0",
+      "license_file_in_asset": "LICENSE",
+      "downloaded_at": "2026-08-18T07:39:58Z"
+    },
+    {
+      "key": "deno",
+      "version": "2.9.5",
+      "path": "tools/deno/deno.exe",
+      "asset": "deno-x86_64-pc-windows-msvc.zip",
+      "source_url": "https://github.com/denoland/deno/releases/download/v2.9.5/deno-x86_64-pc-windows-msvc.zip",
+      "checksum_url": "https://github.com/denoland/deno/releases/download/v2.9.5/deno-x86_64-pc-windows-msvc.zip.sha256sum",
+      "sha256": "171efab55ac6b9881fd53ee4c20f8bf3bb1340ffc618483746909014db12216a",
+      "binary_sha256": "98f8c2a2d470e4ccb04c935c86ff8050817d877762aec5eaeeb9e409ccb3b9fd",
+      "size_bytes": 42691248,
+      "license": "MIT",
+      "license_url": "https://github.com/denoland/deno/blob/v2.9.5/LICENSE.md",
+      "downloaded_at": "2026-08-18T07:40:10Z"
+    }
+  ]
+}
