@@ -1,8 +1,49 @@
 param(
-    [switch]$Quiet
+    [switch]$Quiet,
+    [switch]$DefineOnly
 )
 
 $ErrorActionPreference = "Stop"
+
+function Test-MediaDockExpectedCommand {
+    param(
+        [Parameter(Mandatory)]
+        [string]$CommandName,
+        [Parameter(Mandatory)]
+        [string]$ExpectedPath,
+        [scriptblock]$CommandResolver
+    )
+
+    $ExpectedAbsolutePath = [IO.Path]::GetFullPath($ExpectedPath)
+    if (-not (Test-Path -LiteralPath $ExpectedAbsolutePath -PathType Leaf)) {
+        throw "Expected project-local executable is missing for $CommandName`: $ExpectedAbsolutePath"
+    }
+
+    $Command = if ($null -ne $CommandResolver) {
+        & $CommandResolver $CommandName | Select-Object -First 1
+    } else {
+        Get-Command $CommandName -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+    }
+    if ($null -eq $Command) {
+        throw "PATH resolution did not find an application for $CommandName; expected $ExpectedAbsolutePath"
+    }
+
+    $ResolvedAbsolutePath = [IO.Path]::GetFullPath([string]$Command.Path)
+    if (-not [StringComparer]::OrdinalIgnoreCase.Equals(
+            $ResolvedAbsolutePath,
+            $ExpectedAbsolutePath
+        )) {
+        throw "PATH resolution mismatch for $CommandName`: expected $ExpectedAbsolutePath; first result was $ResolvedAbsolutePath"
+    }
+
+    return $ResolvedAbsolutePath
+}
+
+if ($DefineOnly) {
+    return
+}
+
 $ProjectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $CacheRoot = Join-Path $ProjectRoot ".cache"
 $DataRoot = Join-Path $ProjectRoot ".data"
@@ -59,6 +100,22 @@ foreach ($Entry in @($PathPrefixes + @($env:PATH -split ";"))) {
 }
 $env:PATH = [string]::Join(";", $PathEntries)
 
+$ExpectedCommands = [ordered]@{
+    python  = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
+    "yt-dlp" = Join-Path $ProjectRoot "tools\yt-dlp\yt-dlp.exe"
+    ffmpeg  = Join-Path $ProjectRoot "tools\ffmpeg\ffmpeg.exe"
+    ffprobe = Join-Path $ProjectRoot "tools\ffmpeg\ffprobe.exe"
+    deno    = Join-Path $ProjectRoot "tools\deno\deno.exe"
+}
+foreach ($ExpectedCommand in $ExpectedCommands.GetEnumerator()) {
+    $Resolved = Test-MediaDockExpectedCommand `
+        -CommandName $ExpectedCommand.Key `
+        -ExpectedPath $ExpectedCommand.Value
+    if (-not $Quiet) {
+        Write-Host ("{0}={1}" -f $ExpectedCommand.Key, $Resolved)
+    }
+}
+
 if (-not $Quiet) {
     Write-Host "MediaDock isolated development environment (process only)" -ForegroundColor Green
     $DisplayedEnvironment = [ordered]@{
@@ -74,11 +131,6 @@ if (-not $Quiet) {
     }
     foreach ($Item in $DisplayedEnvironment.GetEnumerator()) {
         Write-Host ("{0}={1}" -f $Item.Key, [IO.Path]::GetFullPath($Item.Value))
-    }
-    foreach ($CommandName in "python", "yt-dlp", "ffmpeg", "ffprobe", "deno") {
-        $Command = Get-Command $CommandName -CommandType Application -ErrorAction SilentlyContinue
-        $Resolved = if ($Command) { [IO.Path]::GetFullPath($Command.Source) } else { "<not found>" }
-        Write-Host ("{0}={1}" -f $CommandName, $Resolved)
     }
     Write-Host "PATH prefix (process only):"
     foreach ($Entry in $PathPrefixes) {
