@@ -28,7 +28,14 @@ def package_root() -> Path:
 
 
 def _configure_ui_font(app: QApplication) -> None:
-    """Load a Windows CJK font explicitly when Qt's system scan is unavailable."""
+    """Select CJK UI fonts without re-registering an installed Windows TTC."""
+
+    if sys.platform == "win32":
+        # The family is already installed and discovered by Qt on supported
+        # Windows versions.  Registering msyh.ttc again as an application font
+        # corrupts Qt Quick glyph rendering on the D3D11 scene-graph path.
+        app.setFont(QFont("Microsoft YaHei UI", 10))
+        return
 
     windows = Path(os.environ.get("WINDIR", r"C:\Windows"))
     candidates = (
