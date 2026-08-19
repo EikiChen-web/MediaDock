@@ -165,9 +165,21 @@ def test_single_and_playlist_templates(settings: AppSettings) -> None:
 
 def test_machine_progress_and_lifecycle_templates_are_present(settings: AppSettings) -> None:
     command = CommandBuilder(settings).build(YOUTUBE_URL)
+    # --print implies --quiet in yt-dlp.  Live progress must be explicitly
+    # re-enabled or the UI only receives the final completion transition.
+    assert "--progress" in command
     assert argument_value(command, "--progress-template") == PROGRESS_TEMPLATE
     assert PROGRESS_PREFIX in PROGRESS_TEMPLATE
-    assert '"downloaded_bytes"' in PROGRESS_TEMPLATE
+    assert '"progress":%(progress)j' in PROGRESS_TEMPLATE
+    assert '"format_id":%(info.format_id|null)j' in PROGRESS_TEMPLATE
+    assert "%(info)j" not in PROGRESS_TEMPLATE
+    assert "%(playlist_index|null)j" in BEFORE_DOWNLOAD_TEMPLATE
+    assert "%(format_id|null)j" in BEFORE_DOWNLOAD_TEMPLATE
+    assert "%(filesize|null)j" in BEFORE_DOWNLOAD_TEMPLATE
+    assert "%(requested_formats.:.{format_id,filepath,filesize" in BEFORE_DOWNLOAD_TEMPLATE
+    assert "%(requested_downloads.:.{format_id,filepath,filesize" in BEFORE_DOWNLOAD_TEMPLATE
+    assert "requested_formats.0" not in BEFORE_DOWNLOAD_TEMPLATE
+    assert "%(filepath|null)j" in AFTER_MOVE_TEMPLATE
     print_values = [
         command[index + 1]
         for index, value in enumerate(command[:-1])

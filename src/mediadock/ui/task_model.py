@@ -93,7 +93,9 @@ class TaskListModel(QAbstractListModel):
     def data(self, index: QModelIndex, role: int = Qt.DisplayRole) -> Any:
         if not index.isValid() or not 0 <= index.row() < len(self._tasks):
             return None
-        task = self._tasks[index.row()]
+        return self._role_value(self._tasks[index.row()], role)
+
+    def _role_value(self, task: Mapping[str, Any], role: int) -> Any:
         if role == self.TaskIdRole:
             return str(task.get("id", ""))
         if role == self.TitleRole:
@@ -108,6 +110,11 @@ class TaskListModel(QAbstractListModel):
         if role == self.StatusRole:
             return str(task.get("status", "pending"))
         if role == self.ProgressRole:
+            status = str(task.get("status", "pending"))
+            if status in {"analyzing", "downloading", "merging"} and task.get(
+                "progress_indeterminate"
+            ):
+                return -1.0
             progress = task.get("progress")
             return -1.0 if progress is None else float(progress)
         if role == self.SpeedRole:
@@ -168,9 +175,18 @@ class TaskListModel(QAbstractListModel):
             self.endInsertRows()
             self._rows[task_id] = row
             return
-        self._tasks[row] = dict(task)
+        previous = self._tasks[row]
+        replacement = dict(task)
+        changed_roles = [
+            role
+            for role in self._ROLE_NAMES
+            if self._role_value(previous, role) != self._role_value(replacement, role)
+        ]
+        self._tasks[row] = replacement
+        if not changed_roles:
+            return
         index = self.index(row, 0)
-        self.dataChanged.emit(index, index, list(self._ROLE_NAMES))
+        self.dataChanged.emit(index, index, changed_roles)
 
     def task(self, task_id: str) -> dict[str, Any] | None:
         row = self._rows.get(str(task_id))

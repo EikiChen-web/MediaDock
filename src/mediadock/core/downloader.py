@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any, Sequence
 
 from .error_classifier import ErrorClassifier
+from .progress_aggregator import TaskProgressAggregator
 from .process_manager import QObject, ProcessManager, ProcessSpec, Signal
 from .progress_parser import InfoEvent, ProgressParser, ProgressSnapshot
 
@@ -49,6 +50,7 @@ class Downloader(QObject):
         self.yt_dlp_path = yt_dlp_path
         self._process = process_manager or ProcessManager(self)
         self._parser = ProgressParser()
+        self._progress_aggregator = TaskProgressAggregator()
         self._classifier = ErrorClassifier()
         self._command_builder = command_builder
         self._run: DownloadRun | None = None
@@ -189,6 +191,7 @@ class Downloader(QObject):
         self._final_path = ""
         self._skipped = False
         self._timed_out = False
+        self._progress_aggregator.reset()
 
     def _on_started(self) -> None:
         task_id = self.current_task_id
@@ -198,12 +201,14 @@ class Downloader(QObject):
     def _on_machine_line(self, line: str) -> None:
         event = self._parser.parse_line(line)
         if isinstance(event, ProgressSnapshot):
+            event = self._progress_aggregator.aggregate(event)
             if event.status == "merging":
                 self._set_state("merging")
             elif event.status in {"downloading", "started"}:
                 self._set_state("downloading")
             self.progressUpdated.emit(self.current_task_id, event.to_dict())
         elif isinstance(event, InfoEvent):
+            self._progress_aggregator.observe_info(event)
             if event.filepath and event.event.lower() in {
                 "after_move",
                 "after",

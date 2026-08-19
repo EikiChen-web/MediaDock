@@ -542,6 +542,7 @@ class TaskQueue:
             task["downloaded_bytes"] = 0
             task["speed"] = None
             task["eta"] = None
+            task["progress_indeterminate"] = False
             snapshot = self._set_status(task, "pending")
         self._emit("retried", snapshot)
         if start:
@@ -573,6 +574,7 @@ class TaskQueue:
             "current_item",
             "total_items",
             "resolution",
+            "indeterminate",
         }
         task_id = str(task_id)
         with self._lock:
@@ -588,6 +590,13 @@ class TaskQueue:
                     "playlist_count": "total_items",
                     "filename": "expected_filename",
                 }.get(key, key)
+                if key == "indeterminate":
+                    task["progress_indeterminate"] = bool(value)
+                    continue
+                if destination == "progress" and value is None:
+                    # Keep the last durable numeric coordinate.  The transient
+                    # indeterminate flag drives the live model's busy bar.
+                    continue
                 if destination in {
                     "expected_filename",
                     "output_path",
@@ -608,8 +617,6 @@ class TaskQueue:
                             task["title"] = str(value)
                 else:
                     task[destination] = value
-            if task.get("total_bytes") is None and task.get("total_bytes_estimate"):
-                task["total_bytes"] = task["total_bytes_estimate"]
             task["updated_at"] = _now()
             self._persist(task)
             snapshot = deepcopy(task)
@@ -648,6 +655,7 @@ class TaskQueue:
                 task["final_filepath"] = str(final_path)
                 task["final_file_path"] = str(final_path)
             task["progress"] = 100.0
+            task["progress_indeterminate"] = False
             task["speed"] = None
             task["eta"] = 0
             self._running.discard(task_id)

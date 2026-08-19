@@ -67,6 +67,29 @@ def test_concurrency_starts_next_task_after_completion(tmp_path) -> None:
     assert queue.get_task("second")["status"] == "downloading"
 
 
+def test_rolling_total_estimate_is_not_promoted_to_an_exact_task_total() -> None:
+    queue = TaskQueue(restore=False)
+    queue.enqueue(make_task("estimate", "bilibili"))
+
+    queue.update_progress(
+        "estimate",
+        downloaded_bytes=100,
+        total_bytes=None,
+        total_bytes_estimate=1_000,
+    )
+    queue.update_progress(
+        "estimate",
+        downloaded_bytes=200,
+        total_bytes=None,
+        total_bytes_estimate=2_000,
+    )
+
+    task = queue.get_task("estimate")
+    assert task is not None
+    assert task["total_bytes"] is None
+    assert task["total_bytes_estimate"] == 2_000
+
+
 def test_youtube_waits_for_proxy_without_blocking_bilibili(tmp_path) -> None:
     manager = FakeProcessManager()
     queue = TaskQueue(

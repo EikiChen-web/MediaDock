@@ -61,6 +61,162 @@ def test_missing_total_and_na_percent_are_indeterminate() -> None:
     assert event.downloaded_bytes == 900
 
 
+def test_legacy_quoted_na_is_missing_for_string_fields() -> None:
+    event = ProgressParser().parse_info(
+        'MEDIADOCK_AFTER:{"id":"NA","title":"NA",'
+        '"filepath":"NA","resolution":"NA","playlist_index":"NA",'
+        '"n_entries":"NA"}'
+    )
+
+    assert event is not None
+    assert event.video_id == ""
+    assert event.title == ""
+    assert event.filepath == ""
+    assert event.resolution == ""
+    assert event.playlist_index is None
+    assert event.playlist_count is None
+
+
+def test_real_trace_bare_na_progress_is_not_dropped() -> None:
+    """The project yt-dlp emits bare NA in its hand-built JSON template."""
+
+    line = (
+        'MEDIADOCK_PROGRESS:{"status":"downloading","percent":"1.7%",'
+        '"downloaded_bytes":31744,"total_bytes":NA,'
+        '"total_bytes_estimate":1904640,"speed":4397.8849,"eta":13.0862,'
+        '"filename":"D:\\\\Codex\\\\MediaDock\\\\.data\\\\downloads\\\\trace.mp4",'
+        '"fragment_index":0,"fragment_count":124}'
+    )
+
+    event = ProgressParser().parse_progress(line)
+
+    assert event is not None
+    assert event.percent == pytest.approx(1.7)
+    assert event.downloaded_bytes == 31744
+    assert event.total_bytes is None
+    assert event.effective_total_bytes == 1_904_640
+    assert event.speed == pytest.approx(4397.8849)
+    assert event.eta == 13
+
+
+def test_ytdlp_overall_progress_json_mapping_is_consumed() -> None:
+    """Capture the strict object emitted by the verified ``%(progress)j`` form."""
+
+    line = (
+        'MEDIADOCK_PROGRESS:{"status":"downloading","downloaded_bytes":1024,'
+        '"total_bytes":2848208,"filename":"D:\\\\x.mp4","eta":6,'
+        '"speed":453151.2,"_percent":0.0359,"_percent_str":"  0.0%",'
+        '"ctx_id":null}'
+    )
+
+    event = ProgressParser().parse_progress(line)
+
+    assert event is not None
+    assert event.percent == pytest.approx(0.0)
+    assert event.downloaded_bytes == 1024
+    assert event.effective_total_bytes == 2_848_208
+    assert event.speed == pytest.approx(453151.2)
+    assert event.eta == 6
+
+
+def test_wrapped_progress_mapping_preserves_safe_component_identity() -> None:
+    line = (
+        'MEDIADOCK_PROGRESS:{"progress":{"status":"downloading",'
+        '"downloaded_bytes":1024,"total_bytes":2048,"tmpfilename":"x.part",'
+        '"filename":"x.webm","_percent_str":"50.0%"},"format_id":"401"}'
+    )
+
+    event = ProgressParser().parse_progress(line)
+
+    assert event is not None
+    assert event.percent == pytest.approx(50.0)
+    assert event.filename == "x.webm"
+    assert event.raw["format_id"] == "401"
+
+
+def test_ytdlp_per_field_null_info_json_is_strict_and_consumed() -> None:
+    line = (
+        'MEDIADOCK_BEFORE:{"id":"sample-5s","title":"sample-5s",'
+        '"filepath":null,"resolution":null,"vcodec":null,"acodec":null,'
+        '"ext":"mp4","playlist_index":null,"n_entries":null}'
+    )
+    payload = json.loads(line.split(":", 1)[1])
+    event = ProgressParser().parse_info(line)
+
+    assert payload["filepath"] is None
+    assert payload["playlist_index"] is None
+    assert event is not None
+    assert event.filepath == ""
+    assert event.playlist_index is None
+    assert event.playlist_count is None
+
+
+def test_real_trace_bare_na_speed_and_eta_are_missing_values() -> None:
+    line = (
+        'MEDIADOCK_PROGRESS:{"status":"downloading","percent":"25.0%",'
+        '"downloaded_bytes":250,"total_bytes":NA,'
+        '"total_bytes_estimate":1000,"speed":NA,"eta":NA,'
+        '"filename":"D:\\\\Codex\\\\MediaDock\\\\.data\\\\downloads\\\\trace.mp4",'
+        '"fragment_index":2,"fragment_count":4}'
+    )
+
+    event = ProgressParser().parse_progress(line)
+
+    assert event is not None
+    assert event.percent == pytest.approx(25.0)
+    assert event.total_bytes is None
+    assert event.speed is None
+    assert event.eta is None
+
+
+@pytest.mark.parametrize(
+    ("prefix", "expected_event", "expected_filepath"),
+    [
+        (
+            "MEDIADOCK_BEFORE:",
+            "before_dl",
+            "",
+        ),
+        (
+            "MEDIADOCK_AFTER:",
+            "after_move",
+            r"D:\Codex\MediaDock\.data\downloads\trace.mp4",
+        ),
+    ],
+)
+def test_real_trace_info_bare_na_fields_are_tolerated(
+    prefix: str, expected_event: str, expected_filepath: str
+) -> None:
+    filepath = "NA" if not expected_filepath else json.dumps(expected_filepath)
+    line = (
+        f'{prefix}{{"id":"p0-bare-na","title":"Trace shaped fixture",'
+        f'"filepath":{filepath},"resolution":"1920x1080",'
+        '"vcodec":"avc1.64002A","acodec":"mp4a.40.2",'
+        '"ext":"mp4","playlist_index":NA,"n_entries":NA}'
+    )
+
+    event = ProgressParser().parse_info(line)
+
+    assert event is not None
+    assert event.event == expected_event
+    assert event.filepath == expected_filepath
+    assert event.playlist_index is None
+    assert event.playlist_count is None
+
+
+def test_bare_na_normalization_does_not_change_quoted_text() -> None:
+    line = (
+        'MEDIADOCK_AFTER:{"id":"p0-bare-na","title":"NA in a filename",'
+        '"filepath":NA,"playlist_index":NA,"n_entries":NA}'
+    )
+
+    event = ProgressParser().parse_info(line)
+
+    assert event is not None
+    assert event.title == "NA in a filename"
+    assert event.filepath == ""
+
+
 def test_percent_can_be_calculated_from_estimated_total() -> None:
     event = ProgressParser().parse_progress(
         machine_line(downloaded_bytes=250, total_bytes_estimate=1000)

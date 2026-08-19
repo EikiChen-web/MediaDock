@@ -66,6 +66,7 @@ class ProgressSnapshot:
     speed: float | None = None
     eta: int | None = None
     filename: str = ""
+    tmpfilename: str = ""
     fragment_index: int | None = None
     fragment_count: int | None = None
     playlist_index: int | None = None
@@ -165,11 +166,11 @@ class ProgressParser:
     def _progress_from_mapping(data: Mapping[str, Any]) -> ProgressSnapshot:
         # ``%(progress)j`` yields direct keys.  Hand-authored templates often
         # use display-name keys, so both spellings are accepted.
-        downloaded = _first(data, "downloaded_bytes", "downloaded", "bytes")
-        total = _first(data, "total_bytes", "total")
-        estimate = _first(data, "total_bytes_estimate", "estimated_total")
+        downloaded = _protocol_first(data, "downloaded_bytes", "downloaded", "bytes")
+        total = _protocol_first(data, "total_bytes", "total")
+        estimate = _protocol_first(data, "total_bytes_estimate", "estimated_total")
         percent = _as_percent(
-            _first(data, "percent", "_percent_str", "percent_str")
+            _protocol_first(data, "percent", "_percent_str", "percent_str")
         )
         downloaded_int = _as_int(downloaded)
         total_int = _as_int(total)
@@ -178,7 +179,7 @@ class ProgressParser:
         if percent is None and downloaded_int is not None and effective_total:
             percent = max(0.0, min(100.0, downloaded_int * 100.0 / effective_total))
 
-        status = str(_first(data, "status") or "downloading").strip().lower()
+        status = str(_protocol_first(data, "status") or "downloading").strip().lower()
         # Once yt-dlp reports its download as finished it may still be remuxing
         # or merging.  Represent that explicitly in the task state machine.
         status = {
@@ -193,20 +194,21 @@ class ProgressParser:
             downloaded_bytes=downloaded_int,
             total_bytes=total_int,
             total_bytes_estimate=estimate_int,
-            speed=_as_float(_first(data, "speed", "_speed_str", "speed_str")),
-            eta=_as_duration(_first(data, "eta", "_eta_str", "eta_str")),
-            filename=str(_first(data, "filename", "filepath", "_filename") or ""),
+            speed=_as_float(_protocol_first(data, "speed", "_speed_str", "speed_str")),
+            eta=_as_duration(_protocol_first(data, "eta", "_eta_str", "eta_str")),
+            filename=str(_protocol_first(data, "filename", "filepath", "_filename") or ""),
+            tmpfilename=str(_protocol_first(data, "tmpfilename", "_tmpfilename") or ""),
             fragment_index=_as_int(
-                _first(data, "fragment_index", "fragment", "frag_index")
+                _protocol_first(data, "fragment_index", "fragment", "frag_index")
             ),
             fragment_count=_as_int(
-                _first(data, "fragment_count", "fragments", "frag_count")
+                _protocol_first(data, "fragment_count", "fragments", "frag_count")
             ),
             playlist_index=_as_int(
-                _first(data, "playlist_index", "playlist_autonumber")
+                _protocol_first(data, "playlist_index", "playlist_autonumber")
             ),
             playlist_count=_as_int(
-                _first(data, "playlist_count", "n_entries", "playlist_n_entries")
+                _protocol_first(data, "playlist_count", "n_entries", "playlist_n_entries")
             ),
             raw=dict(data),
         )
@@ -214,11 +216,11 @@ class ProgressParser:
     @staticmethod
     def _info_from_mapping(data: Mapping[str, Any]) -> InfoEvent:
         return InfoEvent(
-            event=str(_first(data, "event", "phase", "status") or "info"),
-            video_id=str(_first(data, "video_id", "id") or ""),
-            title=str(_first(data, "title", "fulltitle") or ""),
+            event=str(_protocol_first(data, "event", "phase", "status") or "info"),
+            video_id=str(_protocol_first(data, "video_id", "id") or ""),
+            title=str(_protocol_first(data, "title", "fulltitle") or ""),
             filepath=str(
-                _first(
+                _protocol_first(
                     data,
                     "filepath",
                     "filename",
@@ -227,12 +229,12 @@ class ProgressParser:
                 )
                 or ""
             ),
-            resolution=str(_first(data, "resolution", "format_note") or ""),
-            vcodec=str(_first(data, "vcodec") or ""),
-            acodec=str(_first(data, "acodec") or ""),
-            ext=str(_first(data, "ext") or ""),
-            playlist_index=_as_int(_first(data, "playlist_index")),
-            playlist_count=_as_int(_first(data, "playlist_count", "n_entries")),
+            resolution=str(_protocol_first(data, "resolution", "format_note") or ""),
+            vcodec=str(_protocol_first(data, "vcodec") or ""),
+            acodec=str(_protocol_first(data, "acodec") or ""),
+            ext=str(_protocol_first(data, "ext") or ""),
+            playlist_index=_as_int(_protocol_first(data, "playlist_index")),
+            playlist_count=_as_int(_protocol_first(data, "playlist_count", "n_entries")),
             raw=dict(data),
         )
 
@@ -289,6 +291,18 @@ def _parse_payload(payload: str) -> dict[str, Any] | None:
     except (TypeError, ValueError, json.JSONDecodeError):
         decoded = None
 
+    # yt-dlp versions used by older MediaDock commands can render an
+    # unavailable ``%(field)j`` value as the bare token ``NA``.  That is not
+    # JSON, but it is safe to recover when the token is exactly a JSON value
+    # (never text inside a quoted string or an arbitrary fallback record).
+    if decoded is None:
+        normalized = _normalize_bare_na(payload)
+        if normalized != payload:
+            try:
+                decoded = json.loads(normalized)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                decoded = None
+
     if isinstance(decoded, Mapping):
         # Some templates wrap the progress dictionary in a named field.
         nested = decoded.get("progress")
@@ -317,6 +331,58 @@ def _parse_payload(payload: str) -> dict[str, Any] | None:
     return result or None
 
 
+def _normalize_bare_na(payload: str) -> str:
+    """Turn only JSON-value ``NA`` sentinels into ``null``.
+
+    This lexical pass intentionally does not use a global replacement: a
+    title/path containing ``NA`` must remain byte-for-byte unchanged, and
+    pipe/tab/semicolon key-value records should continue through their legacy
+    parser untouched.
+    """
+
+    output: list[str] = []
+    in_string = False
+    escaped = False
+    length = len(payload)
+    index = 0
+    while index < length:
+        character = payload[index]
+        if in_string:
+            output.append(character)
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            index += 1
+            continue
+
+        if character == '"':
+            in_string = True
+            output.append(character)
+            index += 1
+            continue
+
+        if payload.startswith("NA", index):
+            before = index - 1
+            while before >= 0 and payload[before].isspace():
+                before -= 1
+            after = index + 2
+            while after < length and payload[after].isspace():
+                after += 1
+            previous = payload[before] if before >= 0 else ""
+            following = payload[after] if after < length else ""
+            if previous in ":,[" and following in ",}]":
+                output.append("null")
+                index += 2
+                continue
+
+        output.append(character)
+        index += 1
+    return "".join(output)
+
+
 def _first(data: Mapping[str, Any], *keys: str) -> Any:
     for key in keys:
         if key in data and data[key] is not None:
@@ -336,6 +402,15 @@ def _first(data: Mapping[str, Any], *keys: str) -> Any:
             if current is not None:
                 return current
     return None
+
+
+def _protocol_first(data: Mapping[str, Any], *keys: str) -> Any:
+    """Read a machine field, treating legacy quoted ``NA`` as unavailable."""
+
+    value = _first(data, *keys)
+    if isinstance(value, str) and value.strip().upper() == "NA":
+        return None
+    return value
 
 
 def _as_float(value: Any) -> float | None:

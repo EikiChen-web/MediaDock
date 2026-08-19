@@ -32,35 +32,46 @@ PROGRESS_PREFIX = "MEDIADOCK_PROGRESS:"
 BEFORE_DOWNLOAD_PREFIX = "MEDIADOCK_BEFORE:"
 AFTER_MOVE_PREFIX = "MEDIADOCK_AFTER:"
 
-# ``j`` is yt-dlp's JSON conversion.  It escapes titles and filenames, so a
-# delimiter inside a title cannot break parsing.  Only the documented, useful
-# fields are emitted; extractor metadata (which may contain signed media URLs,
-# request headers or cookies) is never dumped into the application log.
+# ``%(progress)j`` is yt-dlp's strict JSON conversion for the progress mapping.
+# Wrap it only with the selected format id from the safe ``info`` namespace so
+# sequential bv+ba components can be identified without serialising extractor
+# URLs, headers, cookies, or the complete info dictionary.
 PROGRESS_TEMPLATE = (
     "download:"
     + PROGRESS_PREFIX
-    + '{"status":%(progress.status)j,'
-    '"percent":%(progress._percent_str)j,'
-    '"downloaded_bytes":%(progress.downloaded_bytes)j,'
-    '"total_bytes":%(progress.total_bytes)j,'
-    '"total_bytes_estimate":%(progress.total_bytes_estimate)j,'
-    '"speed":%(progress.speed)j,'
-    '"eta":%(progress.eta)j,'
-    '"filename":%(progress.filename)j,'
-    '"fragment_index":%(progress.fragment_index)j,'
-    '"fragment_count":%(progress.fragment_count)j}'
+    + '{"progress":%(progress)j,"format_id":%(info.format_id|null)j}'
+)
+
+
+_SAFE_COMPONENT_FIELDS = (
+    "format_id,filepath,filesize,filesize_approx,ext,tbr,duration,"
+    "resolution,fps,dynamic_range,vcodec,acodec,protocol"
+)
+_REQUESTED_DOWNLOADS_JSON = (
+    f"%(requested_downloads.:.{{{_SAFE_COMPONENT_FIELDS}}}|[])j"
+)
+_REQUESTED_FORMATS_JSON = (
+    f"%(requested_formats.:.{{{_SAFE_COMPONENT_FIELDS}}}|[])j"
 )
 
 _MEDIA_INFO_JSON = (
-    '{"id":%(id)j,'
-    '"title":%(title)j,'
-    '"filepath":%(filepath)j,'
-    '"resolution":%(resolution)j,'
-    '"vcodec":%(vcodec)j,'
-    '"acodec":%(acodec)j,'
-    '"ext":%(ext)j,'
-    '"playlist_index":%(playlist_index)j,'
-    '"n_entries":%(n_entries)j}'
+    '{"id":%(id|null)j,'
+    '"title":%(title|null)j,'
+    '"filepath":%(filepath|null)j,'
+    '"format_id":%(format_id|null)j,'
+    '"filesize":%(filesize|null)j,'
+    '"filesize_approx":%(filesize_approx|null)j,'
+    '"duration":%(duration|null)j,'
+    '"tbr":%(tbr|null)j,'
+    '"protocol":%(protocol|null)j,'
+    '"resolution":%(resolution|null)j,'
+    '"vcodec":%(vcodec|null)j,'
+    '"acodec":%(acodec|null)j,'
+    '"ext":%(ext|null)j,'
+    '"playlist_index":%(playlist_index|null)j,'
+    '"n_entries":%(n_entries|null)j,'
+    '"requested_downloads":' + _REQUESTED_DOWNLOADS_JSON + ','
+    '"requested_formats":' + _REQUESTED_FORMATS_JSON + '}'
 )
 BEFORE_DOWNLOAD_TEMPLATE = "before_dl:" + BEFORE_DOWNLOAD_PREFIX + _MEDIA_INFO_JSON
 AFTER_MOVE_TEMPLATE = "after_move:" + AFTER_MOVE_PREFIX + _MEDIA_INFO_JSON
@@ -465,6 +476,7 @@ class CommandBuilder:
         arguments.extend(
             [
                 "--newline",
+                "--progress",
                 "--no-color",
                 "--continue",
                 "--part",
