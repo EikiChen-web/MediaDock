@@ -78,6 +78,7 @@ class TaskListModel(QAbstractListModel):
     ThumbnailUrlRole = Qt.UserRole + 15
     ExpectedFilenameRole = Qt.UserRole + 16
     FinalFilepathRole = Qt.UserRole + 17
+    AuthorRole = Qt.UserRole + 18
 
     _ROLE_NAMES = {
         TaskIdRole: b"taskId",
@@ -97,6 +98,7 @@ class TaskListModel(QAbstractListModel):
         ThumbnailUrlRole: b"thumbnailUrl",
         ExpectedFilenameRole: b"expectedFilename",
         FinalFilepathRole: b"finalFilepath",
+        AuthorRole: b"author",
     }
 
     def __init__(self, tasks: list[Mapping[str, Any]] | None = None, parent=None) -> None:
@@ -166,6 +168,8 @@ class TaskListModel(QAbstractListModel):
             return str(task.get("expected_filename") or task.get("filename") or "")
         if role == self.FinalFilepathRole:
             return str(task.get("final_filepath") or task.get("final_file_path") or "")
+        if role == self.AuthorRole:
+            return str(task.get("author") or "")
         return None
 
     @Slot(list)

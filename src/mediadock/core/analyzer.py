@@ -30,6 +30,7 @@ class AnalysisResult:
     site: str
     extractor: str
     author: str
+    uploader_id: str
     thumbnail: str
     duration: float | None
     video_count: int
@@ -38,11 +39,23 @@ class AnalysisResult:
     max_resolution: int | None
     requires_login: bool
     webpage_url: str
+    playlist_id: str
+    playlist_index: int | None
+    is_playlist: bool
     formats: tuple[dict[str, Any], ...]
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
         result["formats"] = [dict(item) for item in self.formats]
+        # Preserve the older attribute names while exposing the canonical
+        # contract shared with BEFORE/AFTER download metadata.
+        result.update(
+            {
+                "media_id": self.video_id,
+                "thumbnail_url": self.thumbnail,
+                "uploader": self.author,
+            }
+        )
         return result
 
 
@@ -291,6 +304,12 @@ def normalize_analysis_payload(
             or payload.get("creator")
             or ""
         ),
+        uploader_id=str(
+            payload.get("uploader_id")
+            or payload.get("channel_id")
+            or payload.get("creator_id")
+            or ""
+        ),
         thumbnail=thumbnail,
         duration=duration,
         video_count=max(0, video_count),
@@ -303,6 +322,17 @@ def normalize_analysis_payload(
         max_resolution=max(heights) if heights else None,
         requires_login=requires_login,
         webpage_url=str(payload.get("webpage_url") or payload.get("original_url") or source_url),
+        playlist_id=str(
+            payload.get("playlist_id")
+            or (payload.get("id") if media_type != "video" else "")
+            or ""
+        ),
+        playlist_index=(
+            int(payload["playlist_index"])
+            if isinstance(payload.get("playlist_index"), (int, float))
+            else None
+        ),
+        is_playlist=media_type != "video",
         formats=formats,
     )
 

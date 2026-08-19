@@ -343,6 +343,13 @@ def test_actual_qprocess_analysis_simulation(
     result = completed[0][0]
     assert result["video_count"] == expected_count
     assert result["max_resolution"] == 1080
+    assert result["title"]
+    assert result["media_id"] == "demo"
+    assert result["uploader"] == "MediaDock Test"
+    assert result["thumbnail_url"] == ""
+    assert result["webpage_url"] == "https://example.com/demo"
+    assert result["site"] == "Generic"
+    assert result["is_playlist"] is (expected_count > 1)
 
 
 def test_close_stops_a_long_running_qprocess(qapp: QApplication) -> None:

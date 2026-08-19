@@ -18,6 +18,12 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from mediadock.core.media_metadata import (
+    canonical_media_metadata,
+    merge_nonempty_metadata,
+    metadata_value_present,
+)
+
 from .database import Database
 
 
@@ -571,6 +577,76 @@ class TaskQueue:
         return self.get_task(task_id) or snapshot
 
     retry_task = retry
+
+    def update_metadata(
+        self,
+        task_id: str,
+        metadata: Mapping[str, Any] | None = None,
+        **values: Any,
+    ) -> dict[str, Any]:
+        """Persist newer canonical metadata, never replacing truth with blanks."""
+
+        incoming = dict(metadata or {})
+        incoming.update(values)
+        task_id = str(task_id)
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise KeyError(task_id)
+            canonical = canonical_media_metadata(
+                incoming,
+                source_url=str(task.get("url") or ""),
+                site=task.get("site"),
+            )
+            title = canonical.get("title")
+            if metadata_value_present(title):
+                task["title"] = str(title)
+                task["media_title"] = str(title)
+
+            thumbnail_url = canonical.get("thumbnail_url")
+            if metadata_value_present(thumbnail_url):
+                previous_url = str(task.get("thumbnail_url") or "")
+                current_thumbnail = str(task.get("thumbnail") or "")
+                task["thumbnail_url"] = str(thumbnail_url)
+                if (
+                    str(thumbnail_url) != previous_url
+                    or current_thumbnail == previous_url
+                    or current_thumbnail.startswith(("http://", "https://"))
+                ):
+                    task["thumbnail"] = ""
+
+            cached_thumbnail = incoming.get("cached_thumbnail")
+            if metadata_value_present(cached_thumbnail):
+                task["thumbnail"] = str(cached_thumbnail)
+
+            uploader = canonical.get("uploader")
+            if metadata_value_present(uploader):
+                task["author"] = str(uploader)
+            site = canonical.get("site")
+            if metadata_value_present(site):
+                task["site"] = str(site)
+
+            raw_options = task.get("raw_options")
+            if not isinstance(raw_options, Mapping):
+                raw_options = {}
+            raw_options = deepcopy(dict(raw_options))
+            existing_metadata = raw_options.get("metadata")
+            if not isinstance(existing_metadata, Mapping):
+                existing_metadata = {}
+            raw_options["metadata"] = merge_nonempty_metadata(
+                existing_metadata, canonical
+            )
+            task["raw_options"] = raw_options
+            # Database snapshots also carry the encoded compatibility column;
+            # keep it synchronized so it cannot shadow the updated mapping.
+            task["raw_options_json"] = json.dumps(
+                raw_options, ensure_ascii=False, separators=(",", ":")
+            )
+            task["updated_at"] = _now()
+            self._persist(task)
+            snapshot = deepcopy(task)
+        self._emit("metadata", snapshot)
+        return snapshot
 
     def update_progress(self, task_id: str, **progress: Any) -> dict[str, Any]:
         allowed = {

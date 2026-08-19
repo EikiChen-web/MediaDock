@@ -16,6 +16,8 @@ import re
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
+from .media_metadata import canonical_media_metadata
+
 
 PROGRESS_PREFIX = "MEDIADOCK_PROGRESS:"
 INFO_PREFIX = "MEDIADOCK_INFO:"
@@ -94,7 +96,16 @@ class InfoEvent:
 
     event: str = "info"
     video_id: str = ""
+    media_id: str = ""
     title: str = ""
+    thumbnail_url: str = ""
+    uploader: str = ""
+    uploader_id: str = ""
+    duration: float | None = None
+    webpage_url: str = ""
+    site: str = ""
+    playlist_id: str = ""
+    is_playlist: bool = False
     filepath: str = ""
     resolution: str = ""
     vcodec: str = ""
@@ -215,10 +226,22 @@ class ProgressParser:
 
     @staticmethod
     def _info_from_mapping(data: Mapping[str, Any]) -> InfoEvent:
+        metadata = canonical_media_metadata(data)
+        media_id = str(metadata.get("media_id") or "")
+        duration = _as_float(metadata.get("duration"))
         return InfoEvent(
             event=str(_protocol_first(data, "event", "phase", "status") or "info"),
-            video_id=str(_protocol_first(data, "video_id", "id") or ""),
-            title=str(_protocol_first(data, "title", "fulltitle") or ""),
+            video_id=media_id,
+            media_id=media_id,
+            title=str(metadata.get("title") or ""),
+            thumbnail_url=str(metadata.get("thumbnail_url") or ""),
+            uploader=str(metadata.get("uploader") or ""),
+            uploader_id=str(metadata.get("uploader_id") or ""),
+            duration=duration,
+            webpage_url=str(metadata.get("webpage_url") or ""),
+            site=str(metadata.get("site") or ""),
+            playlist_id=str(metadata.get("playlist_id") or ""),
+            is_playlist=bool(metadata.get("is_playlist")),
             filepath=str(
                 _protocol_first(
                     data,

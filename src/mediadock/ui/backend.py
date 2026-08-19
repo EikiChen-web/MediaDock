@@ -7,12 +7,14 @@ download/analyzer services.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+import ipaddress
 import os
 import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QClipboard, QDesktopServices, QGuiApplication, QIcon, QPalette
@@ -25,6 +27,7 @@ from mediadock.core.command_builder import (
     validate_custom_arguments,
 )
 from mediadock.core.network_checker import NetworkChecker
+from mediadock.core.media_metadata import canonical_media_metadata
 from mediadock.core.tool_resolver import resolve_tool_path
 from mediadock.models.enums import (
     ContainerFormat,
@@ -77,6 +80,55 @@ _SITE_NAMES = {
     "bilibili": "Bilibili",
     "generic": "通用站点",
 }
+AUTO_ANALYZE_DEBOUNCE_MS = 500
+
+
+@dataclass(frozen=True, slots=True)
+class _AnalysisRequest:
+    url: str
+    scope: str
+    identity: tuple[str, str]
+    generation: int
+    connectivity_test: str = ""
+
+
+def _canonical_media_url(url: str, *, require_complete_host: bool) -> str:
+    """Canonicalize identity without broadening which URLs reach yt-dlp."""
+
+    text = str(url or "").strip()
+    try:
+        parsed = urlsplit(text)
+        hostname = (parsed.hostname or "").casefold().rstrip(".")
+        port = parsed.port
+    except (TypeError, ValueError):
+        return ""
+    if parsed.scheme.casefold() not in {"http", "https"} or not hostname:
+        return ""
+    if require_complete_host and "." not in hostname and hostname != "localhost":
+        try:
+            ipaddress.ip_address(hostname)
+        except ValueError:
+            return ""
+
+    host_text = f"[{hostname}]" if ":" in hostname else hostname
+    default_port = 80 if parsed.scheme.casefold() == "http" else 443
+    if port is not None and port != default_port:
+        host_text = f"{host_text}:{port}"
+    userinfo = ""
+    if parsed.username is not None:
+        userinfo = parsed.username
+        if parsed.password is not None:
+            userinfo += f":{parsed.password}"
+        userinfo += "@"
+    return urlunsplit(
+        (
+            parsed.scheme.casefold(),
+            userinfo + host_text,
+            parsed.path,
+            parsed.query,
+            "",
+        )
+    )
 
 
 def application_data_directory() -> Path:
@@ -208,12 +260,20 @@ class AppBackend(QObject):
         self._diagnostics.completed.connect(self._diagnostics_completed)
         self._thumbnail_cache = ThumbnailCache(str(self._data_dir / "cache"), self)
         self._thumbnail_cache.ready.connect(self._thumbnail_ready)
+        self._thumbnail_cache.failed.connect(self._thumbnail_failed)
 
         self._analysis_busy = False
         self._analysis_result: dict[str, Any] = {}
         self._analysis_url = ""
         self._analysis_scope = ""
+        self._analysis_generation = 0
+        self._desired_analysis_request: _AnalysisRequest | None = None
+        self._active_analysis_request: _AnalysisRequest | None = None
+        self._pending_analysis_request: _AnalysisRequest | None = None
+        self._analysis_result_identity: tuple[str, str] | None = None
+        self._last_successful_analysis_identity: tuple[str, str] | None = None
         self._analysis_thumbnail_source = ""
+        self._thumbnail_task_ids: dict[str, set[str]] = {}
         self._connectivity_test = ""
         self._proxy_available = False
         self._diagnostics_ok = False
@@ -227,6 +287,11 @@ class AppBackend(QObject):
         application = QGuiApplication.instance()
         if application is not None:
             application.paletteChanged.connect(lambda _palette: self.stateChanged.emit())
+
+        self._auto_analysis_timer = QTimer(self)
+        self._auto_analysis_timer.setSingleShot(True)
+        self._auto_analysis_timer.setInterval(AUTO_ANALYZE_DEBOUNCE_MS)
+        self._auto_analysis_timer.timeout.connect(self._auto_analysis_timeout)
 
         self._proxy_timer = QTimer(self)
         self._proxy_timer.setInterval(15_000)
@@ -295,6 +360,10 @@ class AppBackend(QObject):
     @Property(bool, notify=stateChanged)
     def analysisBusy(self) -> bool:
         return self._analysis_busy
+
+    @Property(int, constant=True)
+    def autoAnalyzeDebounceMs(self) -> int:
+        return AUTO_ANALYZE_DEBOUNCE_MS
 
     @Property("QVariantMap", notify=stateChanged)
     def analysisResult(self) -> dict[str, Any]:
@@ -394,6 +463,8 @@ class AppBackend(QObject):
     def uiReady(self) -> None:
         self.runDiagnostics()
         self._task_model.reset_tasks(self._queue.tasks)
+        for task in self._queue.tasks:
+            self._request_task_thumbnail(task)
         restored = len(self._queue.tasks)
         if restored:
             self._status_message = f"已恢复 {restored} 个历史任务；未完成任务保持暂停。"
@@ -515,21 +586,154 @@ class AppBackend(QObject):
     @Slot(str)
     @Slot(str, str)
     def analyze(self, url: str, download_scope: str = "") -> None:
-        self._start_analysis(
-            url.strip(), connectivity_test="", download_scope=download_scope
+        self._auto_analysis_timer.stop()
+        self._pending_analysis_request = None
+        request = self._new_analysis_request(
+            url.strip(), download_scope, connectivity_test=""
         )
+        if request is None:
+            self._analysis_start_error(ValueError("请输入完整的 HTTP(S) 媒体链接"))
+            return
+        self._desired_analysis_request = request
+        self._clear_analysis_view()
+        self._queue_or_launch_analysis(request)
+
+    @Slot(str)
+    @Slot(str, str)
+    def scheduleAnalysis(self, url: str, download_scope: str = "") -> None:
+        """Debounce URL edits while keeping one yt-dlp analysis process."""
+
+        text = url.strip()
+        candidate = self._build_analysis_request(
+            text,
+            download_scope,
+            generation=self._analysis_generation + 1,
+            connectivity_test="",
+        )
+        current = self._desired_analysis_request
+        if (
+            candidate is not None
+            and current is not None
+            and candidate.identity == current.identity
+        ):
+            return
+
+        self._auto_analysis_timer.stop()
+        if candidate is None:
+            self._analysis_generation += 1
+            self._desired_analysis_request = None
+            self._pending_analysis_request = None
+            self._clear_analysis_view()
+            self._analysis_url = ""
+            self._analysis_scope = ""
+            self._status_message = "就绪" if not text else "请输入完整的 HTTP(S) 媒体链接"
+            self.stateChanged.emit()
+            return
+
+        self._analysis_generation += 1
+        request = self._build_analysis_request(
+            text,
+            download_scope,
+            generation=self._analysis_generation,
+            connectivity_test="",
+        )
+        if request is None:  # Kept fail-closed if URL parsing changes unexpectedly.
+            return
+        self._desired_analysis_request = request
+        self._pending_analysis_request = None
+        if self._analysis_result_identity != request.identity:
+            self._clear_analysis_view()
+        if (
+            self._last_successful_analysis_identity == request.identity
+            and self._analysis_result_identity == request.identity
+        ):
+            self.stateChanged.emit()
+            return
+        self._auto_analysis_timer.start()
+        self.stateChanged.emit()
+
+    def _new_analysis_request(
+        self, url: str, download_scope: str, *, connectivity_test: str
+    ) -> _AnalysisRequest | None:
+        self._analysis_generation += 1
+        return self._build_analysis_request(
+            url,
+            download_scope,
+            generation=self._analysis_generation,
+            connectivity_test=connectivity_test,
+        )
+
+    def _build_analysis_request(
+        self,
+        url: str,
+        download_scope: str,
+        *,
+        generation: int,
+        connectivity_test: str,
+    ) -> _AnalysisRequest | None:
+        canonical_url = _canonical_media_url(url, require_complete_host=True)
+        if not canonical_url:
+            return None
+        try:
+            site = detect_site(url)
+            effective_scope = (
+                self._youtube_download_scope(url, download_scope).value
+                if site is SiteType.YOUTUBE
+                else ""
+            )
+        except (TypeError, ValueError):
+            return None
+        return _AnalysisRequest(
+            url=url,
+            scope=effective_scope,
+            identity=(canonical_url, effective_scope),
+            generation=generation,
+            connectivity_test=connectivity_test,
+        )
+
+    def _clear_analysis_view(self) -> None:
+        self._analysis_result = {}
+        self._analysis_result_identity = None
+        self._analysis_thumbnail_source = ""
+
+    def _auto_analysis_timeout(self) -> None:
+        request = self._desired_analysis_request
+        if request is None:
+            return
+        if (
+            self._analysis_result_identity == request.identity
+            and self._last_successful_analysis_identity == request.identity
+        ):
+            return
+        self._queue_or_launch_analysis(request)
+
+    def _queue_or_launch_analysis(self, request: _AnalysisRequest) -> None:
+        if self._active_analysis_request is not None:
+            self._pending_analysis_request = request
+            return
+        self._launch_analysis(request)
 
     def _start_analysis(
         self, url: str, *, connectivity_test: str, download_scope: str = ""
     ) -> None:
+        self._auto_analysis_timer.stop()
+        self._pending_analysis_request = None
+        request = self._new_analysis_request(
+            url.strip(), download_scope, connectivity_test=connectivity_test
+        )
+        if request is None:
+            self._analysis_start_error(ValueError("请输入完整的 HTTP(S) 媒体链接"))
+            return
+        self._desired_analysis_request = request
+        self._clear_analysis_view()
+        self._queue_or_launch_analysis(request)
+
+    def _launch_analysis(self, request: _AnalysisRequest) -> None:
         if self._tool_updates.updating:
             self.toastRequested.emit("媒体工具正在更新，请等待验证完成后再分析", "warning")
             return
-        if self._analysis_busy:
-            self.toastRequested.emit("已有分析任务正在运行", "warning")
-            return
         try:
-            site = detect_site(url)
+            site = detect_site(request.url)
             if (
                 site is SiteType.YOUTUBE
                 and self._settings_model.network.youtube_require_proxy
@@ -541,33 +745,39 @@ class AppBackend(QObject):
                 self.stateChanged.emit()
                 self.toastRequested.emit("代理不可用，YouTube 任务已进入等待网络状态", "warning")
                 return
-            effective_scope = ""
-            if site is SiteType.YOUTUBE:
-                effective_scope = self._youtube_download_scope(
-                    url, download_scope
-                ).value
             command = CommandBuilder(self._settings_model).build_analysis_process_command(
-                url, site=site, download_scope=effective_scope or None
+                request.url, site=site, download_scope=request.scope or None
             )
-            self._analysis_result = {}
-            self._analysis_thumbnail_source = ""
-            self._analysis_url = url
-            self._analysis_scope = effective_scope
-            self._connectivity_test = connectivity_test
-            self._analyzer.yt_dlp_path = command.program
-            self._analyzer.analyze(url, command=command, timeout_ms=90_000)
-        except (TypeError, ValueError, OSError) as exc:
-            self._analysis_result = {}
-            self._analysis_url = ""
-            self._analysis_scope = ""
-            self._analysis_thumbnail_source = ""
-            self._status_message = f"无法开始分析：{exc}"
-            self._log.append(str(exc), level="warning", source="分析")
-            self.toastRequested.emit(self._status_message, "error")
+            self._clear_analysis_view()
+            self._analysis_url = request.url
+            self._analysis_scope = request.scope
+            self._connectivity_test = request.connectivity_test
+            self._active_analysis_request = request
+            self._analysis_busy = True
+            self._status_message = "正在通过 yt-dlp 分析媒体信息…"
             self.stateChanged.emit()
+            self._analyzer.yt_dlp_path = command.program
+            self._analyzer.analyze(
+                request.url, command=command, timeout_ms=90_000
+            )
+        except (TypeError, ValueError, OSError, RuntimeError) as exc:
+            self._active_analysis_request = None
+            self._analysis_busy = False
+            self._analysis_start_error(exc)
+
+    def _analysis_start_error(self, exc: Exception) -> None:
+        self._clear_analysis_view()
+        self._analysis_url = ""
+        self._analysis_scope = ""
+        self._status_message = f"无法开始分析：{exc}"
+        self._log.append(str(exc), level="warning", source="分析")
+        self.toastRequested.emit(self._status_message, "error")
+        self.stateChanged.emit()
 
     @Slot()
     def cancelAnalysis(self) -> None:
+        self._auto_analysis_timer.stop()
+        self._pending_analysis_request = None
         if not self._analyzer.cancel():
             self.toastRequested.emit("当前没有可取消的分析任务", "info")
 
@@ -576,17 +786,55 @@ class AppBackend(QObject):
         self._status_message = "正在通过 yt-dlp 分析媒体信息…"
         self.stateChanged.emit()
 
+    def _active_request_is_current(self, request: _AnalysisRequest | None) -> bool:
+        desired = self._desired_analysis_request
+        return bool(
+            request is not None
+            and desired is not None
+            and request.identity == desired.identity
+            and request.generation == desired.generation
+        )
+
+    def _launch_pending_analysis(self) -> None:
+        pending = self._pending_analysis_request
+        self._pending_analysis_request = None
+        desired = self._desired_analysis_request
+        if (
+            pending is None
+            or desired is None
+            or pending.identity != desired.identity
+            or pending.generation != desired.generation
+        ):
+            return
+        self._launch_analysis(pending)
+
     def _analysis_completed(self, result: dict[str, Any]) -> None:
+        request = self._active_analysis_request
+        self._active_analysis_request = None
         self._analysis_busy = False
+        if request is not None and not self._active_request_is_current(request):
+            self._clear_analysis_view()
+            self._status_message = (
+                "等待分析最新链接…"
+                if self._desired_analysis_request is not None
+                else "就绪"
+            )
+            self.stateChanged.emit()
+            self._launch_pending_analysis()
+            return
+        if request is None:
+            # A completion without the exact launch token cannot establish
+            # identity and is therefore ignored.
+            return
         max_resolution = result.get("max_resolution")
         media_type = str(result.get("media_type") or "single")
         try:
-            normalized_site = detect_site(self._analysis_url).value
+            normalized_site = detect_site(request.url).value
         except (TypeError, ValueError):
             normalized_site = "generic"
-        effective_scope = self._analysis_scope
+        effective_scope = request.scope
         if normalized_site == SiteType.YOUTUBE.value and not effective_scope:
-            effective_scope = self._youtube_download_scope(self._analysis_url).value
+            effective_scope = self._youtube_download_scope(request.url).value
         if effective_scope == DownloadScope.CURRENT_VIDEO.value:
             media_type = "single"
             video_count = 1
@@ -604,15 +852,22 @@ class AppBackend(QObject):
             "collection": "合集",
             "channel": "频道",
         }.get(media_type, media_type)
+        metadata = canonical_media_metadata(
+            result, source_url=request.url, site=normalized_site
+        )
+        uploader = str(metadata.get("uploader") or "")
+        thumbnail = str(metadata.get("thumbnail_url") or "")
         self._analysis_result = {
             **result,
-            "sourceUrl": self._analysis_url,
+            **metadata,
+            "sourceUrl": request.url,
             "media_type": media_type,
             "video_count": video_count,
             "site": normalized_site,
             "siteName": _SITE_NAMES.get(normalized_site, "通用站点"),
-            "uploader": result.get("author") or "",
-            "durationText": _duration_text(result.get("duration")),
+            "author": uploader,
+            "uploader": uploader,
+            "durationText": _duration_text(metadata.get("duration")),
             "videoCount": video_count,
             "estimatedCount": video_count,
             "mediaType": display_type,
@@ -624,9 +879,14 @@ class AppBackend(QObject):
             ),
             "maxResolution": f"{int(max_resolution)}p" if max_resolution else "未知",
             "loginRequired": bool(result.get("requires_login")),
+            "is_playlist": media_type not in {"single", "video"},
         }
-        thumbnail = str(result.get("thumbnail") or "")
         self._analysis_result["thumbnail_url"] = thumbnail
+        self._analysis_result["thumbnail"] = thumbnail
+        self._analysis_url = request.url
+        self._analysis_scope = effective_scope
+        self._analysis_result_identity = request.identity
+        self._last_successful_analysis_identity = request.identity
         self._analysis_thumbnail_source = ""
         if thumbnail:
             parsed_thumbnail = urlsplit(thumbnail)
@@ -638,18 +898,26 @@ class AppBackend(QObject):
                 self._thumbnail_cache.fetch(thumbnail)
             else:
                 self._analysis_thumbnail_source = ""
-        if self._connectivity_test:
-            self.toastRequested.emit(f"{self._connectivity_test}连通性测试成功", "info")
+        if request.connectivity_test:
+            self.toastRequested.emit(f"{request.connectivity_test}连通性测试成功", "info")
             self._connectivity_test = ""
         self._status_message = "分析完成"
         self.stateChanged.emit()
 
     def _analysis_failed(self, code: str, message: str, raw: str) -> None:
+        request = self._active_analysis_request
+        self._active_analysis_request = None
         self._analysis_busy = False
-        self._analysis_result = {}
+        if request is not None and not self._active_request_is_current(request):
+            if raw or message:
+                self._log.append(raw or message, level="warning", source="陈旧分析")
+            self._clear_analysis_view()
+            self.stateChanged.emit()
+            self._launch_pending_analysis()
+            return
+        self._clear_analysis_view()
         self._analysis_url = ""
         self._analysis_scope = ""
-        self._analysis_thumbnail_source = ""
         self._status_message = message
         self._log.append(raw or message, level="error", source="分析")
         self.toastRequested.emit(message, "error")
@@ -657,11 +925,17 @@ class AppBackend(QObject):
         self.stateChanged.emit()
 
     def _analysis_cancelled(self) -> None:
+        request = self._active_analysis_request
+        self._active_analysis_request = None
         self._analysis_busy = False
-        self._analysis_result = {}
+        if request is not None and not self._active_request_is_current(request):
+            self._clear_analysis_view()
+            self.stateChanged.emit()
+            self._launch_pending_analysis()
+            return
+        self._clear_analysis_view()
         self._analysis_url = ""
         self._analysis_scope = ""
-        self._analysis_thumbnail_source = ""
         self._status_message = "分析已取消"
         self._connectivity_test = ""
         self.stateChanged.emit()
@@ -670,6 +944,51 @@ class AppBackend(QObject):
         if self._analysis_thumbnail_source == original:
             self._analysis_result["thumbnail"] = local_url
             self.stateChanged.emit()
+
+        task_ids = self._thumbnail_task_ids.pop(original, set())
+        for task_id in task_ids:
+            try:
+                self._queue.update_metadata(
+                    task_id, {"cached_thumbnail": local_url}
+                )
+            except (KeyError, ValueError):
+                continue
+
+    def _thumbnail_failed(self, original: str) -> None:
+        self._thumbnail_task_ids.pop(original, None)
+
+    def _matching_analysis(
+        self, url: str, effective_scope: str
+    ) -> dict[str, Any]:
+        canonical_url = _canonical_media_url(url, require_complete_host=False)
+        if not canonical_url or not self._analysis_result:
+            return {}
+        requested_identity = (canonical_url, effective_scope)
+        result_identity = self._analysis_result_identity
+        if result_identity is None and self._analysis_url:
+            stored_url = _canonical_media_url(
+                self._analysis_url, require_complete_host=False
+            )
+            if stored_url:
+                result_identity = (stored_url, self._analysis_scope)
+        return (
+            dict(self._analysis_result)
+            if result_identity == requested_identity
+            else {}
+        )
+
+    @Slot(str, str, result=bool)
+    def analysisMatches(self, url: str, download_scope: str = "") -> bool:
+        try:
+            site = detect_site(url)
+            effective_scope = (
+                self._youtube_download_scope(url, download_scope).value
+                if site is SiteType.YOUTUBE
+                else ""
+            )
+        except (TypeError, ValueError):
+            return False
+        return bool(self._matching_analysis(url, effective_scope))
 
     @Slot(str, bool, str, str, str, bool, str, str)
     @Slot(str, bool, str, str, str, bool, str, str, str)
@@ -719,15 +1038,7 @@ class AppBackend(QObject):
                 effective_scope = self._youtube_download_scope(
                     url, download_scope
                 ).value
-            matching_analysis = (
-                self._analysis_result
-                if self._analysis_url == url
-                and (
-                    site is not SiteType.YOUTUBE
-                    or self._analysis_scope == effective_scope
-                )
-                else {}
-            )
+            matching_analysis = self._matching_analysis(url, effective_scope)
             if (
                 effective_scope == DownloadScope.PLAYLIST.value
                 and not matching_analysis
@@ -751,18 +1062,24 @@ class AppBackend(QObject):
                 except ValueError:
                     kind = TaskKind.PLAYLIST if int(matching_analysis.get("video_count") or 1) > 1 else TaskKind.SINGLE
                 total_items = int(matching_analysis.get("video_count") or 1)
+            analysis_metadata = canonical_media_metadata(
+                matching_analysis,
+                source_url=url,
+                site=site.value,
+            )
+            analyzed_title = str(analysis_metadata.get("title") or "")
+            analyzed_thumbnail = str(
+                analysis_metadata.get("thumbnail_url") or ""
+            )
+            analyzed_uploader = str(analysis_metadata.get("uploader") or "")
             task = DownloadTask(
                 url=url,
                 site=site,
-                title=str(matching_analysis.get("title") or hostname or url),
-                media_title=str(matching_analysis.get("title") or hostname or url),
+                title=analyzed_title or hostname or url,
+                media_title=analyzed_title or hostname or url,
                 thumbnail=str(matching_analysis.get("thumbnail") or ""),
-                thumbnail_url=str(
-                    matching_analysis.get("thumbnail_url")
-                    or matching_analysis.get("thumbnail")
-                    or ""
-                ),
-                author=str(matching_analysis.get("author") or ""),
+                thumbnail_url=analyzed_thumbnail,
+                author=analyzed_uploader,
                 quality=quality,
                 container=container,
                 proxy_mode=proxy_mode,
@@ -779,6 +1096,7 @@ class AppBackend(QObject):
                     "custom_format": custom_format.strip(),
                     "audio_format": container.value if quality is QualityPreset.AUDIO_ONLY and container in {ContainerFormat.M4A, ContainerFormat.MP3} else None,
                     "download_scope": effective_scope or None,
+                    "metadata": analysis_metadata,
                 },
             )
             snapshot = self._queue.enqueue(task, start=bool(immediate))
@@ -891,6 +1209,12 @@ class AppBackend(QObject):
 
     def _apply_queue_event(self, event: str, task: dict[str, Any]) -> None:
         self._task_model.apply_event(event, task)
+        if event == "removed":
+            task_id = str(task.get("id") or "")
+            for waiting in self._thumbnail_task_ids.values():
+                waiting.discard(task_id)
+        else:
+            self._request_task_thumbnail(task)
         if event == "waiting_network":
             self._status_message = "代理不可用：YouTube 任务正在等待网络"
         elif event == "completed":
@@ -921,6 +1245,20 @@ class AppBackend(QObject):
             and int(self._queue.summary()["active"]) > 0
         )
         self.stateChanged.emit()
+
+    def _request_task_thumbnail(self, task: dict[str, Any]) -> None:
+        task_id = str(task.get("id") or "")
+        remote = str(task.get("thumbnail_url") or "")
+        local = str(task.get("thumbnail") or "")
+        if not task_id or urlsplit(remote).scheme not in {"http", "https"}:
+            return
+        if local and urlsplit(local).scheme not in {"http", "https"}:
+            return
+        waiting = self._thumbnail_task_ids.setdefault(remote, set())
+        should_fetch = not waiting
+        waiting.add(task_id)
+        if should_fetch:
+            self._thumbnail_cache.fetch(remote)
 
     def _download_log(self, task_id: str, message: str) -> None:
         level = "error" if "error" in message.lower() else "info"
@@ -1023,6 +1361,7 @@ class AppBackend(QObject):
         if self._exit_prepared:
             return
         self._exit_prepared = True
+        self._auto_analysis_timer.stop()
         self._proxy_timer.stop()
         self._analyzer.close()
         self._tool_updates.close()

@@ -496,6 +496,250 @@ def test_failed_or_cancelled_analysis_clears_previous_metadata(
     backend.prepareExit()
 
 
+def _capture_analysis_calls(
+    backend: AppBackend, monkeypatch: pytest.MonkeyPatch
+) -> list[str]:
+    calls: list[str] = []
+    monkeypatch.setattr(backend, "_proxy_available_now", lambda: True)
+    monkeypatch.setattr(
+        backend._analyzer,
+        "analyze",
+        lambda url, **_kwargs: calls.append(url),
+    )
+    return calls
+
+
+def _complete_analysis(backend: AppBackend, title: str, media_id: str) -> None:
+    backend._analysis_completed(
+        {
+            "title": title,
+            "media_id": media_id,
+            "video_id": media_id,
+            "thumbnail_url": f"https://images.example.test/{media_id}.jpg",
+            "thumbnail": f"https://images.example.test/{media_id}.jpg",
+            "uploader": f"Uploader {media_id}",
+            "author": f"Uploader {media_id}",
+            "uploader_id": f"channel-{media_id}",
+            "duration": 62,
+            "webpage_url": f"https://example.com/watch/{media_id}",
+            "site": "generic",
+            "media_type": "video",
+            "video_count": 1,
+        }
+    )
+
+
+def test_valid_url_auto_analyzes_once_after_exact_debounce(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    calls = _capture_analysis_calls(backend, monkeypatch)
+
+    backend.scheduleAnalysis("https://example.com/watch/a", "")
+    QTest.qWait(450)
+    qapp.processEvents()
+    assert calls == []
+    QTest.qWait(100)
+    qapp.processEvents()
+
+    assert calls == ["https://example.com/watch/a"]
+    assert backend.autoAnalyzeDebounceMs == 500
+    backend.prepareExit()
+
+
+def test_auto_analysis_debounce_only_starts_the_final_url(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    calls = _capture_analysis_calls(backend, monkeypatch)
+
+    backend.scheduleAnalysis("https://example.com/watch/a", "")
+    QTest.qWait(180)
+    backend.scheduleAnalysis("https://example.com/watch/b", "")
+    QTest.qWait(180)
+    backend.scheduleAnalysis("https://example.com/watch/c", "")
+    QTest.qWait(550)
+    qapp.processEvents()
+
+    assert calls == ["https://example.com/watch/c"]
+    backend.prepareExit()
+
+
+def test_stale_analysis_result_is_ignored_and_latest_url_controls_ui(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(backend._thumbnail_cache, "fetch", lambda _url: None)
+    calls = _capture_analysis_calls(backend, monkeypatch)
+    url_a = "https://example.com/watch/a"
+    url_b = "https://example.com/watch/b"
+
+    backend.scheduleAnalysis(url_a, "")
+    QTest.qWait(550)
+    backend.scheduleAnalysis(url_b, "")
+    QTest.qWait(550)
+    assert calls == [url_a]
+
+    _complete_analysis(backend, "Title A", "a")
+    assert calls == [url_a, url_b]
+    assert backend.analysisResult == {}
+
+    _complete_analysis(backend, "Title B", "b")
+    assert backend.analysisResult["title"] == "Title B"
+    assert backend.analysisResult["sourceUrl"] == url_b
+    backend.prepareExit()
+
+
+def test_same_successful_url_does_not_repeat_auto_analysis_but_manual_can_force(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(backend._thumbnail_cache, "fetch", lambda _url: None)
+    calls = _capture_analysis_calls(backend, monkeypatch)
+    url = "https://example.com/watch/same"
+
+    backend.scheduleAnalysis(url, "")
+    QTest.qWait(550)
+    _complete_analysis(backend, "Same", "same")
+    backend.scheduleAnalysis(url, "")
+    QTest.qWait(550)
+    assert calls == [url]
+
+    backend.analyze(url, "")
+    assert calls == [url, url]
+    backend.prepareExit()
+
+
+@pytest.mark.parametrize("url", ["", "https://youtu"])
+def test_empty_or_incomplete_url_does_not_auto_analyze(
+    qapp: QApplication,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    url: str,
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    calls = _capture_analysis_calls(backend, monkeypatch)
+
+    backend.scheduleAnalysis(url, "")
+    QTest.qWait(550)
+    qapp.processEvents()
+
+    assert calls == []
+    backend.prepareExit()
+
+
+def test_clearing_url_resets_successful_analysis_ui_immediately(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(backend._thumbnail_cache, "fetch", lambda _url: None)
+    _capture_analysis_calls(backend, monkeypatch)
+    url = "https://example.com/watch/reset"
+    backend.analyze(url, "")
+    _complete_analysis(backend, "Reset me", "reset")
+    assert backend.analysisResult["title"] == "Reset me"
+
+    backend.scheduleAnalysis("", "")
+
+    assert backend.analysisResult == {}
+    assert backend.analysisBusy is False
+    backend.prepareExit()
+
+
+def test_matching_analysis_metadata_is_present_on_the_initial_task_row(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(backend._thumbnail_cache, "fetch", lambda _url: None)
+    _capture_analysis_calls(backend, monkeypatch)
+    url = "https://example.com/watch/metadata"
+    backend.analyze(url, "")
+    _complete_analysis(backend, "Analyzed title", "metadata")
+
+    backend.addDownload(
+        url,
+        False,
+        "原始最高",
+        "MKV",
+        str(tmp_path / "视频"),
+        False,
+        "direct",
+        "",
+    )
+    qapp.processEvents()
+
+    task = backend._queue.tasks[0]
+    metadata = task["raw_options"]["metadata"]
+    assert task["title"] == "Analyzed title"
+    assert task["thumbnail_url"] == "https://images.example.test/metadata.jpg"
+    assert task["author"] == "Uploader metadata"
+    assert task["site"] == "generic"
+    assert metadata["media_id"] == "metadata"
+    assert metadata["uploader_id"] == "channel-metadata"
+    assert metadata["webpage_url"] == "https://example.com/watch/metadata"
+    cached_thumbnail = QUrl.fromLocalFile(
+        str(tmp_path / "用户数据" / "cache" / "metadata.jpg")
+    ).toString()
+    backend._thumbnail_ready(
+        "https://images.example.test/metadata.jpg", cached_thumbnail
+    )
+    cached_task = backend._queue.tasks[0]
+    assert cached_task["thumbnail"] == cached_thumbnail
+    assert cached_task["thumbnail_url"] == "https://images.example.test/metadata.jpg"
+    backend.prepareExit()
+
+
+def test_analysis_metadata_identity_never_crosses_to_another_url(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(backend._thumbnail_cache, "fetch", lambda _url: None)
+    _capture_analysis_calls(backend, monkeypatch)
+    url_a = "https://example.com/watch/a"
+    url_b = "https://example.com/watch/b"
+    backend.analyze(url_a, "")
+    _complete_analysis(backend, "Title A", "a")
+
+    backend.addDownload(
+        url_b,
+        False,
+        "原始最高",
+        "MKV",
+        str(tmp_path / "视频"),
+        False,
+        "direct",
+        "",
+    )
+
+    task = backend._queue.tasks[0]
+    assert task["title"] == "example.com"
+    assert task["author"] == ""
+    assert task["raw_options"]["metadata"].get("media_id") in {None, ""}
+    backend.prepareExit()
+
+
+def test_direct_download_before_analysis_keeps_fallback_available(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    url = "https://example.com/watch/direct"
+
+    backend.addDownload(
+        url,
+        False,
+        "原始最高",
+        "MKV",
+        str(tmp_path / "视频"),
+        False,
+        "direct",
+        "",
+    )
+
+    assert backend.taskModel.rowCount() == 1
+    assert backend._queue.tasks[0]["title"] == "example.com"
+    backend.prepareExit()
+
+
 def test_youtube_video_with_mix_defaults_to_one_current_video_task(
     qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -180,6 +180,16 @@ def test_machine_progress_and_lifecycle_templates_are_present(settings: AppSetti
     assert "%(requested_downloads.:.{format_id,filepath,filesize" in BEFORE_DOWNLOAD_TEMPLATE
     assert "requested_formats.0" not in BEFORE_DOWNLOAD_TEMPLATE
     assert "%(filepath|null)j" in AFTER_MOVE_TEMPLATE
+    for canonical_field in (
+        "thumbnail",
+        "uploader",
+        "uploader_id",
+        "webpage_url",
+        "extractor_key",
+        "playlist_id",
+    ):
+        assert f"%({canonical_field}|null)j" in BEFORE_DOWNLOAD_TEMPLATE
+        assert f"%({canonical_field}|null)j" in AFTER_MOVE_TEMPLATE
     print_values = [
         command[index + 1]
         for index, value in enumerate(command[:-1])

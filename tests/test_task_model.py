@@ -49,6 +49,48 @@ def test_progress_event_emits_only_changed_progress_speed_eta_roles() -> None:
     assert model.data(index, TaskListModel.EtaRole) == "01:30"
 
 
+def test_metadata_event_exposes_author_and_only_emits_changed_metadata_roles() -> None:
+    _app = QCoreApplication.instance() or QCoreApplication([])
+    initial = {
+        "id": "metadata-role-sentinel",
+        "url": "https://example.com/watch/metadata",
+        "title": "Fallback",
+        "media_title": "Fallback",
+        "author": "",
+        "site": "generic",
+        "thumbnail": "",
+        "thumbnail_url": "",
+        "status": "pending",
+    }
+    model = TaskListModel([initial])
+    emissions: list[list[int]] = []
+    model.dataChanged.connect(
+        lambda _top_left, _bottom_right, roles: emissions.append(list(roles))
+    )
+
+    model.apply_event(
+        "metadata",
+        {
+            **initial,
+            "title": "Real title",
+            "media_title": "Real title",
+            "author": "Real uploader",
+            "thumbnail_url": "https://images.example.test/real.jpg",
+        },
+    )
+
+    index = model.index(0, 0)
+    assert model.data(index, TaskListModel.AuthorRole) == "Real uploader"
+    assert emissions == [
+        [
+            TaskListModel.TitleRole,
+            TaskListModel.MediaTitleRole,
+            TaskListModel.ThumbnailUrlRole,
+            TaskListModel.AuthorRole,
+        ]
+    ]
+
+
 def test_indeterminate_progress_is_live_only_and_preserves_durable_numeric_value(
     tmp_path,
 ) -> None:

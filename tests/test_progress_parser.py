@@ -6,6 +6,7 @@ import pytest
 
 from mediadock.core.progress_parser import (
     AFTER_PREFIX,
+    BEFORE_PREFIX,
     PROGRESS_PREFIX,
     InfoEvent,
     ProgressParser,
@@ -271,6 +272,38 @@ def test_after_move_info_contains_final_path() -> None:
     assert event.video_id == "abc123"
     assert event.filepath.endswith(".mkv")
     assert event.playlist_count == 5
+
+
+def test_info_event_normalizes_canonical_download_metadata() -> None:
+    payload = {
+        "id": "canonical-id",
+        "title": "Canonical title",
+        "thumbnail": "https://images.example.test/canonical.jpg",
+        "uploader": "Canonical uploader",
+        "uploader_id": "canonical-channel",
+        "duration": 42,
+        "webpage_url": "https://example.com/watch/canonical-id",
+        "extractor_key": "Generic",
+        "playlist_id": "playlist-1",
+        "playlist_index": 3,
+        "n_entries": 8,
+    }
+
+    event = ProgressParser().parse_line(
+        BEFORE_PREFIX + json.dumps(payload, ensure_ascii=False)
+    )
+
+    assert isinstance(event, InfoEvent)
+    assert event.media_id == "canonical-id"
+    assert event.thumbnail_url.endswith("canonical.jpg")
+    assert event.uploader == "Canonical uploader"
+    assert event.uploader_id == "canonical-channel"
+    assert event.duration == pytest.approx(42)
+    assert event.webpage_url.endswith("canonical-id")
+    assert event.site == "generic"
+    assert event.playlist_id == "playlist-1"
+    assert event.playlist_index == 3
+    assert event.is_playlist is True
 
 
 def test_tolerates_key_value_fallback_and_human_speed() -> None:

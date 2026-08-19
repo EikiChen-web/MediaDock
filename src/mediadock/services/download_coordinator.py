@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, Signal
 
 from mediadock.core.command_builder import CommandBuilder
 from mediadock.core.downloader import Downloader
+from mediadock.core.media_metadata import canonical_media_metadata
 from mediadock.models.settings import AppSettings
 from mediadock.models.task import DownloadTask
 
@@ -115,8 +116,13 @@ class DownloadCoordinator(QObject):
         if self._queue is None:
             return
         event = str(info.get("event") or "").lower()
+        metadata = canonical_media_metadata(info)
+        if metadata:
+            try:
+                self._queue.update_metadata(task_id, metadata)
+            except (KeyError, ValueError):
+                pass
         changes = {
-            "media_title": info.get("title"),
             "resolution": info.get("resolution"),
             "current_item": info.get("playlist_index"),
             "total_items": info.get("playlist_count", info.get("n_entries")),

@@ -8,6 +8,7 @@ Rectangle {
     required property string taskId
     required property string title
     property string mediaTitle: ""
+    property string author: ""
     required property string site
     required property string status
     required property real progress
@@ -65,7 +66,7 @@ Rectangle {
                 id: thumbnailImage
                 objectName: "taskThumbnailImage"
                 anchors.fill: parent
-                source: root.thumbnailUrl || root.thumbnail
+                source: root.thumbnail || root.thumbnailUrl
                 asynchronous: true
                 cache: true
                 fillMode: Image.PreserveAspectCrop
@@ -124,6 +125,7 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 10
                 Text { text: root.site === "youtube" ? "YouTube" : root.site === "bilibili" ? "Bilibili" : "通用站点"; color: theme.muted; font.pixelSize: 12 }
+                Text { visible: root.author.length > 0; text: root.author; color: theme.muted; font.pixelSize: 12; elide: Text.ElideRight; Layout.maximumWidth: 180 }
                 Text { text: root.resolution || "原始最高"; color: theme.muted; font.pixelSize: 12 }
                 Text { visible: root.totalItems > 1; text: root.currentItem + " / " + root.totalItems; color: theme.muted; font.pixelSize: 12 }
                 Item { Layout.fillWidth: true }

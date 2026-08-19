@@ -57,6 +57,12 @@ _REQUESTED_FORMATS_JSON = (
 _MEDIA_INFO_JSON = (
     '{"id":%(id|null)j,'
     '"title":%(title|null)j,'
+    '"thumbnail":%(thumbnail|null)j,'
+    '"uploader":%(uploader|null)j,'
+    '"uploader_id":%(uploader_id|null)j,'
+    '"webpage_url":%(webpage_url|null)j,'
+    '"extractor_key":%(extractor_key|null)j,'
+    '"playlist_id":%(playlist_id|null)j,'
     '"filepath":%(filepath|null)j,'
     '"format_id":%(format_id|null)j,'
     '"filesize":%(filesize|null)j,'

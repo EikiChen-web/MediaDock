@@ -22,8 +22,8 @@ ApplicationWindow {
     property string selectedDownloadScope: ""
 
     readonly property bool analysisMatchesSelection:
-        backend.analysisResult.sourceUrl === urlField.text.trim()
-        && backend.analysisResult.downloadScope === selectedDownloadScope
+        backend.analysisResult.sourceUrl !== undefined
+        && backend.analysisMatches(urlField.text, selectedDownloadScope)
     readonly property var visibleAnalysisResult:
         analysisMatchesSelection ? backend.analysisResult : ({})
 
@@ -31,6 +31,8 @@ ApplicationWindow {
         youtubeContext = window.backend.youtubeUrlInfo(urlField.text)
         selectedDownloadScope = youtubeContext.defaultScope || ""
     }
+    onSelectedDownloadScopeChanged:
+        backend.scheduleAnalysis(urlField.text, selectedDownloadScope)
 
     palette.window: theme.background
     palette.windowText: theme.text
@@ -227,7 +229,10 @@ ApplicationWindow {
                             placeholderTextColor: theme.subtle
                             selectByMouse: true
                             inputMethodHints: Qt.ImhUrlCharactersOnly
-                            onTextChanged: window.refreshUrlContext()
+                            onTextChanged: {
+                                window.refreshUrlContext()
+                                backend.scheduleAnalysis(text, window.selectedDownloadScope)
+                            }
                             onAccepted: backend.analyze(urlField.text, window.selectedDownloadScope)
                             background: Rectangle {
                                 radius: theme.radius
@@ -248,14 +253,14 @@ ApplicationWindow {
                         PrimaryButton {
                             theme: window.appTheme; primary: true; text: "立即下载"
                             enabled: !backend.toolUpdateService.updating
-                                && !backend.analysisBusy && urlField.text.trim().length > 0
+                                && urlField.text.trim().length > 0
                                 && (window.selectedDownloadScope !== "playlist" || window.analysisMatchesSelection)
                             onClicked: backend.addDownload(urlField.text, true, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text, window.selectedDownloadScope)
                         }
                         PrimaryButton {
                             theme: window.appTheme; text: "加入队列"
                             enabled: !backend.toolUpdateService.updating
-                                && !backend.analysisBusy && urlField.text.trim().length > 0
+                                && urlField.text.trim().length > 0
                                 && (window.selectedDownloadScope !== "playlist" || window.analysisMatchesSelection)
                             onClicked: backend.addDownload(urlField.text, false, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text, window.selectedDownloadScope)
                         }
@@ -378,6 +383,7 @@ ApplicationWindow {
                                 taskId: model.taskId
                                 title: model.title
                                 mediaTitle: model.mediaTitle
+                                author: model.author
                                 site: model.site
                                 status: model.status
                                 progress: model.progress

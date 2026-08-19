@@ -151,6 +151,93 @@ def test_playlist_counters_are_mapped_to_queue_item_fields(tmp_path) -> None:
     assert saved["progress"] == pytest.approx(25.0)
 
 
+def test_download_metadata_backfills_without_empty_regression_and_final_wins(
+    tmp_path,
+) -> None:
+    database_path = tmp_path / "metadata.db"
+    queue = TaskQueue(Database(database_path), restore=False)
+    task = make_task(tmp_path, "metadata-task")
+    task.update(
+        {
+            "url": "https://example.com/watch/fallback",
+            "site": "generic",
+            "title": "example.com",
+            "media_title": "example.com",
+            "author": "",
+            "thumbnail_url": "",
+            "raw_options": {"metadata": {"webpage_url": task["url"]}},
+        }
+    )
+    queue.enqueue(task)
+    coordinator = DownloadCoordinator(lambda: make_settings(tmp_path))
+    coordinator.set_queue(queue)
+
+    coordinator._info(
+        task["id"],
+        {
+            "event": "before_dl",
+            "title": "BEFORE title",
+            "thumbnail_url": "https://images.example.test/before.jpg",
+            "uploader": "BEFORE uploader",
+            "uploader_id": "before-channel",
+            "media_id": "before-id",
+            "webpage_url": "https://example.com/watch/before-id",
+            "site": "Generic",
+        },
+    )
+    before = queue.get_task(task["id"])
+    assert before is not None
+    assert before["title"] == "BEFORE title"
+    assert before["thumbnail_url"].endswith("before.jpg")
+    assert before["author"] == "BEFORE uploader"
+    assert before["raw_options"]["metadata"]["media_id"] == "before-id"
+
+    coordinator._info(
+        task["id"],
+        {
+            "event": "before_dl",
+            "title": None,
+            "thumbnail_url": "",
+            "uploader": None,
+            "media_id": "",
+        },
+    )
+    unchanged = queue.get_task(task["id"])
+    assert unchanged is not None
+    assert unchanged["title"] == "BEFORE title"
+    assert unchanged["thumbnail_url"].endswith("before.jpg")
+    assert unchanged["author"] == "BEFORE uploader"
+
+    coordinator._info(
+        task["id"],
+        {
+            "event": "after_move",
+            "title": "Final yt-dlp title",
+            "thumbnail_url": "https://images.example.test/final.jpg",
+            "uploader": "Final uploader",
+            "uploader_id": "final-channel",
+            "media_id": "final-id",
+            "webpage_url": "https://example.com/watch/final-id",
+            "site": "generic",
+        },
+    )
+    final = queue.get_task(task["id"])
+    assert final is not None
+    assert final["title"] == "Final yt-dlp title"
+    assert final["thumbnail_url"].endswith("final.jpg")
+    assert final["author"] == "Final uploader"
+    assert final["raw_options"]["metadata"]["media_id"] == "final-id"
+
+    restarted = TaskQueue(Database(database_path), restore=True)
+    persisted = restarted.get_task(task["id"])
+    assert persisted is not None
+    assert persisted["title"] == "Final yt-dlp title"
+    assert persisted["thumbnail_url"].endswith("final.jpg")
+    assert persisted["author"] == "Final uploader"
+    assert persisted["site"] == "generic"
+    assert persisted["raw_options"]["metadata"]["media_id"] == "final-id"
+
+
 def test_fast_resume_waits_for_asynchronous_old_process_stop(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
