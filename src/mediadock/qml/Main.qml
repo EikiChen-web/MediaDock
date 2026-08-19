@@ -273,11 +273,13 @@ ApplicationWindow {
                         ThemedComboBox { id: containerCombo; objectName: "mainContainerCombo"; theme: window.appTheme; Layout.preferredWidth: 108; model: ["自动","MKV","MP4","WebM","M4A","MP3"]; currentIndex: Math.max(0, model.map(function(x){ return x.toLowerCase() }).indexOf((backend.defaultContainer || "mkv").toLowerCase())) }
                         TextField {
                             id: pathField
+                            objectName: "mainDownloadDirectoryField"
                             Layout.fillWidth: true
                             implicitHeight: 38
-                            text: backend.downloadDirectory
+                            text: backend.currentDownloadDirectory
                             color: theme.text
                             selectByMouse: true
+                            onTextChanged: backend.setCurrentDownloadDirectory(text)
                             background: Rectangle { radius: theme.radiusSmall; color: theme.surface; border.width: 1; border.color: parent.activeFocus ? theme.accent : theme.border }
                         }
                         PrimaryButton { theme: window.appTheme; compact: true; text: "浏览"; onClicked: { var chosen = backend.chooseDownloadDirectory(pathField.text); if (chosen) pathField.text = chosen } }

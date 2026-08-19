@@ -126,7 +126,21 @@ Dialog {
                         y: 22
                         spacing: 16
                         Text { text: "常规设置"; color: theme.text; font.pixelSize: 17; font.weight: Font.DemiBold }
-                        LabeledField { id: directoryField; theme: root.theme; label: "默认下载目录"; Layout.fillWidth: true }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            LabeledField { id: directoryField; objectName: "settingsDownloadDirectoryField"; theme: root.theme; label: "默认下载目录"; Layout.fillWidth: true }
+                            PrimaryButton {
+                                objectName: "settingsBrowseDownloadDirectoryButton"
+                                theme: root.theme
+                                text: "浏览"
+                                Layout.alignment: Qt.AlignBottom
+                                onClicked: {
+                                    var chosen = backend.chooseDownloadDirectory(directoryField.text)
+                                    if (chosen) directoryField.text = chosen
+                                }
+                            }
+                        }
                         RowLayout {
                             Layout.fillWidth: true
                             ColumnLayout { Layout.fillWidth: true; Text { text: "默认画质"; color: theme.muted; font.pixelSize: 12 } ThemedComboBox { id: qualityCombo; objectName: "settingsQualityCombo"; theme: root.theme; Layout.fillWidth: true; model: ["原始最高","最高 4K","最高 2K","最高 1080p","最高 720p","仅音频","自定义格式"] } }

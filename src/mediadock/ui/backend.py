@@ -201,6 +201,9 @@ class AppBackend(QObject):
         if isolated_data and not self._settings_service.path.exists():
             self._settings_service.save()
         self._settings_model = self._settings_service.load_model()
+        self._current_download_directory = str(
+            self._settings_model.general.download_directory or ""
+        )
         self._database = Database(self._data_dir / "mediadock.db")
         self._log = LogBuffer(parent=self)
         self._log.changed.connect(self.stateChanged.emit)
@@ -280,6 +283,7 @@ class AppBackend(QObject):
         self._diagnostics_summary = "正在检查本机工具与下载环境…"
         self._tool_status_text = "尚未完成工具检测"
         self._disk_free_text = "磁盘容量待检测"
+        self._refresh_current_disk_free()
         self._network_status = "网络检测中"
         self._status_message = "就绪"
         self._exit_prepared = False
@@ -316,6 +320,11 @@ class AppBackend(QObject):
             or "deno"
         )
         return model
+
+    def _refresh_current_disk_free(self) -> None:
+        self._disk_free_text = (
+            f"剩余 {SystemDiagnostics.free_space_text(self._current_download_directory)}"
+        )
 
     @Property(QObject, constant=True)
     def taskModel(self) -> QObject:
@@ -384,6 +393,10 @@ class AppBackend(QObject):
     @Property(str, notify=stateChanged)
     def downloadDirectory(self) -> str:
         return self._settings_model.general.download_directory
+
+    @Property(str, notify=stateChanged)
+    def currentDownloadDirectory(self) -> str:
+        return self._current_download_directory
 
     @Property(str, notify=stateChanged)
     def statusMessage(self) -> str:
@@ -494,7 +507,9 @@ class AppBackend(QObject):
         self._diagnostics_ok = bool(result.get("ok"))
         self._diagnostics_summary = str(result.get("summary") or "环境检测完成")
         self._proxy_available = bool(result.get("proxy_available"))
-        self._disk_free_text = f"剩余 {result.get('disk_free', '未知')}"
+        # Diagnostics checks the persisted default directory for writability, but
+        # the main-page capacity indicator follows the live current path.
+        self._refresh_current_disk_free()
         tools = result.get("tools") or {}
         lines: list[str] = []
         for name in ("yt-dlp", "ffmpeg", "ffprobe", "deno"):
@@ -1283,6 +1298,10 @@ class AppBackend(QObject):
         try:
             # Validate and mutate an isolated copy.  A rejected custom argument
             # must not partially alter the live in-memory configuration.
+            previous_default_directory = self._settings_model.general.download_directory
+            current_follows_default = (
+                self._current_download_directory == previous_default_directory
+            )
             model = AppSettings.from_dict(self._settings_model.to_dict())
             model.general.download_directory = str(changes.get("downloadDirectory") or model.general.download_directory)
             model.general.quality = _QUALITY_FROM_LABEL.get(str(changes.get("defaultQuality")), model.general.quality)
@@ -1314,6 +1333,11 @@ class AppBackend(QObject):
             model.advanced.custom_yt_dlp_args = _parse_custom_arguments(str(changes.get("customArgs") or ""))
             self._settings_service.save_model(model)
             self._settings_model = self._settings_service.load_model()
+            if current_follows_default:
+                self._current_download_directory = str(
+                    self._settings_model.general.download_directory or ""
+                )
+            self._refresh_current_disk_free()
             self._notifications.set_enabled(self._settings_model.general.show_notifications)
             self._keep_awake.set_active(
                 self._settings_model.general.keep_awake
@@ -1333,9 +1357,35 @@ class AppBackend(QObject):
             self.stateChanged.emit()
             return False
 
+    @staticmethod
+    def _folder_picker_start(current: str) -> str:
+        try:
+            text = str(current or "").strip()
+            if text and "\x00" not in text:
+                candidate = Path(text).expanduser()
+                while True:
+                    if candidate.is_dir():
+                        return str(candidate)
+                    parent = candidate.parent
+                    if parent == candidate:
+                        break
+                    candidate = parent
+        except (OSError, RuntimeError, TypeError, ValueError):
+            pass
+        return str(Path.home())
+
+    @Slot(str)
+    def setCurrentDownloadDirectory(self, raw_path: str) -> None:
+        current = str(raw_path or "").strip()
+        path_changed = current != self._current_download_directory
+        self._current_download_directory = current
+        self._refresh_current_disk_free()
+        if path_changed:
+            self.stateChanged.emit()
+
     @Slot(str, result=str)
     def chooseDownloadDirectory(self, current: str) -> str:
-        start = current if Path(current).is_dir() else str(Path.home())
+        start = self._folder_picker_start(current)
         return QFileDialog.getExistingDirectory(None, "选择下载目录", start)
 
     @Slot(str)

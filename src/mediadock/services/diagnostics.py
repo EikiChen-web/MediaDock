@@ -102,7 +102,10 @@ class SystemDiagnostics(QObject):
 
     @staticmethod
     def _directory_status(raw_path: str) -> tuple[bool, str]:
-        path = Path(raw_path).expanduser()
+        try:
+            path = Path(raw_path).expanduser()
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return False, "未知"
         if not path.is_dir():
             return False, "未知"
         try:
@@ -112,6 +115,37 @@ class SystemDiagnostics(QObject):
             return True, _format_bytes(free)
         except OSError:
             return False, "未知"
+
+    @staticmethod
+    def _nearest_existing_directory(raw_path: str) -> Path | None:
+        """Return the closest existing directory without touching the filesystem."""
+
+        try:
+            text = str(raw_path or "").strip()
+            if not text or "\x00" in text:
+                return None
+            candidate = Path(text).expanduser()
+            while True:
+                if candidate.is_dir():
+                    return candidate
+                parent = candidate.parent
+                if parent == candidate:
+                    return None
+                candidate = parent
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None
+
+    @classmethod
+    def free_space_text(cls, raw_path: str) -> str:
+        """Read free space for a path or its nearest existing parent safely."""
+
+        path = cls._nearest_existing_directory(raw_path)
+        if path is None:
+            return "未知"
+        try:
+            return _format_bytes(shutil.disk_usage(path).free)
+        except (AttributeError, OSError, TypeError, ValueError):
+            return "未知"
 
     @classmethod
     def collect(cls, settings: dict[str, Any]) -> dict[str, Any]:
