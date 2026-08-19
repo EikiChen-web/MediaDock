@@ -129,13 +129,13 @@ Dialog {
                         LabeledField { id: directoryField; theme: root.theme; label: "默认下载目录"; Layout.fillWidth: true }
                         RowLayout {
                             Layout.fillWidth: true
-                            ColumnLayout { Layout.fillWidth: true; Text { text: "默认画质"; color: theme.muted; font.pixelSize: 12 } ComboBox { id: qualityCombo; Layout.fillWidth: true; model: ["原始最高","最高 4K","最高 2K","最高 1080p","最高 720p","仅音频","自定义格式"] } }
-                            ColumnLayout { Layout.fillWidth: true; Text { text: "默认容器"; color: theme.muted; font.pixelSize: 12 } ComboBox { id: containerCombo; Layout.fillWidth: true; model: ["自动","MKV","MP4","WEBM","M4A","MP3"] } }
+                            ColumnLayout { Layout.fillWidth: true; Text { text: "默认画质"; color: theme.muted; font.pixelSize: 12 } ThemedComboBox { id: qualityCombo; objectName: "settingsQualityCombo"; theme: root.theme; Layout.fillWidth: true; model: ["原始最高","最高 4K","最高 2K","最高 1080p","最高 720p","仅音频","自定义格式"] } }
+                            ColumnLayout { Layout.fillWidth: true; Text { text: "默认容器"; color: theme.muted; font.pixelSize: 12 } ThemedComboBox { id: containerCombo; objectName: "settingsContainerCombo"; theme: root.theme; Layout.fillWidth: true; model: ["自动","MKV","MP4","WEBM","M4A","MP3"] } }
                         }
                         Text { text: "默认主题"; color: theme.muted; font.pixelSize: 12 }
-                        ComboBox { id: themeCombo; Layout.fillWidth: true; property var values: ["dark", "light", "system"]; model: ["深色", "浅色", "跟随系统"] }
+                        ThemedComboBox { id: themeCombo; objectName: "settingsThemeCombo"; theme: root.theme; Layout.fillWidth: true; property var values: ["dark", "light", "system"]; model: ["深色", "浅色", "跟随系统"] }
                         Text { text: "下载完成后"; color: theme.muted; font.pixelSize: 12 }
-                        ComboBox { id: completionCombo; Layout.fillWidth: true; property var values: ["none","open_folder","exit"]; model: ["不执行操作","打开文件夹","退出 MediaDock"] }
+                        ThemedComboBox { id: completionCombo; objectName: "settingsCompletionCombo"; theme: root.theme; Layout.fillWidth: true; property var values: ["none","open_folder","exit"]; model: ["不执行操作","打开文件夹","退出 MediaDock"] }
                         CheckBox { id: notificationCheck; text: "显示系统通知" }
                         CheckBox { id: awakeCheck; text: "下载时保持屏幕唤醒" }
                         CheckBox { id: restoreCheck; text: "启动时恢复未完成任务" }
@@ -156,7 +156,7 @@ Dialog {
                         CheckBox { id: youtubeProxyRequired; text: "YouTube 默认必须使用代理（推荐）" }
                         CheckBox { id: bilibiliDirect; text: "Bilibili 强制直连（--proxy 空字符串）" }
                         Text { text: "通用站点默认策略"; color: theme.muted; font.pixelSize: 12 }
-                        ComboBox { id: genericRoute; Layout.fillWidth: true; property var values: ["auto","direct","proxy"]; model: ["自动","直连","代理"] }
+                        ThemedComboBox { id: genericRoute; objectName: "settingsGenericRouteCombo"; theme: root.theme; Layout.fillWidth: true; property var values: ["auto","direct","proxy"]; model: ["自动","直连","代理"] }
                         GridLayout {
                             Layout.fillWidth: true; columns: 2; columnSpacing: 18; rowSpacing: 12
                             Text { text: "连接超时（秒）"; color: theme.muted } SpinBox { id: timeoutField; from: 5; to: 600; value: 60 }
@@ -184,11 +184,11 @@ Dialog {
                         Text { text: "Cookie 设置"; color: theme.text; font.pixelSize: 17; font.weight: Font.DemiBold }
                         Text { Layout.fillWidth: true; text: "Cookie 只交给本机 yt-dlp 使用。日志不会输出 Cookie 内容或 Authorization 信息。"; wrapMode: Text.Wrap; color: theme.muted; font.pixelSize: 12 }
                         Text { text: "YouTube"; color: theme.muted; font.pixelSize: 12 }
-                        ComboBox { id: ytCookie; Layout.fillWidth: true; property var values: ["none","firefox","chrome","edge","file"]; model: ["不使用 Cookie","Firefox","Chrome","Edge","Cookie 文件"] }
+                        ThemedComboBox { id: ytCookie; objectName: "settingsYoutubeCookieCombo"; theme: root.theme; Layout.fillWidth: true; property var values: ["none","firefox","chrome","edge","file"]; model: ["不使用 Cookie","Firefox","Chrome","Edge","Cookie 文件"] }
                         Text { text: "Bilibili"; color: theme.muted; font.pixelSize: 12 }
-                        ComboBox { id: biliCookie; Layout.fillWidth: true; property var values: ["none","firefox","chrome","edge","file"]; model: ["不使用 Cookie","Firefox","Chrome","Edge","Cookie 文件"] }
+                        ThemedComboBox { id: biliCookie; objectName: "settingsBilibiliCookieCombo"; theme: root.theme; Layout.fillWidth: true; property var values: ["none","firefox","chrome","edge","file"]; model: ["不使用 Cookie","Firefox","Chrome","Edge","Cookie 文件"] }
                         Text { text: "通用站点"; color: theme.muted; font.pixelSize: 12 }
-                        ComboBox { id: genericCookie; Layout.fillWidth: true; property var values: ["none","firefox","chrome","edge","file"]; model: ["不使用 Cookie","Firefox","Chrome","Edge","Cookie 文件"] }
+                        ThemedComboBox { id: genericCookie; objectName: "settingsGenericCookieCombo"; theme: root.theme; Layout.fillWidth: true; property var values: ["none","firefox","chrome","edge","file"]; model: ["不使用 Cookie","Firefox","Chrome","Edge","Cookie 文件"] }
                         LabeledField { id: cookieFile; theme: root.theme; label: "cookies.txt 路径"; Layout.fillWidth: true }
                         Rectangle {
                             Layout.fillWidth: true; implicitHeight: chromeWarning.implicitHeight + 24; radius: theme.radiusSmall

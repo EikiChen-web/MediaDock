@@ -141,8 +141,9 @@ Item {
                 Layout.minimumWidth: 0
                 spacing: 6
                 Text { text: "检查频率"; color: root.theme.muted; font.pixelSize: 12 }
-                ComboBox {
+                ThemedComboBox {
                     id: frequencyCombo
+                    theme: root.theme
                     objectName: "toolFrequencyCombo"
                     Layout.minimumWidth: 88
                     Layout.preferredWidth: 104
@@ -160,8 +161,9 @@ Item {
                 Layout.minimumWidth: 0
                 spacing: 6
                 Text { text: "yt-dlp 通道"; color: root.theme.muted; font.pixelSize: 12 }
-                ComboBox {
+                ThemedComboBox {
                     id: channelCombo
+                    theme: root.theme
                     objectName: "toolChannelCombo"
                     Layout.minimumWidth: 112
                     Layout.preferredWidth: 128

@@ -40,7 +40,7 @@ ApplicationWindow {
     palette.button: theme.surfaceAlt
     palette.buttonText: theme.text
     palette.highlight: theme.accent
-    palette.highlightedText: "white"
+    palette.highlightedText: theme.comboSelectedText
     palette.mid: theme.border
 
     property bool logsExpanded: false
@@ -264,8 +264,8 @@ ApplicationWindow {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 10
-                        ComboBox { id: qualityCombo; Layout.preferredWidth: 150; model: ["原始最高","最高 4K","最高 2K","最高 1080p","最高 720p","仅音频","自定义格式"]; currentIndex: Math.max(0, model.indexOf(backend.defaultQuality)) }
-                        ComboBox { id: containerCombo; Layout.preferredWidth: 108; model: ["自动","MKV","MP4","WebM","M4A","MP3"]; currentIndex: Math.max(0, model.map(function(x){ return x.toLowerCase() }).indexOf((backend.defaultContainer || "mkv").toLowerCase())) }
+                        ThemedComboBox { id: qualityCombo; objectName: "mainQualityCombo"; theme: window.appTheme; Layout.preferredWidth: 150; model: ["原始最高","最高 4K","最高 2K","最高 1080p","最高 720p","仅音频","自定义格式"]; currentIndex: Math.max(0, model.indexOf(backend.defaultQuality)) }
+                        ThemedComboBox { id: containerCombo; objectName: "mainContainerCombo"; theme: window.appTheme; Layout.preferredWidth: 108; model: ["自动","MKV","MP4","WebM","M4A","MP3"]; currentIndex: Math.max(0, model.map(function(x){ return x.toLowerCase() }).indexOf((backend.defaultContainer || "mkv").toLowerCase())) }
                         TextField {
                             id: pathField
                             Layout.fillWidth: true
@@ -278,8 +278,10 @@ ApplicationWindow {
                         PrimaryButton { theme: window.appTheme; compact: true; text: "浏览"; onClicked: { var chosen = backend.chooseDownloadDirectory(pathField.text); if (chosen) pathField.text = chosen } }
                         PrimaryButton { theme: window.appTheme; compact: true; text: "打开"; onClicked: backend.openDirectory(pathField.text) }
                         CheckBox { id: forceDirect; text: "本次强制直连"; visible: backend.detectSite(urlField.text) === "youtube" }
-                        ComboBox {
+                        ThemedComboBox {
                             id: routeCombo
+                            objectName: "mainRouteCombo"
+                            theme: window.appTheme
                             visible: backend.detectSite(urlField.text) === "generic"
                             Layout.preferredWidth: visible ? 112 : 0
                             property var values: ["auto", "direct", "proxy"]
@@ -301,8 +303,9 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         visible: window.youtubeContext.isYouTube === true
                         Text { text: "下载范围"; color: theme.muted; font.pixelSize: 12 }
-                        ComboBox {
+                        ThemedComboBox {
                             id: scopeCombo
+                            theme: window.appTheme
                             objectName: "downloadScopeCombo"
                             Layout.preferredWidth: 150
                             model: ["仅当前视频", "整个播放列表"]

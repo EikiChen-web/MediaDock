@@ -21,6 +21,23 @@ QtObject {
     readonly property color info: "#58B7FF"
     readonly property color overlay: dark ? "#B8000000" : "#66000000"
 
+    // ComboBox colors are paired deliberately: every foreground has a matching
+    // background for light/dark, hover, selected, and disabled states.
+    readonly property color comboBackground: dark ? "#162033" : "#FFFFFF"
+    readonly property color comboText: dark ? "#F4F7FC" : "#172033"
+    readonly property color comboPopupBackground: dark ? "#111827" : "#FFFFFF"
+    readonly property color comboPopupBorder: dark ? "#42516D" : "#C3CDDD"
+    readonly property color comboItemText: dark ? "#F4F7FC" : "#172033"
+    readonly property color comboHoverBackground: dark ? "#263552" : "#E8EEF8"
+    readonly property color comboHoverText: dark ? "#F4F7FC" : "#172033"
+    readonly property color comboSelectedBackground: dark ? "#4253C0" : "#4052C4"
+    readonly property color comboSelectedText: "#FFFFFF"
+    readonly property color comboCurrentHoveredBackground: dark ? "#5264DE" : "#3448B8"
+    readonly property color comboCurrentHoveredText: "#FFFFFF"
+    readonly property color comboDisabledBackground: dark ? "#161D2A" : "#E7EBF2"
+    readonly property color comboDisabledText: dark ? "#73819A" : "#7A879A"
+    readonly property color comboIndicator: dark ? "#C8D2E5" : "#44516A"
+
     readonly property int radiusSmall: 8
     readonly property int radius: 13
     readonly property int radiusLarge: 18
