@@ -5,6 +5,7 @@ import sqlite3
 from mediadock.models.enums import SiteType, TaskKind
 from mediadock.models.task import DownloadTask
 from mediadock.services.database import Database, SCHEMA_VERSION
+from mediadock.services.task_queue import TaskQueue
 
 
 def task(task_id: str = "one", **changes: object) -> dict[str, object]:
@@ -34,6 +35,57 @@ def test_database_creates_versioned_schema(tmp_path) -> None:
             )
         }
     assert {"tasks", "settings", "download_history", "site_rules"} <= tables
+
+
+def test_v3_migrates_directly_to_v4_enqueue_order(tmp_path) -> None:
+    db_path = tmp_path / "v3-order.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute(
+            "CREATE TABLE schema_migrations "
+            "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+        )
+        for version, migration in (
+            (1, Database._migration_001),
+            (2, Database._migration_002),
+            (3, Database._migration_003),
+        ):
+            migration(connection)
+            connection.execute(
+                "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                (version, "2026-08-19T00:00:00+00:00"),
+            )
+        created_at = "2026-08-19T00:00:00+00:00"
+        for task_id in ("z-first", "a-second", "m-third"):
+            connection.execute(
+                "INSERT INTO tasks(id, url, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (
+                    task_id,
+                    f"https://example.com/{task_id}",
+                    created_at,
+                    created_at,
+                ),
+            )
+        connection.execute("PRAGMA user_version = 3")
+
+    migrated = Database(db_path)
+    assert migrated.schema_version == 4
+    with sqlite3.connect(db_path) as connection:
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(tasks)")
+        }
+    assert "enqueue_seq" in columns
+    assert "completed_at" not in columns
+    newest = migrated.list_tasks()
+    assert [row["id"] for row in newest] == ["m-third", "a-second", "z-first"]
+    assert [row["enqueue_seq"] for row in reversed(newest)] == [1, 2, 3]
+
+    restored = TaskQueue(migrated, restore=True)
+    assert [row["id"] for row in restored.tasks] == [
+        "z-first",
+        "a-second",
+        "m-third",
+    ]
 
 
 def test_task_round_trip_and_non_destructive_reopen(tmp_path) -> None:

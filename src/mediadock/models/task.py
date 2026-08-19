@@ -40,6 +40,7 @@ def _enum_or_default(enum_type: type, value: Any, default: Any) -> Any:
 class DownloadTask:
     url: str
     id: str = field(default_factory=lambda: str(uuid4()))
+    enqueue_seq: int | None = None
     site: SiteType = SiteType.GENERIC
     title: str = ""
     media_title: str = ""
@@ -132,6 +133,7 @@ class DownloadTask:
         known_fields = {
             "url": str(data.get("url", "")),
             "id": str(data.get("id") or uuid4()),
+            "enqueue_seq": data.get("enqueue_seq"),
             "site": _enum_or_default(
                 SiteType, data.get("site"), SiteType.GENERIC
             ),

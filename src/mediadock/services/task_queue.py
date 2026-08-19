@@ -131,6 +131,7 @@ class TaskQueue:
         self.network_checker = network_checker
         self.max_concurrent = max(1, int(max_concurrent))
         self._tasks: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._next_enqueue_seq = 0
         self._running: set[str] = set()
         self._listeners: list[Callable[[str, dict[str, Any]], None]] = []
         self._lock = threading.RLock()
@@ -190,6 +191,7 @@ class TaskQueue:
         cookie_mode = _enum_value(source.get("cookie_mode"))
         record: dict[str, Any] = {
             "id": str(source.get("id") or uuid4()),
+            "enqueue_seq": source.get("enqueue_seq"),
             "url": url,
             "site": _normalise_site(source.get("site"), url),
             "title": str(source.get("title", "")),
@@ -229,9 +231,10 @@ class TaskQueue:
         )
         return record
 
-    def _persist(self, task: Mapping[str, Any]) -> None:
+    def _persist(self, task: Mapping[str, Any]) -> dict[str, Any]:
         if self.database is not None:
-            self.database.upsert_task(task)
+            return self.database.upsert_task(task)
+        return dict(task)
 
     def enqueue(
         self,
@@ -243,8 +246,15 @@ class TaskQueue:
         with self._lock:
             if record["id"] in self._tasks:
                 raise ValueError(f"task already exists: {record['id']}")
+            if self.database is not None:
+                record.update(self._persist(record))
+                self._next_enqueue_seq = max(
+                    self._next_enqueue_seq, int(record.get("enqueue_seq") or 0)
+                )
+            else:
+                self._next_enqueue_seq += 1
+                record["enqueue_seq"] = self._next_enqueue_seq
             self._tasks[record["id"]] = record
-            self._persist(record)
             snapshot = deepcopy(record)
         self._emit("added", snapshot)
         if start:
@@ -262,12 +272,20 @@ class TaskQueue:
         if self.database is None:
             return []
         rows = self.database.list_tasks()
+        prepared_rows = [self._prepare_task(row) for row in rows]
+        prepared_rows.sort(
+            key=lambda task: (
+                int(task.get("enqueue_seq") or 0),
+                str(task.get("created_at") or ""),
+                str(task.get("id") or ""),
+            )
+        )
         restored: list[dict[str, Any]] = []
         with self._lock:
             self._tasks.clear()
             self._running.clear()
-            for row in rows:
-                task = self._prepare_task(row)
+            self._next_enqueue_seq = 0
+            for task in prepared_rows:
                 original_status = task["status"]
                 if original_status in ACTIVE_STATUSES:
                     task["status"] = "pending" if auto_resume else "paused"
@@ -277,6 +295,9 @@ class TaskQueue:
                     task["updated_at"] = _now()
                     self._persist(task)
                 self._tasks[task["id"]] = task
+                self._next_enqueue_seq = max(
+                    self._next_enqueue_seq, int(task.get("enqueue_seq") or 0)
+                )
                 restored.append(deepcopy(task))
         for task in restored:
             self._emit("restored", task)

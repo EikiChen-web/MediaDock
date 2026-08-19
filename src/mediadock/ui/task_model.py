@@ -40,6 +40,26 @@ _QUALITY_LABELS = {
 }
 
 
+def _creation_key(task: Mapping[str, Any]) -> tuple[str, int, str]:
+    try:
+        enqueue_seq = int(task.get("enqueue_seq") or 0)
+    except (TypeError, ValueError):
+        enqueue_seq = 0
+    return (
+        str(task.get("created_at") or ""),
+        enqueue_seq,
+        str(task.get("id") or ""),
+    )
+
+
+def _newest_first(tasks: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(
+        (dict(item) for item in tasks),
+        key=_creation_key,
+        reverse=True,
+    )
+
+
 class TaskListModel(QAbstractListModel):
     TaskIdRole = Qt.UserRole + 1
     TitleRole = Qt.UserRole + 2
@@ -81,7 +101,7 @@ class TaskListModel(QAbstractListModel):
 
     def __init__(self, tasks: list[Mapping[str, Any]] | None = None, parent=None) -> None:
         super().__init__(parent)
-        self._tasks = [dict(item) for item in (tasks or [])]
+        self._tasks = _newest_first(tasks or [])
         self._rows = {str(task.get("id")): index for index, task in enumerate(self._tasks)}
 
     def roleNames(self) -> dict[int, QByteArray]:  # noqa: N802 - Qt API
@@ -151,7 +171,7 @@ class TaskListModel(QAbstractListModel):
     @Slot(list)
     def reset_tasks(self, tasks: list[Mapping[str, Any]]) -> None:
         self.beginResetModel()
-        self._tasks = [dict(item) for item in tasks]
+        self._tasks = _newest_first(tasks)
         self._rows = {str(task.get("id")): index for index, task in enumerate(self._tasks)}
         self.endResetModel()
 
@@ -169,11 +189,19 @@ class TaskListModel(QAbstractListModel):
 
         row = self._rows.get(task_id)
         if row is None:
-            row = len(self._tasks)
+            key = _creation_key(task)
+            row = next(
+                (
+                    index
+                    for index, existing in enumerate(self._tasks)
+                    if key > _creation_key(existing)
+                ),
+                len(self._tasks),
+            )
             self.beginInsertRows(QModelIndex(), row, row)
-            self._tasks.append(dict(task))
+            self._tasks.insert(row, dict(task))
             self.endInsertRows()
-            self._rows[task_id] = row
+            self._reindex()
             return
         previous = self._tasks[row]
         replacement = dict(task)

@@ -19,7 +19,7 @@ import threading
 from typing import Any
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def _utc_now() -> str:
@@ -46,6 +46,7 @@ def _normalise_value(value: Any) -> Any:
 
 TASK_COLUMNS = (
     "id",
+    "enqueue_seq",
     "url",
     "site",
     "title",
@@ -150,6 +151,7 @@ class Database:
                 1: self._migration_001,
                 2: self._migration_002,
                 3: self._migration_003,
+                4: self._migration_004,
             }
             for version in sorted(migrations):
                 if version in applied:
@@ -287,6 +289,24 @@ class Database:
             "WHERE final_filepath = '' AND final_file_path <> ''"
         )
 
+    @staticmethod
+    def _migration_004(connection: sqlite3.Connection) -> None:
+        """Persist the immutable queue insertion order used by UI and FIFO."""
+
+        existing = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
+        }
+        if "enqueue_seq" not in existing:
+            connection.execute("ALTER TABLE tasks ADD COLUMN enqueue_seq INTEGER")
+        connection.execute(
+            "UPDATE tasks SET enqueue_seq = rowid WHERE enqueue_seq IS NULL"
+        )
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_enqueue_seq "
+            "ON tasks(enqueue_seq)"
+        )
+
     @property
     def schema_version(self) -> int:
         with self.connection() as connection:
@@ -327,6 +347,7 @@ class Database:
             )
 
         defaults: dict[str, Any] = {
+            "enqueue_seq": None,
             "site": "generic",
             "title": "",
             "media_title": "",
@@ -421,13 +442,23 @@ class Database:
         updates = ", ".join(
             f"{column}=excluded.{column}"
             for column in TASK_COLUMNS
-            if column not in {"id", "created_at"}
+            if column not in {"id", "created_at", "enqueue_seq"}
         )
         sql = (
             f"INSERT INTO tasks ({', '.join(TASK_COLUMNS)}) VALUES ({placeholders}) "
             f"ON CONFLICT(id) DO UPDATE SET {updates}"
         )
         with self.connection(write=True) as connection:
+            existing = connection.execute(
+                "SELECT enqueue_seq FROM tasks WHERE id = ?", (record["id"],)
+            ).fetchone()
+            if existing is not None and existing["enqueue_seq"] is not None:
+                record["enqueue_seq"] = int(existing["enqueue_seq"])
+            else:
+                row = connection.execute(
+                    "SELECT COALESCE(MAX(enqueue_seq), 0) + 1 AS next_seq FROM tasks"
+                ).fetchone()
+                record["enqueue_seq"] = int(row["next_seq"] if row else 1)
             connection.execute(sql, tuple(record[column] for column in TASK_COLUMNS))
         saved = self.get_task(record["id"])
         assert saved is not None
@@ -455,7 +486,7 @@ class Database:
                 return []
             sql += " WHERE status IN (" + ", ".join("?" for _ in normalised) + ")"
             parameters.extend(normalised)
-        sql += " ORDER BY created_at ASC, id ASC"
+        sql += " ORDER BY created_at DESC, enqueue_seq DESC, id DESC"
         with self.connection() as connection:
             rows = connection.execute(sql, parameters).fetchall()
         return [self._decode_task(row) for row in rows]
@@ -467,7 +498,7 @@ class Database:
         clean: dict[str, Any] = {}
         for key, value in changes.items():
             key = aliases.get(key, key)
-            if key not in TASK_COLUMNS or key in {"id", "created_at"}:
+            if key not in TASK_COLUMNS or key in {"id", "created_at", "enqueue_seq"}:
                 raise ValueError(f"Unsupported task field: {key}")
             if key == "raw_options_json" and not isinstance(value, str):
                 value = json.dumps(
