@@ -25,6 +25,7 @@ from PySide6.QtWidgets import QApplication
 
 from mediadock.ui.backend import AppBackend
 from mediadock.core.command_builder import CommandBuilder
+from mediadock.core.tool_resolver import ToolSource
 from mediadock.models.enums import TaskKind, TaskStatus
 from mediadock.models.task import DownloadTask
 from mediadock.models.tool_update import ToolUpdateStatus
@@ -55,6 +56,61 @@ def make_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AppBackend:
         else default
     )
     return backend
+
+
+def create_user_local_tools(data_root: Path) -> dict[str, Path]:
+    paths = {
+        "yt-dlp": data_root / "tools" / "yt-dlp" / "yt-dlp.exe",
+        "ffmpeg": data_root / "tools" / "ffmpeg" / "ffmpeg.exe",
+        "ffprobe": data_root / "tools" / "ffmpeg" / "ffprobe.exe",
+        "deno": data_root / "tools" / "deno" / "deno.exe",
+    }
+    for path in paths.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    return paths
+
+
+def test_download_settings_use_resolved_user_local_tools(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = create_user_local_tools(tmp_path / "用户数据")
+    backend = make_backend(tmp_path, monkeypatch)
+
+    settings = backend._coordinator._settings_provider()
+    resolved = backend._resolve_current_tools()
+
+    assert Path(settings.advanced.yt_dlp_path) == paths["yt-dlp"].resolve()
+    assert Path(settings.advanced.ffmpeg_path) == paths["ffmpeg"].resolve()
+    assert Path(settings.advanced.deno_path) == paths["deno"].resolve()
+    assert all(item is not None for item in resolved.values())
+    assert all(item.source is ToolSource.USER_LOCAL for item in resolved.values())
+    assert backend._diagnostics._tool_resolver is backend._tool_resolver
+    backend.prepareExit()
+
+
+def test_analysis_uses_same_resolved_user_local_tools_as_download(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = create_user_local_tools(tmp_path / "用户数据")
+    backend = make_backend(tmp_path, monkeypatch)
+    commands = []
+    monkeypatch.setattr(
+        backend._analyzer,
+        "analyze",
+        lambda _url, *, command, timeout_ms: commands.append((command, timeout_ms)),
+    )
+
+    backend.analyze("https://example.com/watch/resolved-tools", "")
+
+    assert len(commands) == 1
+    command, timeout_ms = commands[0]
+    assert Path(command.program) == paths["yt-dlp"].resolve()
+    deno_index = command.arguments.index("--js-runtimes")
+    assert command.arguments[deno_index + 1] == f"deno:{paths['deno'].resolve()}"
+    assert timeout_ms == 90_000
+    assert backend._coordinator._settings_provider().advanced.yt_dlp_path == command.program
+    backend.prepareExit()
 
 
 def test_development_data_override_contains_all_runtime_state(

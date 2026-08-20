@@ -13,7 +13,7 @@ from typing import Any
 from PySide6.QtCore import QObject, Signal, Slot
 
 from mediadock.core.network_checker import NetworkChecker
-from mediadock.core.tool_resolver import resolve_tool_path
+from mediadock.core.tool_resolver import ResolvedTool, ToolResolver
 
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -24,9 +24,15 @@ class SystemDiagnostics(QObject):
 
     completed = Signal(dict)
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        *,
+        tool_resolver: ToolResolver | None = None,
+    ) -> None:
         super().__init__(parent)
         self._running = False
+        self._tool_resolver = tool_resolver or ToolResolver()
 
     @Slot(dict)
     def run(self, settings: dict[str, Any]) -> None:
@@ -43,7 +49,7 @@ class SystemDiagnostics(QObject):
 
     def _collect_and_emit(self, settings: dict[str, Any]) -> None:
         try:
-            result = self.collect(settings)
+            result = self.collect(settings, tool_resolver=self._tool_resolver)
         except Exception as exc:  # Diagnostics must never take the app down.
             result = {
                 "ok": False,
@@ -57,13 +63,16 @@ class SystemDiagnostics(QObject):
         self.completed.emit(result)
 
     @staticmethod
-    def _resolve_executable(configured: str, fallback: str) -> str:
-        return resolve_tool_path(fallback, configured)
-
-    @staticmethod
-    def _probe(path: str, arguments: list[str]) -> dict[str, Any]:
-        if not path:
-            return {"available": False, "path": "", "version": "", "hint": "未在 PATH 中找到"}
+    def _probe(tool: ResolvedTool | None, arguments: list[str]) -> dict[str, Any]:
+        if tool is None:
+            return {
+                "available": False,
+                "path": "",
+                "version": "",
+                "hint": "未找到可执行文件",
+                "source": "",
+            }
+        path = tool.path
         try:
             proc = subprocess.run(
                 [path, *arguments],
@@ -80,6 +89,7 @@ class SystemDiagnostics(QObject):
                 "path": path,
                 "version": output[0].strip() if output else "",
                 "hint": "" if proc.returncode == 0 else f"退出码 {proc.returncode}",
+                "source": tool.source.value,
             }
         except (OSError, subprocess.TimeoutExpired) as exc:
             return {
@@ -87,6 +97,7 @@ class SystemDiagnostics(QObject):
                 "path": path,
                 "version": "",
                 "hint": "无法执行或检测超时" if isinstance(exc, subprocess.TimeoutExpired) else str(exc),
+                "source": tool.source.value,
             }
 
     @staticmethod
@@ -95,10 +106,6 @@ class SystemDiagnostics(QObject):
         # shared checker accepts loopback only; remote proxy connectivity is an
         # explicit, user-triggered action in the settings page.
         return NetworkChecker(timeout).check_proxy(proxy_url).available
-
-    @classmethod
-    def _resolve_ffmpeg_tool(cls, configured: str, tool: str) -> str:
-        return resolve_tool_path(tool, configured)
 
     @staticmethod
     def _directory_status(raw_path: str) -> tuple[bool, str]:
@@ -148,17 +155,27 @@ class SystemDiagnostics(QObject):
             return "未知"
 
     @classmethod
-    def collect(cls, settings: dict[str, Any]) -> dict[str, Any]:
-        yt_path = cls._resolve_executable(settings.get("ytDlpPath", ""), "yt-dlp")
+    def collect(
+        cls,
+        settings: dict[str, Any],
+        *,
+        tool_resolver: ToolResolver | None = None,
+    ) -> dict[str, Any]:
+        resolver = tool_resolver or ToolResolver()
         ffmpeg_config = settings.get("ffmpegPath", "")
-        ffmpeg_path = cls._resolve_ffmpeg_tool(ffmpeg_config, "ffmpeg")
-        ffprobe_path = cls._resolve_ffmpeg_tool(ffmpeg_config, "ffprobe")
-        deno_path = cls._resolve_executable(settings.get("denoPath", ""), "deno")
+        resolved = resolver.resolve_many(
+            {
+                "yt-dlp": settings.get("ytDlpPath", ""),
+                "ffmpeg": ffmpeg_config,
+                "ffprobe": ffmpeg_config,
+                "deno": settings.get("denoPath", ""),
+            }
+        )
         tools = {
-            "yt-dlp": cls._probe(yt_path, ["--version"]),
-            "ffmpeg": cls._probe(ffmpeg_path, ["-version"]),
-            "ffprobe": cls._probe(ffprobe_path, ["-version"]),
-            "deno": cls._probe(deno_path, ["--version"]),
+            "yt-dlp": cls._probe(resolved["yt-dlp"], ["--version"]),
+            "ffmpeg": cls._probe(resolved["ffmpeg"], ["-version"]),
+            "ffprobe": cls._probe(resolved["ffprobe"], ["-version"]),
+            "deno": cls._probe(resolved["deno"], ["--version"]),
         }
         proxy_ok = cls._proxy_available(settings.get("youtubeProxy", "http://127.0.0.1:7897"))
         writable, disk_free = cls._directory_status(settings.get("downloadDirectory", r"G:\YouTube"))

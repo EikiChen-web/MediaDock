@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QObject, Property, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QClipboard, QDesktopServices, QGuiApplication, QIcon, QPalette
 from PySide6.QtWidgets import QFileDialog, QSystemTrayIcon
 
@@ -28,7 +28,7 @@ from mediadock.core.command_builder import (
 )
 from mediadock.core.network_checker import NetworkChecker
 from mediadock.core.media_metadata import canonical_media_metadata
-from mediadock.core.tool_resolver import resolve_tool_path
+from mediadock.core.tool_resolver import ResolvedTool, ToolResolver
 from mediadock.models.enums import (
     ContainerFormat,
     CookieMode,
@@ -184,12 +184,26 @@ class AppBackend(QObject):
     pasteReady = Signal(str)
     queueEvent = Signal(str, dict)
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        *,
+        tool_resolver: ToolResolver | None = None,
+    ) -> None:
         super().__init__(parent)
         self._data_dir = application_data_directory()
         self._data_dir.mkdir(parents=True, exist_ok=True)
         for relative in ("archives", "cache", "downloads"):
             (self._data_dir / relative).mkdir(parents=True, exist_ok=True)
+        application_dir = (
+            Path(QCoreApplication.applicationDirPath())
+            if QCoreApplication.instance() is not None
+            else None
+        )
+        self._tool_resolver = tool_resolver or ToolResolver(
+            application_dir=application_dir,
+            user_data_dir=self._data_dir,
+        )
         isolated_data = bool(os.environ.get("MEDIADOCK_DATA_DIR"))
         defaults = {"archive_directory": str(self._data_dir / "archives")}
         if isolated_data:
@@ -259,7 +273,10 @@ class AppBackend(QObject):
         self._tool_updates.toastRequested.connect(self.toastRequested.emit)
         self._tool_updates.operationFinished.connect(self._tool_operation_finished)
 
-        self._diagnostics = SystemDiagnostics(self)
+        self._diagnostics = SystemDiagnostics(
+            self,
+            tool_resolver=self._tool_resolver,
+        )
         self._diagnostics.completed.connect(self._diagnostics_completed)
         self._thumbnail_cache = ThumbnailCache(str(self._data_dir / "cache"), self)
         self._thumbnail_cache.ready.connect(self._thumbnail_ready)
@@ -303,21 +320,35 @@ class AppBackend(QObject):
         self._proxy_timer.start()
         self._log.append("MediaDock 已启动；下载命令将通过 QProcess 参数数组执行。")
 
+    def _resolve_current_tools(
+        self, model: AppSettings | None = None
+    ) -> dict[str, ResolvedTool | None]:
+        current = model or self._settings_model
+        advanced = current.advanced
+        return self._tool_resolver.resolve_many(
+            {
+                "yt-dlp": advanced.yt_dlp_path,
+                "ffmpeg": advanced.ffmpeg_path,
+                "ffprobe": advanced.ffmpeg_path,
+                "deno": advanced.deno_path,
+            }
+        )
+
     def _current_settings(self) -> AppSettings:
         model = AppSettings.from_dict(self._settings_model.to_dict())
         advanced = model.advanced
+        resolved = self._resolve_current_tools(model)
         advanced.yt_dlp_path = (
-            resolve_tool_path("yt-dlp", advanced.yt_dlp_path)
-            or advanced.yt_dlp_path
-            or "yt-dlp"
+            resolved["yt-dlp"].path
+            if resolved["yt-dlp"] is not None
+            else advanced.yt_dlp_path or "yt-dlp"
         )
-        resolved_ffmpeg = resolve_tool_path("ffmpeg", advanced.ffmpeg_path)
-        if resolved_ffmpeg:
-            advanced.ffmpeg_path = resolved_ffmpeg
+        if resolved["ffmpeg"] is not None:
+            advanced.ffmpeg_path = resolved["ffmpeg"].path
         advanced.deno_path = (
-            resolve_tool_path("deno", advanced.deno_path)
-            or advanced.deno_path
-            or "deno"
+            resolved["deno"].path
+            if resolved["deno"] is not None
+            else advanced.deno_path or "deno"
         )
         return model
 
@@ -760,7 +791,7 @@ class AppBackend(QObject):
                 self.stateChanged.emit()
                 self.toastRequested.emit("代理不可用，YouTube 任务已进入等待网络状态", "warning")
                 return
-            command = CommandBuilder(self._settings_model).build_analysis_process_command(
+            command = CommandBuilder(self._current_settings()).build_analysis_process_command(
                 request.url, site=site, download_scope=request.scope or None
             )
             self._clear_analysis_view()
