@@ -131,6 +131,7 @@ class DownloadOptions:
     proxy_url: str | None = None
     archive_enabled: bool | None = None
     archive_path: str | os.PathLike[str] | None = None
+    force_redownload: bool = False
     task_kind: TaskKind | str = TaskKind.SINGLE
     is_playlist: bool | None = None
     download_scope: DownloadScope | str | None = None
@@ -153,6 +154,7 @@ class DownloadOptions:
             proxy_url=raw.get("proxy_url"),
             archive_enabled=raw.get("archive_enabled"),
             archive_path=raw.get("archive_path"),
+            force_redownload=raw.get("force_redownload") is True,
             task_kind=task.kind,
             is_playlist=task.is_playlist,
             download_scope=raw.get("download_scope"),
@@ -453,7 +455,9 @@ class CommandBuilder:
             if options.archive_enabled is None
             else options.archive_enabled
         )
-        if archive_enabled:
+        if options.force_redownload is True:
+            arguments.append("--no-download-archive")
+        elif archive_enabled:
             archive_path = options.archive_path or self.settings.advanced.archive_path(site)
             arguments.extend(
                 ["--download-archive", _path_argument(archive_path, "archive 路径")]

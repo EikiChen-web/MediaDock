@@ -149,6 +149,89 @@ def test_backend_adds_pending_generic_task_without_starting_process(
     backend.prepareExit()
 
 
+@pytest.mark.parametrize("status", [TaskStatus.COMPLETED, TaskStatus.SKIPPED])
+def test_redownload_creates_forced_copy_without_mutating_terminal_task(
+    qapp: QApplication,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: TaskStatus,
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    output_directory = tmp_path / "下载目录"
+    original_options = {
+        "archive_enabled": True,
+        "archive_path": str(tmp_path / "archives" / "archive_youtube.txt"),
+        "custom_format": "bv*+ba/b",
+        "metadata": {"title": "原始标题", "uploader": "作者"},
+    }
+    backend._queue.enqueue(
+        DownloadTask(
+            id="terminal-redownload",
+            url="https://www.youtube.com/watch?v=redownload",
+            site=SiteType.YOUTUBE,
+            title="原始标题",
+            media_title="原始标题",
+            thumbnail_url="https://example.test/thumb.jpg",
+            author="作者",
+            quality="2160p",
+            container="mp4",
+            proxy_mode="direct",
+            cookie_mode="firefox",
+            cookie_file="",
+            kind=TaskKind.SINGLE,
+            total_items=1,
+            resolution="2160p",
+            output_path=str(output_directory),
+            final_filepath=str(output_directory / "old.mkv"),
+            expected_filename=str(output_directory / "old.part"),
+            status=status,
+            raw_options=original_options,
+        )
+    )
+    # Keep this regression test at the queue boundary; the real scheduler still
+    # starts the new task through the same ``enqueue(start=True)`` path.
+    monkeypatch.setattr(backend._queue, "pump", lambda: [])
+
+    backend.redownloadTask("terminal-redownload")
+
+    tasks = backend._queue.tasks
+    assert len(tasks) == 2
+    original = next(task for task in tasks if task["id"] == "terminal-redownload")
+    redownload = next(task for task in tasks if task["id"] != "terminal-redownload")
+    assert original["status"] == status.value
+    assert original["final_filepath"].endswith("old.mkv")
+    assert redownload["status"] == "pending"
+    assert redownload["id"] != original["id"]
+    assert redownload["url"] == original["url"]
+    for key in (
+        "site",
+        "title",
+        "media_title",
+        "thumbnail_url",
+        "author",
+        "quality",
+        "container",
+        "proxy_mode",
+        "cookie_mode",
+        "output_path",
+        "kind",
+        "total_items",
+        "resolution",
+    ):
+        assert redownload[key] == original[key]
+    assert redownload["raw_options"]["metadata"] == original_options["metadata"]
+    assert redownload["raw_options"]["force_redownload"] is True
+    assert redownload["final_filepath"] == ""
+    assert redownload["expected_filename"] == ""
+
+    command = CommandBuilder(backend._current_settings()).build(
+        DownloadTask.from_dict(redownload)
+    )
+    assert "--no-download-archive" in command
+    assert "--download-archive" not in command
+    backend.prepareExit()
+
+
 def test_open_task_file_and_folder_use_exact_final_filepath(
     qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -259,6 +342,7 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
         thumbnail_item = find_visual(visual_root, "taskThumbnailImage")
         placeholder_item = find_visual(visual_root, "taskThumbnailPlaceholder")
         open_file_button = find_visual(visual_root, "taskOpenFileButton")
+        redownload_button = find_visual(visual_root, "taskRedownloadButton")
         assert title_item is not None
         assert title_item.property("text") == "yt-dlp 返回的视频真实标题"
         assert filename_item is not None
@@ -269,6 +353,7 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
         )
         assert placeholder_item is not None and placeholder_item.property("visible")
         assert open_file_button is not None and open_file_button.property("visible")
+        assert redownload_button is not None and redownload_button.property("visible")
         backend.prepareExit()
         dispose_qml_engine(engine)
         qapp.processEvents()

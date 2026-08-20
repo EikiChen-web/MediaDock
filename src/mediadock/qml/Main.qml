@@ -406,6 +406,7 @@ ApplicationWindow {
                                 onRetryRequested: function(id) { backend.retryTask(id) }
                                 onRemoveRequested: function(id) { backend.removeTask(id) }
                                 onOpenFileRequested: function(id) { backend.openTaskFile(id) }
+                                onRedownloadRequested: function(id) { backend.redownloadTask(id) }
                                 onOpenFolderRequested: function(id) { backend.openTaskFolder(id) }
                             }
 

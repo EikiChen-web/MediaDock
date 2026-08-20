@@ -7,13 +7,14 @@ download/analyzer services.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 import ipaddress
 import os
 import shlex
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import urlsplit, urlunsplit
 
 from PySide6.QtCore import QCoreApplication, QObject, Property, QTimer, QUrl, Signal, Slot
@@ -1210,6 +1211,59 @@ class AppBackend(QObject):
             self._queue.retry(task_id)
         except (KeyError, ValueError) as exc:
             self.toastRequested.emit(str(exc), "warning")
+
+    @Slot(str)
+    def redownloadTask(self, task_id: str) -> None:
+        if self._tool_updates.updating:
+            self.toastRequested.emit("媒体工具正在更新，请稍后重新下载", "warning")
+            return
+
+        source = self._queue.get_task(task_id)
+        if not source:
+            self.toastRequested.emit("任务不存在", "warning")
+            return
+        status = str(source.get("status") or "").lower()
+        if status not in {"completed", "skipped"}:
+            self.toastRequested.emit("只有已完成或已跳过的任务可以重新下载", "warning")
+            return
+
+        raw_options = source.get("raw_options")
+        copied_options = (
+            deepcopy(dict(raw_options)) if isinstance(raw_options, Mapping) else {}
+        )
+        copied_options["force_redownload"] = True
+        try:
+            task = DownloadTask(
+                url=str(source.get("url") or ""),
+                site=source.get("site"),
+                title=str(source.get("title") or ""),
+                media_title=str(source.get("media_title") or source.get("title") or ""),
+                thumbnail=str(source.get("thumbnail") or ""),
+                thumbnail_url=str(source.get("thumbnail_url") or ""),
+                author=str(source.get("author") or ""),
+                quality=source.get("quality"),
+                container=source.get("container"),
+                proxy_mode=source.get("proxy_mode"),
+                cookie_mode=source.get("cookie_mode"),
+                cookie_file=str(source.get("cookie_file") or ""),
+                kind=source.get("kind"),
+                total_items=source.get("total_items"),
+                resolution=str(source.get("resolution") or ""),
+                output_path=str(source.get("output_path") or self.downloadDirectory),
+                raw_options=copied_options,
+            )
+            snapshot = self._queue.enqueue(task, start=True)
+        except (TypeError, ValueError, OSError) as exc:
+            self._status_message = f"无法重新下载：{exc}"
+            self._log.append(str(exc), level="error", source="队列")
+            self.toastRequested.emit(self._status_message, "error")
+            self.stateChanged.emit()
+            return
+
+        title = snapshot.get("media_title") or snapshot.get("title") or snapshot.get("url")
+        self._status_message = f"已开始重新下载：{title}"
+        self.toastRequested.emit(self._status_message, "info")
+        self.stateChanged.emit()
 
     @Slot(str)
     def removeTask(self, task_id: str) -> None:

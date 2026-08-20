@@ -24,6 +24,7 @@ from mediadock.models.enums import (
     TaskKind,
 )
 from mediadock.models.settings import AppSettings
+from mediadock.models.task import DownloadTask
 
 
 YOUTUBE_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
@@ -159,12 +160,31 @@ def test_browser_cookie_modes_are_arrays(settings: AppSettings) -> None:
 def test_archive_uses_site_specific_path(settings: AppSettings) -> None:
     youtube = CommandBuilder(settings).build(YOUTUBE_URL)
     bilibili = CommandBuilder(settings).build(BILIBILI_URL)
+    assert "--no-download-archive" not in youtube
+    assert "--no-download-archive" not in bilibili
     assert argument_value(youtube, "--download-archive").endswith(
         "archive_youtube.txt"
     )
     assert argument_value(bilibili, "--download-archive").endswith(
         "archive_bilibili.txt"
     )
+
+
+def test_force_redownload_disables_archive_for_task(settings: AppSettings) -> None:
+    task = DownloadTask(
+        url=YOUTUBE_URL,
+        site=SiteType.YOUTUBE,
+        raw_options={
+            "archive_enabled": True,
+            "archive_path": str(settings.advanced.archive_path(SiteType.YOUTUBE)),
+            "force_redownload": True,
+        },
+    )
+
+    command = CommandBuilder(settings).build(task)
+
+    assert "--no-download-archive" in command
+    assert "--download-archive" not in command
 
 
 def test_archive_can_be_disabled(settings: AppSettings) -> None:
