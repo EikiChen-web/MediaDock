@@ -57,6 +57,8 @@ class Downloader(QObject):
         self._stop_action = ""
         self._stderr: list[str] = []
         self._final_path = ""
+        self._after_move_seen = False
+        self._successful_download_seen = False
         self._skipped = False
         self._timed_out = False
         self._state = "pending"
@@ -189,6 +191,8 @@ class Downloader(QObject):
         self._stop_action = ""
         self._stderr.clear()
         self._final_path = ""
+        self._after_move_seen = False
+        self._successful_download_seen = False
         self._skipped = False
         self._timed_out = False
         self._progress_aggregator.reset()
@@ -209,12 +213,12 @@ class Downloader(QObject):
             self.progressUpdated.emit(self.current_task_id, event.to_dict())
         elif isinstance(event, InfoEvent):
             self._progress_aggregator.observe_info(event)
-            if event.filepath and event.event.lower() in {
-                "after_move",
-                "after",
-                "completed",
-            }:
-                self._final_path = event.filepath
+            event_name = event.event.lower()
+            if event_name in {"after_move", "after", "completed"}:
+                self._after_move_seen = True
+                if event.filepath:
+                    self._final_path = event.filepath
+                    self._successful_download_seen = True
             self.infoReceived.emit(self.current_task_id, event.to_dict())
 
     def _remember_stderr(self, line: str) -> None:
@@ -296,9 +300,21 @@ class Downloader(QObject):
             if self._skipped:
                 self._set_state("skipped")
                 self.downloadSkipped.emit(task_id)
-            else:
+            elif (
+                self._after_move_seen
+                and self._successful_download_seen
+                and self._final_path
+            ):
                 self._set_state("completed")
                 self.downloadCompleted.emit(task_id, self._final_path)
+            else:
+                self._set_state("failed")
+                self.downloadFailed.emit(
+                    task_id,
+                    "download_incomplete",
+                    "下载进程已正常退出，但未报告最终文件路径。",
+                    "\n".join(self._stderr),
+                )
             return
 
         detail = "\n".join(self._stderr)

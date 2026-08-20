@@ -562,6 +562,11 @@ class CommandBuilder:
             _validate_custom_args(self.settings.advanced.custom_yt_dlp_args)
         )
         arguments.extend(_validate_custom_args(options.custom_args))
+        # ``--print`` (used above for the machine lifecycle records) implies
+        # yt-dlp quiet mode.  Keep the human-readable archive/already-downloaded
+        # result visible to Downloader, and place this after custom arguments so
+        # an accidental ``--quiet`` cannot override the protocol invariant.
+        arguments.append("--no-quiet")
         arguments.extend(["--", options.url])
         return ProcessCommand(
             program=_path_argument(self.settings.advanced.yt_dlp_path, "yt-dlp 路径"),

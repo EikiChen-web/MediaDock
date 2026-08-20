@@ -314,6 +314,18 @@ def run_long() -> None:
     time.sleep(60)
 
 
+def run_archive_skip() -> None:
+    print(
+        "[download] demo-id: has already been recorded in the archive",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def run_silent_success() -> None:
+    return
+
+
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "single"
     if mode == "analysis-single":
@@ -328,5 +340,9 @@ if __name__ == "__main__":
         run_timed_bare_na()
     elif mode == "two-stage-components":
         run_two_stage_components()
+    elif mode == "archive-skip":
+        run_archive_skip()
+    elif mode == "silent-success":
+        run_silent_success()
     else:
         run_download(2 if mode == "playlist" else 1)

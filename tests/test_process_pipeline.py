@@ -109,6 +109,117 @@ def test_actual_qprocess_streams_mixed_delimiters_and_partial_progress(
     assert progress[-1]["percent"] == pytest.approx(100.0)
 
 
+def _wait_for_terminal_downloader(downloader: Downloader, start) -> list[tuple]:
+    loop = QEventLoop()
+    terminal: list[tuple] = []
+
+    def done(kind: str, *args) -> None:
+        terminal.append((kind, *args))
+        loop.quit()
+
+    downloader.downloadSkipped.connect(lambda *args: done("skipped", *args))
+    downloader.downloadCompleted.connect(lambda *args: done("completed", *args))
+    downloader.downloadFailed.connect(lambda *args: done("failed", *args))
+    QTimer.singleShot(5000, loop.quit)
+    start()
+    loop.exec()
+    return terminal
+
+
+def test_archive_skip_exit_zero_maps_to_skipped(
+    qapp: QApplication,
+) -> None:
+    downloader = Downloader(sys.executable)
+    terminal = _wait_for_terminal_downloader(
+        downloader,
+        lambda: downloader.start_download(
+            "task-archive-skip",
+            sys.executable,
+            [str(HELPER), "archive-skip"],
+            url="https://example.com/archive-skip",
+        ),
+    )
+
+    assert terminal == [("skipped", "task-archive-skip")]
+    assert downloader.state == "skipped"
+
+
+def test_archive_skip_updates_task_status(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = AppSettings()
+    settings.general.download_directory = str(tmp_path / "downloads")
+    settings.network.youtube_require_proxy = False
+    settings.advanced.archive_enabled = False
+
+    class ArchiveSkipBuilder:
+        def __init__(self, _settings: AppSettings) -> None:
+            pass
+
+        def build_process_command(self, _task) -> ProcessCommand:
+            return ProcessCommand(
+                program=sys.executable,
+                arguments=(str(HELPER), "archive-skip"),
+            )
+
+    monkeypatch.setattr(
+        "mediadock.services.download_coordinator.CommandBuilder",
+        ArchiveSkipBuilder,
+    )
+
+    coordinator = DownloadCoordinator(lambda: settings)
+    queue = TaskQueue(process_manager=coordinator, restore=False)
+    coordinator.set_queue(queue)
+    terminal: list[tuple[str, str]] = []
+    loop = QEventLoop()
+
+    def on_queue_event(event: str, task: dict) -> None:
+        if event in {"skipped", "completed", "failed"}:
+            terminal.append((event, str(task.get("status"))))
+            loop.quit()
+
+    queue.subscribe(on_queue_event)
+    try:
+        queue.enqueue(
+            {
+                "id": "task-archive-status",
+                "url": "https://example.com/archive-status",
+                "site": "generic",
+                "title": "Archive status fixture",
+                "output_path": str(tmp_path / "downloads"),
+                "proxy_mode": "direct",
+                "cookie_mode": "none",
+            },
+            start=True,
+        )
+        QTimer.singleShot(5000, loop.quit)
+        loop.exec()
+        assert terminal == [("skipped", "skipped")]
+        assert queue.get_task("task-archive-status")["status"] == "skipped"
+    finally:
+        coordinator.close()
+
+
+def test_exit_zero_without_after_move_is_not_completed(
+    qapp: QApplication,
+) -> None:
+    downloader = Downloader(sys.executable)
+    terminal = _wait_for_terminal_downloader(
+        downloader,
+        lambda: downloader.start_download(
+            "task-silent-success",
+            sys.executable,
+            [str(HELPER), "silent-success"],
+            url="https://example.com/silent-success",
+        ),
+    )
+
+    assert terminal and terminal[0][0] == "failed"
+    assert terminal[0][1] == "task-silent-success"
+    assert terminal[0][2] == "download_incomplete"
+    assert downloader.state == "failed"
+
+
 def test_real_bare_na_progress_reaches_model_before_process_finishes(
     qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

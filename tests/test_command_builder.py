@@ -194,9 +194,10 @@ def test_single_and_playlist_templates(settings: AppSettings) -> None:
 
 def test_machine_progress_and_lifecycle_templates_are_present(settings: AppSettings) -> None:
     command = CommandBuilder(settings).build(YOUTUBE_URL)
-    # --print implies --quiet in yt-dlp.  Live progress must be explicitly
-    # re-enabled or the UI only receives the final completion transition.
+    # --print implies --quiet in yt-dlp.  Keep both live machine records and
+    # human-readable archive-skip output visible to the Downloader.
     assert "--progress" in command
+    assert "--no-quiet" in command
     assert argument_value(command, "--progress-template") == PROGRESS_TEMPLATE
     assert PROGRESS_PREFIX in PROGRESS_TEMPLATE
     assert '"progress":%(progress)j' in PROGRESS_TEMPLATE
@@ -227,6 +228,16 @@ def test_machine_progress_and_lifecycle_templates_are_present(settings: AppSetti
     assert BEFORE_DOWNLOAD_TEMPLATE in print_values
     assert AFTER_MOVE_TEMPLATE in print_values
     assert not any("%(formats)" in value or "%(url)" in value for value in print_values)
+    assert command.index("--no-quiet") > max(
+        index for index, value in enumerate(command) if value == "--print"
+    )
+
+
+def test_machine_protocol_overrides_custom_quiet(settings: AppSettings) -> None:
+    settings.advanced.custom_yt_dlp_args = ["--quiet"]
+    command = CommandBuilder(settings).build(YOUTUBE_URL)
+
+    assert command.index("--no-quiet") > command.index("--quiet")
 
 
 def test_mp4_prefers_compatible_streams_without_recode(settings: AppSettings) -> None:
