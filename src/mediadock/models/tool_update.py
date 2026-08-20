@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from mediadock.core.tool_resolver import ToolSource
+
 from .enums import StringEnum
 
 
@@ -37,6 +39,14 @@ _SOURCE_LABELS = {
     ToolInstallSource.UNKNOWN: "未知",
 }
 
+_TOOL_SOURCE_LABELS = {
+    ToolSource.BUNDLED: "内置工具",
+    ToolSource.USER_LOCAL: "用户工具",
+    ToolSource.PROJECT_LOCAL: "开发工具",
+    ToolSource.SYSTEM_PATH: "系统工具",
+    ToolSource.USER_EXPLICIT: "自定义路径",
+}
+
 _STATUS_LABELS = {
     ToolUpdateStatus.NOT_INSTALLED: "未安装",
     ToolUpdateStatus.CHECKING: "检查中",
@@ -65,8 +75,10 @@ class ToolInfo:
     status: ToolUpdateStatus = ToolUpdateStatus.CHECKING
     message: str = ""
     progress: int = 0
+    resolved_source: ToolSource | None = None
 
     def to_qml(self) -> dict[str, object]:
+        source = self.resolved_source
         return {
             "key": self.key,
             "name": self.name,
@@ -76,6 +88,8 @@ class ToolInfo:
             "version": self.version or "未知",
             "installSource": self.source.value,
             "installSourceLabel": _SOURCE_LABELS[self.source],
+            "source": source.value if source is not None else "",
+            "sourceLabel": _TOOL_SOURCE_LABELS.get(source, "来源未知"),
             "channel": self.channel,
             "latestVersion": self.latest_version or "尚未检查",
             "status": self.status.value,
@@ -88,4 +102,4 @@ class ToolInfo:
         }
 
 
-__all__ = ["ToolInfo", "ToolInstallSource", "ToolUpdateStatus"]
+__all__ = ["ToolInfo", "ToolInstallSource", "ToolSource", "ToolUpdateStatus"]

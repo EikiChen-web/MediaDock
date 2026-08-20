@@ -285,8 +285,8 @@ Item {
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 1
-                                    Text { text: "安装来源"; color: root.theme.subtle; font.pixelSize: 10 }
-                                    Text { Layout.fillWidth: true; text: modelData.installSourceLabel; color: root.theme.text; font.pixelSize: 11; elide: Text.ElideRight }
+                                    Text { text: "工具来源"; color: root.theme.subtle; font.pixelSize: 10 }
+                                    Text { Layout.fillWidth: true; text: modelData.sourceLabel || "来源未知"; color: root.theme.text; font.pixelSize: 11; elide: Text.ElideRight }
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 1

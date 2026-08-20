@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
+import shutil
 from typing import Any, Callable
 
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
@@ -14,7 +15,11 @@ from PySide6.QtGui import QDesktopServices
 
 from mediadock.core.process_manager import ProcessManager, ProcessSpec
 from mediadock.core.progress_parser import sanitize_log_line
-from mediadock.core.tool_resolver import development_project_root, resolve_tool_path
+from mediadock.core.tool_resolver import (
+    ToolResolver,
+    ToolSource,
+    development_project_root,
+)
 from mediadock.core.tool_update_adapter import (
     ToolUpdateAdapter,
     classify_install_source,
@@ -56,6 +61,7 @@ class ToolUpdateService(QObject):
         preference_writer: Callable[[str, Any], Any] | None = None,
         process_manager: Any | None = None,
         path_resolver: Callable[[str], str | None] | None = None,
+        tool_resolver: ToolResolver | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -63,7 +69,8 @@ class ToolUpdateService(QObject):
         self._busy_provider = busy_provider or (lambda: False)
         self._preference_reader = preference_reader or (lambda _key, default: default)
         self._preference_writer = preference_writer
-        self._path_resolver = path_resolver or resolve_tool_path
+        self._path_resolver = path_resolver or shutil.which
+        self._tool_resolver = tool_resolver or ToolResolver(path_resolver=path_resolver)
         self._development_isolation = development_project_root() is not None
         self._adapters = {item.key: item for item in default_tool_adapters()}
         self._records = {
@@ -105,6 +112,7 @@ class ToolUpdateService(QObject):
     def availableUpdateCount(self) -> int:
         return sum(
             item.status is ToolUpdateStatus.UPDATE_AVAILABLE
+            and item.resolved_source is not ToolSource.BUNDLED
             for item in self._records.values()
         )
 
@@ -190,21 +198,24 @@ class ToolUpdateService(QObject):
             "ffmpeg": settings.advanced.ffmpeg_path,
             "deno": settings.advanced.deno_path,
         }
+        resolved_tools = self._tool_resolver.resolve_many(configured)
         for key, adapter in self._adapters.items():
             record = self._records[key]
             record.version = ""
             record.secondary_version = ""
             record.latest_version = ""
             record.source = ToolInstallSource.UNKNOWN
+            record.resolved_source = None
             record.status = ToolUpdateStatus.CHECKING
             record.message = "正在检测版本与安装来源"
             record.progress = 0
-            (
-                record.path,
-                record.secondary_path,
-                used_configured_path,
-            ) = self._resolve_tool_paths(
-                adapter, configured[key]
+            resolved = resolved_tools.get(key)
+            record.resolved_source = resolved.source if resolved is not None else None
+            record.path = resolved.path if resolved is not None else ""
+            secondary = resolved_tools.get("ffprobe") if key == "ffmpeg" else None
+            record.secondary_path = secondary.path if secondary is not None else ""
+            used_configured_path = (
+                resolved is not None and resolved.source is ToolSource.USER_EXPLICIT
             )
             classification_path = (
                 configured[key] if used_configured_path else adapter.executable_name
@@ -239,7 +250,11 @@ class ToolUpdateService(QObject):
                 winget_listed=False,
                 package_id=adapter.package_id,
             )
-            if source_without_winget is ToolInstallSource.PROJECT_LOCAL:
+            if record.resolved_source is ToolSource.BUNDLED:
+                record.source = source_without_winget
+                record.status = ToolUpdateStatus.MANUAL
+                record.message = "内置工具；更新功能待实现"
+            elif source_without_winget is ToolInstallSource.PROJECT_LOCAL:
                 record.source = ToolInstallSource.PROJECT_LOCAL
                 record.status = ToolUpdateStatus.MANUAL
                 record.message = "项目本地工具；仅检测版本，不调用 WinGet"
@@ -372,36 +387,17 @@ class ToolUpdateService(QObject):
     def _resolve_tool_paths(
         self, adapter: ToolUpdateAdapter, configured: str
     ) -> tuple[str, str, bool]:
-        configured = str(configured or "").strip().strip('"')
-        path = Path(configured).expanduser() if configured else None
-        executable = ""
-        used_configured_path = False
-        if path is not None and path.is_dir():
-            executable = str(path / f"{adapter.executable_name}.exe")
-            if not Path(executable).is_file():
-                executable = ""
-            else:
-                used_configured_path = True
-        elif path is not None and path.is_file():
-            executable = str(path)
-            used_configured_path = True
-        if not executable:
-            if configured and configured.lower() not in {
-                adapter.executable_name.lower(),
-                f"{adapter.executable_name.lower()}.exe",
-            }:
-                executable = self._path_resolver(configured) or ""
-                used_configured_path = bool(executable)
-            if not executable:
-                executable = self._path_resolver(adapter.executable_name) or ""
-                used_configured_path = False
-        secondary = ""
-        if adapter.key == "ffmpeg" and executable:
-            candidate = Path(executable).with_name("ffprobe.exe")
-            secondary = str(candidate) if candidate.is_file() else (
-                self._path_resolver("ffprobe") or ""
-            )
-        return executable, secondary, used_configured_path
+        configured_tools = {adapter.key: str(configured or "")}
+        if adapter.key == "ffmpeg":
+            configured_tools["ffprobe"] = str(configured or "")
+        resolved = self._tool_resolver.resolve_many(configured_tools)
+        primary = resolved.get(adapter.key)
+        secondary = resolved.get("ffprobe") if adapter.key == "ffmpeg" else None
+        return (
+            primary.path if primary is not None else "",
+            secondary.path if secondary is not None else "",
+            primary is not None and primary.source is ToolSource.USER_EXPLICIT,
+        )
 
     def _version_handler(self, key: str, field: str) -> Callable[[int, str], bool]:
         def handle(exit_code: int, output: str) -> bool:

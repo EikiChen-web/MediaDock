@@ -262,12 +262,13 @@ class AppBackend(QObject):
         self._analyzer.logLine.connect(lambda line: self._log.append(line, level="warning", source="分析"))
 
         self._tool_updates = ToolUpdateService(
-            self._current_settings,
+            lambda: AppSettings.from_dict(self._settings_model.to_dict()),
             busy_provider=self._media_tools_busy,
             preference_reader=self._settings_service.get,
             preference_writer=lambda key, value: self._settings_service.set(
                 key, value, save=True
             ),
+            tool_resolver=self._tool_resolver,
             parent=self,
         )
         self._tool_updates.toastRequested.connect(self.toastRequested.emit)
