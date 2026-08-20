@@ -81,6 +81,7 @@ _SITE_NAMES = {
     "generic": "通用站点",
 }
 AUTO_ANALYZE_DEBOUNCE_MS = 500
+STARTUP_DIAGNOSTICS_DELAY_MS = 2000
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,6 +316,11 @@ class AppBackend(QObject):
         self._auto_analysis_timer.setInterval(AUTO_ANALYZE_DEBOUNCE_MS)
         self._auto_analysis_timer.timeout.connect(self._auto_analysis_timeout)
 
+        self._startup_diagnostics_timer = QTimer(self)
+        self._startup_diagnostics_timer.setSingleShot(True)
+        self._startup_diagnostics_timer.setInterval(STARTUP_DIAGNOSTICS_DELAY_MS)
+        self._startup_diagnostics_timer.timeout.connect(self.runDiagnostics)
+
         self._proxy_timer = QTimer(self)
         self._proxy_timer.setInterval(15_000)
         self._proxy_timer.timeout.connect(self._poll_proxy)
@@ -506,15 +512,15 @@ class AppBackend(QObject):
 
     @Slot()
     def uiReady(self) -> None:
-        self.runDiagnostics()
         self._task_model.reset_tasks(self._queue.tasks)
         for task in self._queue.tasks:
             self._request_task_thumbnail(task)
+        # Let the first window paint before launching local tool probes.  The
+        # manual refresh action still runs diagnostics immediately.
+        self._startup_diagnostics_timer.start()
         restored = len(self._queue.tasks)
         if restored:
             self._status_message = f"已恢复 {restored} 个历史任务；未完成任务保持暂停。"
-        if self._tool_updates.shouldCheckOnStartup:
-            QTimer.singleShot(700, self._tool_updates.detectAll)
         self.stateChanged.emit()
 
     def _media_tools_busy(self) -> bool:
@@ -529,6 +535,7 @@ class AppBackend(QObject):
 
     @Slot()
     def runDiagnostics(self) -> None:
+        self._startup_diagnostics_timer.stop()
         self._diagnostics_summary = "正在检查 yt-dlp、FFmpeg、ffprobe、Deno、代理与下载目录…"
         self._status_message = "正在运行环境检测"
         self.stateChanged.emit()
@@ -1444,6 +1451,7 @@ class AppBackend(QObject):
             return
         self._exit_prepared = True
         self._auto_analysis_timer.stop()
+        self._startup_diagnostics_timer.stop()
         self._proxy_timer.stop()
         self._analyzer.close()
         self._tool_updates.close()
