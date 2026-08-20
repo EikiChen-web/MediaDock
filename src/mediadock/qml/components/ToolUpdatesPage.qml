@@ -59,8 +59,8 @@ Item {
                 id: confirmText
                 Layout.fillWidth: true
                 text: confirmDialog.updateAll
-                    ? "这是 Windows 系统共享工具。升级可能影响其他应用和开发项目。\n将按 yt-dlp、Deno、FFmpeg 顺序通过 WinGet 更新，并在每项完成后验证版本。"
-                    : "这是 Windows 系统共享工具。升级可能影响其他应用和开发项目。\n将通过 WinGet 更新此组件；MediaDock 不会静默获取管理员权限。"
+                    ? "将按组件顺序下载、校验并安全替换 MediaDock 工具；失败时会恢复旧文件。"
+                    : "将下载并校验此 MediaDock 工具，然后安全替换旧文件；失败时会恢复旧文件。"
                 color: root.theme.text
                 wrapMode: Text.Wrap
             }
@@ -119,6 +119,9 @@ Item {
                 Layout.fillWidth: true
                 text: "启动时检查组件更新"
                 font.pixelSize: 12
+                enabled: false
+                ToolTip.visible: hovered
+                ToolTip.text: "暂不启用启动时自动检查；请在此页面手动检查更新。"
                 onToggled: root.savePreferences()
             }
 
@@ -173,7 +176,7 @@ Item {
                     enabled: false
                     onActivated: root.savePreferences()
                     ToolTip.visible: hovered
-                    ToolTip.text: "WinGet 更新保持包管理器当前通道；本版不自动切换 standalone/pip 通道。"
+                    ToolTip.text: "更新使用当前工具来源的发布通道；本版不自动切换来源。"
                 }
             }
         }
@@ -242,7 +245,7 @@ Item {
                                 PrimaryButton { Layout.fillWidth: true; theme: root.theme; compact: true; text: "检查更新"; enabled: !root.service.busy; onClicked: root.service.checkTool(modelData.key) }
                                 PrimaryButton {
                                     Layout.fillWidth: true
-                                    theme: root.theme; compact: true; primary: true; text: "更新"
+                                    theme: root.theme; compact: true; primary: true; text: modelData.updateButtonLabel || "更新"
                                     enabled: !root.service.busy && modelData.canUpdate
                                     onClicked: { confirmDialog.updateAll = false; confirmDialog.toolKey = modelData.key; confirmDialog.open() }
                                 }

@@ -226,3 +226,11 @@ def test_tool_updates_page_renders_resolved_source_label() -> None:
     assert "modelData.sourceLabel" in source
     assert "modelData.installSourceLabel" not in source
     assert "contains(" not in source
+
+
+def test_tool_updates_page_uses_source_specific_update_button() -> None:
+    qml_path = Path(__file__).parents[1] / "src" / "mediadock" / "qml" / "components" / "ToolUpdatesPage.qml"
+    source = qml_path.read_text(encoding="utf-8")
+
+    assert "modelData.updateButtonLabel" in source
+    assert "WinGet" not in source

@@ -191,65 +191,22 @@ def test_ffmpeg_and_ffprobe_must_share_install_directory(tmp_path: Path) -> None
     assert not same_install_directory(str(ffmpeg), str(tmp_path / "other" / "ffprobe.exe"))
 
 
-def test_service_detects_current_deno_as_winget_and_up_to_date(
+def test_service_detects_system_deno_without_package_manager(
     qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("MEDIADOCK_PROJECT_ROOT", raising=False)
-    package_root = (
-        tmp_path
-        / "Microsoft"
-        / "WinGet"
-        / "Packages"
-        / "DenoLand.Deno_Microsoft.Winget.Source_8wekyb3d8bbwe"
-    )
-    package_root.mkdir(parents=True)
-    deno = package_root / "deno.exe"
-    deno.touch()
-    yt_dlp = tmp_path / "yt-dlp.exe"
-    yt_dlp.touch()
-    ffmpeg = tmp_path / "ffmpeg.exe"
-    ffprobe = tmp_path / "ffprobe.exe"
-    ffmpeg.touch()
-    ffprobe.touch()
-    winget = tmp_path / "winget.exe"
-    winget.touch()
-    paths = {
-        "winget": str(winget),
-        "yt-dlp": str(yt_dlp),
-        "ffmpeg": str(ffmpeg),
-        "ffprobe": str(ffprobe),
-        "deno": str(deno),
-    }
-
-    def respond(spec: ProcessSpec) -> tuple[int, str]:
-        if spec.program == str(deno) and spec.arguments == ("--version",):
-            return 0, "deno 2.9.3 (stable, release, x86_64-pc-windows-msvc)"
-        if spec.arguments[:4] == ("list", "-e", "--id", "DenoLand.Deno"):
-            return 0, "Deno  DenoLand.Deno  2.9.3  winget"
-        if spec.arguments[:4] == ("show", "-e", "--id", "DenoLand.Deno"):
-            return 0, "版本: 2.9.3"
-        if spec.arguments == ("--version",):
-            return 0, "2026.07.18"
-        if spec.arguments == ("-version",):
-            return 0, "ffmpeg version 7.1.1"
-        if spec.arguments and spec.arguments[0] == "list":
-            return 1, "No installed package found matching input criteria."
-        raise AssertionError(spec)
-
-    manager = FakeProcessManager(respond)
+    deno = tmp_path / "deno.exe"
+    deno.write_bytes(b"system deno")
     service = ToolUpdateService(
         lambda: AppSettings(),
-        process_manager=manager,
-        path_resolver=lambda name: paths.get(name),
+        process_manager=FakeProcessManager(lambda _spec: (0, "")),
+        path_resolver=lambda name: str(deno) if name == "deno" else None,
     )
     service.detectAll()
-    wait_until(qapp, lambda: not service.busy)
-
     deno_info = next(item for item in service.tools if item["key"] == "deno")
-    assert deno_info["installSource"] == "winget"
-    assert deno_info["version"] == "2.9.3"
-    assert deno_info["latestVersion"] == "2.9.3"
-    assert deno_info["status"] == "up_to_date"
+    assert deno_info["source"] == "system_path"
+    assert deno_info["canUpdate"] is False
+    assert "系统工具" in deno_info["message"]
 
 
 def test_project_local_tools_never_enqueue_winget(
@@ -313,46 +270,22 @@ def test_running_media_task_blocks_component_update(qapp: QApplication) -> None:
     assert not manager.specs
 
 
-def test_winget_one_click_update_revalidates_deno_version(
-    qapp: QApplication, tmp_path: Path
-) -> None:
-    winget = tmp_path / "winget.exe"
+def test_system_tool_update_is_not_attempted(qapp: QApplication, tmp_path: Path) -> None:
     deno = tmp_path / "deno.exe"
-    winget.touch()
-    deno.touch()
-
-    def respond(spec: ProcessSpec) -> tuple[int, str]:
-        if spec.program == str(winget):
-            assert spec.arguments[:4] == (
-                "upgrade",
-                "-e",
-                "--id",
-                "DenoLand.Deno",
-            )
-            return 0, "Successfully installed"
-        if spec.program == str(deno):
-            return 0, "deno 2.9.4 (stable, release, x86_64-pc-windows-msvc)"
-        raise AssertionError(spec)
-
-    manager = FakeProcessManager(respond)
+    deno.write_bytes(b"system deno")
+    manager = FakeProcessManager(lambda _spec: (0, ""))
     service = ToolUpdateService(
         lambda: AppSettings(),
         process_manager=manager,
-        path_resolver=lambda name: str(winget) if name == "winget" else None,
+        path_resolver=lambda name: str(deno) if name == "deno" else None,
     )
+    service.detectAll()
     record = service._records["deno"]
-    record.path = str(deno)
-    record.version = "2.9.3"
-    record.latest_version = "2.9.4"
-    record.source = ToolInstallSource.WINGET
-    record.status = ToolUpdateStatus.UPDATE_AVAILABLE
-
+    assert record.resolved_source is not None
+    assert record.resolved_source.value == "system_path"
     service.updateTool("deno")
-    wait_until(qapp, lambda: not service.busy)
-
-    assert record.version == "2.9.4"
-    assert record.status is ToolUpdateStatus.UPDATE_SUCCESS
-    assert len(manager.specs) == 2
+    assert deno.read_bytes() == b"system deno"
+    assert not manager.specs
 
 
 def test_invalid_custom_path_falls_back_to_normal_path_lookup(tmp_path: Path) -> None:

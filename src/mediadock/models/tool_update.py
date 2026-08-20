@@ -76,28 +76,38 @@ class ToolInfo:
     message: str = ""
     progress: int = 0
     resolved_source: ToolSource | None = None
+    current_version: str = ""
+    available_version: str = ""
+    can_update: bool = False
+    update_reason: str = ""
+    update_button_label: str = "更新"
 
     def to_qml(self) -> dict[str, object]:
         source = self.resolved_source
+        current_version = self.current_version or self.version
+        available_version = self.available_version or self.latest_version
         return {
             "key": self.key,
             "name": self.name,
             "path": self.path,
             "secondaryPath": self.secondary_path,
             "secondaryVersion": self.secondary_version or "未知",
-            "version": self.version or "未知",
+            "version": current_version or "未知",
+            "currentVersion": current_version or "未知",
             "installSource": self.source.value,
             "installSourceLabel": _SOURCE_LABELS[self.source],
             "source": source.value if source is not None else "",
             "sourceLabel": _TOOL_SOURCE_LABELS.get(source, "来源未知"),
             "channel": self.channel,
-            "latestVersion": self.latest_version or "尚未检查",
+            "latestVersion": available_version or "尚未检查",
+            "availableVersion": available_version or "尚未检查",
             "status": self.status.value,
             "statusLabel": _STATUS_LABELS[self.status],
             "message": self.message,
+            "updateReason": self.update_reason or self.message,
             "progress": self.progress,
-            "canUpdate": self.source is ToolInstallSource.WINGET
-            and self.status is ToolUpdateStatus.UPDATE_AVAILABLE,
+            "canUpdate": bool(self.can_update),
+            "updateButtonLabel": self.update_button_label,
             "canOpenDirectory": bool(self.path),
         }
 
