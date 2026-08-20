@@ -26,7 +26,7 @@ from PySide6.QtWidgets import QApplication
 from mediadock.ui.backend import AppBackend
 from mediadock.core.command_builder import CommandBuilder
 from mediadock.core.tool_resolver import ToolSource
-from mediadock.models.enums import TaskKind, TaskStatus
+from mediadock.models.enums import SiteType, TaskKind, TaskStatus
 from mediadock.models.task import DownloadTask
 from mediadock.models.tool_update import ToolUpdateStatus
 
@@ -531,6 +531,27 @@ def test_failed_settings_validation_does_not_mutate_live_model(
     assert saved is False
     assert backend._settings_model.to_dict() == before
     backend.prepareExit()
+
+
+def test_save_settings_preserves_unset_bilibili_override_when_global_changes(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    try:
+        assert backend._settings_model.cookies.bilibili_mode is None
+        assert backend.saveSettings(
+            {
+                "youtubeCookie": "none",
+                # The dialog still contains the previously inherited Firefox
+                # value while the global setting is changed to none.
+                "bilibiliCookie": "firefox",
+            }
+        ) is True
+        model = backend._settings_service.load_model()
+        assert model.cookies.bilibili_mode is None
+        assert model.cookies.mode_for(SiteType.BILIBILI).value == "none"
+    finally:
+        backend.prepareExit()
 
 
 def test_failed_or_cancelled_analysis_clears_previous_metadata(

@@ -498,7 +498,7 @@ class AppBackend(QObject):
             "sleepMin": model.network.sleep_interval_min,
             "sleepMax": model.network.sleep_interval_max,
             "youtubeCookie": model.cookies.youtube_mode.value,
-            "bilibiliCookie": model.cookies.bilibili_mode.value,
+            "bilibiliCookie": model.cookies.mode_for(SiteType.BILIBILI).value,
             "genericCookie": model.cookies.generic_mode.value,
             "cookieFile": model.cookies.cookie_file,
             "ytDlpPath": model.advanced.yt_dlp_path,
@@ -1359,8 +1359,16 @@ class AppBackend(QObject):
             model.network.fragment_retries = max(0, int(changes.get("fragmentRetries", 10)))
             model.network.sleep_interval_min = max(0, int(changes.get("sleepMin", 8)))
             model.network.sleep_interval_max = max(model.network.sleep_interval_min, int(changes.get("sleepMax", 15)))
+            inherited_bilibili_before = model.cookies.bilibili_mode is None
+            effective_bilibili_before = model.cookies.mode_for(SiteType.BILIBILI)
             model.cookies.youtube_mode = CookieMode(str(changes.get("youtubeCookie", "firefox")))
-            model.cookies.bilibili_mode = CookieMode(str(changes.get("bilibiliCookie", "none")))
+            if "bilibiliCookie" in changes:
+                requested_bilibili = CookieMode(str(changes.get("bilibiliCookie", "none")))
+                if not (
+                    inherited_bilibili_before
+                    and requested_bilibili is effective_bilibili_before
+                ):
+                    model.cookies.bilibili_mode = requested_bilibili
             model.cookies.generic_mode = CookieMode(str(changes.get("genericCookie", "none")))
             model.cookies.cookie_file = str(changes.get("cookieFile") or "")
             model.advanced.yt_dlp_path = str(changes.get("ytDlpPath") or "yt-dlp")

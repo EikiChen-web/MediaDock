@@ -49,13 +49,42 @@ def test_youtube_uses_proxy_and_firefox_cookie(settings: AppSettings) -> None:
     assert argument_value(command, "--max-sleep-interval") == "15"
 
 
-def test_bilibili_explicitly_bypasses_proxy_and_has_no_cookie(settings: AppSettings) -> None:
+def test_bilibili_inherits_global_cookie_by_default(settings: AppSettings) -> None:
     command = CommandBuilder(settings).build(BILIBILI_URL)
     proxy_index = command.index("--proxy")
     assert command[proxy_index + 1] == ""
+    assert argument_value(command, "--cookies-from-browser") == "firefox"
+    assert "--sleep-interval" not in command
+
+
+def test_bilibili_explicit_none_override_disables_inherited_cookie(
+    settings: AppSettings,
+) -> None:
+    settings.cookies.bilibili_mode = CookieMode.NONE
+    command = CommandBuilder(settings).build(BILIBILI_URL)
     assert "--cookies-from-browser" not in command
     assert "--cookies" not in command
-    assert "--sleep-interval" not in command
+
+
+def test_bilibili_unset_override_inherits_global_none(settings: AppSettings) -> None:
+    settings.cookies.youtube_mode = CookieMode.NONE
+    settings.cookies.bilibili_mode = None
+    command = CommandBuilder(settings).build(BILIBILI_URL)
+    assert "--cookies-from-browser" not in command
+    assert "--cookies" not in command
+
+
+def test_cookie_modes_do_not_cross_contaminate_sites(settings: AppSettings) -> None:
+    settings.cookies.bilibili_mode = CookieMode.FIREFOX
+    assert argument_value(
+        CommandBuilder(settings).build(BILIBILI_URL), "--cookies-from-browser"
+    ) == "firefox"
+    assert argument_value(
+        CommandBuilder(settings).build(YOUTUBE_URL), "--cookies-from-browser"
+    ) == "firefox"
+    tiktok = CommandBuilder(settings).build(TIKTOK_URL)
+    assert "--cookies-from-browser" not in tiktok
+    assert "--cookies" not in tiktok
 
 
 def test_bilibili_remains_direct_even_if_proxy_is_requested(settings: AppSettings) -> None:

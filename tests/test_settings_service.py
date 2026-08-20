@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from mediadock.models.enums import ContainerFormat, ProxyMode, QualityPreset
+from mediadock.models.enums import ContainerFormat, CookieMode, ProxyMode, QualityPreset, SiteType
 from mediadock.models.settings import AppSettings
 from mediadock.services.settings_service import DEFAULT_SETTINGS, SettingsService
 
@@ -94,6 +94,40 @@ def test_typed_model_round_trip_and_flat_mapping(tmp_path) -> None:
     reloaded = SettingsService(service.path)
     assert reloaded.get("default_container") == "mp4"
     assert reloaded.get("future_setting") == 42
+
+
+def test_missing_bilibili_override_inherits_global_cookie(tmp_path) -> None:
+    path = tmp_path / "inherit.json"
+    service = SettingsService(path)
+    service.update(
+        {
+            "cookie_mode": "firefox",
+            "site_cookie_modes": {"youtube": "firefox"},
+        },
+        save=True,
+    )
+
+    model = service.load_model()
+    assert model.cookies.bilibili_mode is None
+    assert model.cookies.mode_for(SiteType.BILIBILI) is CookieMode.FIREFOX
+    assert "bilibili" not in service.get("site_cookie_modes")
+
+
+def test_explicit_bilibili_none_override_survives_round_trip(tmp_path) -> None:
+    path = tmp_path / "explicit-none.json"
+    service = SettingsService(path)
+    service.update(
+        {
+            "cookie_mode": "firefox",
+            "site_cookie_modes": {"bilibili": "none"},
+        },
+        save=True,
+    )
+
+    model = service.load_model()
+    assert model.cookies.bilibili_mode is CookieMode.NONE
+    assert model.cookies.mode_for(SiteType.BILIBILI) is CookieMode.NONE
+    assert service.get("site_cookie_modes.bilibili") == "none"
 
 
 def test_loads_nested_app_settings_json_as_flat_controller_data(tmp_path) -> None:

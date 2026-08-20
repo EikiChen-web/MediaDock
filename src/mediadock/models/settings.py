@@ -41,6 +41,17 @@ def _coerce_enum(enum_type: type, value: Any, default: Any) -> Any:
         return default
 
 
+def _coerce_optional_enum(enum_type: type, value: Any) -> Any:
+    """Coerce an explicitly persisted enum while preserving an omitted value."""
+
+    if value is None:
+        return None
+    try:
+        return enum_type(value)
+    except (TypeError, ValueError):
+        return None
+
+
 @dataclass
 class GeneralSettings:
     download_directory: str = r"G:\YouTube"
@@ -154,7 +165,10 @@ class NetworkSettings:
 @dataclass
 class CookieSettings:
     youtube_mode: CookieMode = CookieMode.FIREFOX
-    bilibili_mode: CookieMode = CookieMode.NONE
+    # ``None`` means that Bilibili has no site override and should inherit the
+    # global cookie mode (the historical ``cookie_mode``/YouTube setting).
+    # ``CookieMode.NONE`` remains a meaningful explicit opt-out.
+    bilibili_mode: CookieMode | None = None
     generic_mode: CookieMode = CookieMode.NONE
     cookie_file: str = ""
     site_modes: dict[str, str] = field(default_factory=dict)
@@ -167,7 +181,7 @@ class CookieSettings:
         if site is SiteType.YOUTUBE:
             return self.youtube_mode
         if site is SiteType.BILIBILI:
-            return self.bilibili_mode
+            return self.youtube_mode if self.bilibili_mode is None else self.bilibili_mode
         return self.generic_mode
 
     @classmethod
@@ -183,8 +197,8 @@ class CookieSettings:
             youtube_mode=_coerce_enum(
                 CookieMode, data.get("youtube_mode"), defaults.youtube_mode
             ),
-            bilibili_mode=_coerce_enum(
-                CookieMode, data.get("bilibili_mode"), defaults.bilibili_mode
+            bilibili_mode=_coerce_optional_enum(
+                CookieMode, data.get("bilibili_mode")
             ),
             generic_mode=_coerce_enum(
                 CookieMode, data.get("generic_mode"), defaults.generic_mode

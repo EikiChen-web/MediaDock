@@ -63,11 +63,13 @@ def _model_defaults_as_flat() -> dict[str, Any]:
     }
     cookies = nested["cookies"]
     flat["cookie_mode"] = cookies["youtube_mode"]
-    flat["site_cookie_modes"] = {
+    site_cookie_modes = {
         "youtube": cookies["youtube_mode"],
-        "bilibili": cookies["bilibili_mode"],
         "generic": cookies["generic_mode"],
     }
+    if cookies.get("bilibili_mode") is not None:
+        site_cookie_modes["bilibili"] = cookies["bilibili_mode"]
+    flat["site_cookie_modes"] = site_cookie_modes
     flat["schema_version"] = nested.get("schema_version", 1)
     # AppSettings currently has no dedicated fields for these UI/runtime hints.
     # Keeping them as extensions preserves forwards/backwards compatibility.
@@ -122,9 +124,10 @@ def _nested_payload_to_flat(payload: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(cookies, Mapping):
         site_modes = {
             "youtube": cookies.get("youtube_mode", "firefox"),
-            "bilibili": cookies.get("bilibili_mode", "none"),
             "generic": cookies.get("generic_mode", "none"),
         }
+        if cookies.get("bilibili_mode") is not None:
+            site_modes["bilibili"] = cookies["bilibili_mode"]
         flat["site_cookie_modes"] = site_modes
         flat["cookie_mode"] = site_modes["youtube"]
 
@@ -163,9 +166,8 @@ def _flat_payload_to_nested(payload: Mapping[str, Any]) -> dict[str, Any]:
     nested["cookies"]["youtube_mode"] = deepcopy(
         site_modes.get("youtube", payload.get("cookie_mode", "firefox"))
     )
-    nested["cookies"]["bilibili_mode"] = deepcopy(
-        site_modes.get("bilibili", "none")
-    )
+    if "bilibili" in site_modes:
+        nested["cookies"]["bilibili_mode"] = deepcopy(site_modes["bilibili"])
     nested["cookies"]["generic_mode"] = deepcopy(
         site_modes.get("generic", "none")
     )

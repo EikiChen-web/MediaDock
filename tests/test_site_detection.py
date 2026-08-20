@@ -79,11 +79,11 @@ def test_youtube_default_policy_requires_proxy_and_firefox_cookie() -> None:
     assert policy.cookie_mode is CookieMode.FIREFOX
 
 
-def test_bilibili_default_policy_is_direct_without_cookie() -> None:
+def test_bilibili_default_policy_inherits_global_cookie() -> None:
     policy = BilibiliAdapter().policy(AppSettings(), "www.bilibili.com")
     assert policy.proxy_mode is ProxyMode.DIRECT
     assert policy.proxy_url == ""
-    assert policy.cookie_mode is CookieMode.NONE
+    assert policy.cookie_mode is CookieMode.FIREFOX
 
 
 def test_tiktok_keeps_generic_route_and_cookie_policy() -> None:
