@@ -378,6 +378,17 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
     ]
 
 
+def test_main_footer_omits_total_speed_and_keeps_activity_and_disk_bindings() -> None:
+    main_qml = (
+        Path(__file__).parents[1] / "src" / "mediadock" / "qml" / "Main.qml"
+    ).read_text(encoding="utf-8")
+
+    assert "总速度" not in main_qml
+    assert "backend.totalSpeed" not in main_qml
+    assert "backend.activeCount" in main_qml
+    assert "backend.diskFreeText" in main_qml
+
+
 def test_tool_updates_page_layout_scrolls_at_small_size_and_stays_stable(
     qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

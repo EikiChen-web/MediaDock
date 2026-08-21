@@ -490,7 +490,6 @@ ApplicationWindow {
                 Text { text: "失败 " + backend.failedCount; color: backend.failedCount > 0 ? theme.danger : theme.muted; font.pixelSize: 11 }
                 Item { Layout.fillWidth: true }
                 Text { text: backend.statusMessage || "就绪"; color: theme.muted; font.pixelSize: 11; elide: Text.ElideRight; Layout.maximumWidth: 500 }
-                Text { text: "总速度  " + (backend.totalSpeed || "0 B/s"); color: theme.text; font.pixelSize: 11; font.weight: Font.DemiBold }
             }
         }
     }
