@@ -17,7 +17,16 @@ from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlsplit, urlunsplit
 
-from PySide6.QtCore import QCoreApplication, QObject, Property, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import (
+    QCoreApplication,
+    QFileSystemWatcher,
+    QObject,
+    Property,
+    QTimer,
+    QUrl,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import QClipboard, QDesktopServices, QGuiApplication, QIcon, QPalette
 from PySide6.QtWidgets import QFileDialog, QSystemTrayIcon
 
@@ -251,7 +260,12 @@ class AppBackend(QObject):
         self._coordinator.logLine.connect(self._download_log)
         self._queue.subscribe(lambda event, task: self.queueEvent.emit(event, task))
         self.queueEvent.connect(self._apply_queue_event)
-        self._task_model = TaskListModel(self._queue.tasks, self)
+        self._task_model = TaskListModel(
+            [self._task_with_file_state(task) for task in self._queue.tasks], self
+        )
+        self._task_file_watcher = QFileSystemWatcher(self)
+        self._task_file_watcher.fileChanged.connect(self._task_file_changed)
+        self._task_file_watcher.directoryChanged.connect(self._task_file_changed)
 
         self._analyzer = MediaAnalyzer(
             self._current_settings().advanced.yt_dlp_path,
@@ -304,6 +318,7 @@ class AppBackend(QObject):
         self._tool_status_text = "尚未完成工具检测"
         self._disk_free_text = "磁盘容量待检测"
         self._refresh_current_disk_free()
+        self._refresh_task_file_watches()
         self._network_status = "网络检测中"
         self._status_message = "就绪"
         self._exit_prepared = False
@@ -360,10 +375,57 @@ class AppBackend(QObject):
         )
         return model
 
+    @staticmethod
+    def _task_file_exists(task: Mapping[str, Any]) -> bool:
+        if str(task.get("status") or "") != "completed":
+            return True
+        raw_path = str(task.get("final_filepath") or task.get("final_file_path") or "").strip()
+        if not raw_path or "\x00" in raw_path:
+            return False
+        try:
+            return Path(raw_path).expanduser().is_file()
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return False
+
+    def _task_with_file_state(self, task: Mapping[str, Any]) -> dict[str, Any]:
+        enriched = dict(task)
+        enriched["file_exists"] = self._task_file_exists(enriched)
+        return enriched
+
     def _refresh_current_disk_free(self) -> None:
         self._disk_free_text = (
             f"剩余 {SystemDiagnostics.free_space_text(self._current_download_directory)}"
         )
+
+    def _refresh_task_file_watches(self) -> None:
+        desired: set[str] = set()
+        for task in self._queue.tasks:
+            if str(task.get("status") or "") != "completed":
+                continue
+            raw_path = str(task.get("final_filepath") or task.get("final_file_path") or "").strip()
+            if not raw_path or "\x00" in raw_path:
+                continue
+            try:
+                path = Path(raw_path).expanduser()
+                if path.is_file():
+                    desired.add(str(path.resolve()))
+                parent = path.parent
+                while not parent.is_dir() and parent != parent.parent:
+                    parent = parent.parent
+                if parent.is_dir():
+                    desired.add(str(parent.resolve()))
+            except (OSError, RuntimeError, TypeError, ValueError):
+                continue
+        current = set(self._task_file_watcher.files()) | set(self._task_file_watcher.directories())
+        removed = current - desired
+        added = desired - current
+        if removed:
+            self._task_file_watcher.removePaths(list(removed))
+        if added:
+            self._task_file_watcher.addPaths(list(added))
+
+    def _task_file_changed(self, _path: str) -> None:
+        self.refreshTaskFileStates()
 
     @Property(QObject, constant=True)
     def taskModel(self) -> QObject:
@@ -513,7 +575,10 @@ class AppBackend(QObject):
 
     @Slot()
     def uiReady(self) -> None:
-        self._task_model.reset_tasks(self._queue.tasks)
+        self._task_model.reset_tasks(
+            [self._task_with_file_state(task) for task in self._queue.tasks]
+        )
+        self._refresh_task_file_watches()
         for task in self._queue.tasks:
             self._request_task_thumbnail(task)
         # Let the first window paint before launching local tool probes.  The
@@ -1155,6 +1220,10 @@ class AppBackend(QObject):
                 },
             )
             snapshot = self._queue.enqueue(task, start=bool(immediate))
+            started_task = self._queue.get_task(str(snapshot.get("id") or ""))
+            if immediate and str((started_task or {}).get("status") or "") == "failed":
+                self.stateChanged.emit()
+                return
             action = "已开始调度" if immediate else "已加入队列"
             self._status_message = f"{action}：{snapshot.get('title') or hostname}"
             self.toastRequested.emit(self._status_message, "info")
@@ -1249,10 +1318,20 @@ class AppBackend(QObject):
                 kind=source.get("kind"),
                 total_items=source.get("total_items"),
                 resolution=str(source.get("resolution") or ""),
-                output_path=str(source.get("output_path") or self.downloadDirectory),
+                # A redownload inherits the media/download parameters, but its
+                # destination is the live directory shown on the main page.
+                # The completed task's output_path is historical state and must
+                # not silently override the user's current destination.
+                output_path=str(
+                    self._current_download_directory or self.downloadDirectory
+                ),
                 raw_options=copied_options,
             )
             snapshot = self._queue.enqueue(task, start=True)
+            started_task = self._queue.get_task(str(snapshot.get("id") or ""))
+            if str((started_task or {}).get("status") or "") == "failed":
+                self.stateChanged.emit()
+                return
         except (TypeError, ValueError, OSError) as exc:
             self._status_message = f"无法重新下载：{exc}"
             self._log.append(str(exc), level="error", source="队列")
@@ -1292,8 +1371,9 @@ class AppBackend(QObject):
         final_file = Path(
             str(task.get("final_filepath") or task.get("final_file_path") or "")
         ).expanduser()
-        if not final_file.is_file():
-            self.toastRequested.emit("最终文件不存在或尚未生成", "warning")
+        file_exists = final_file.is_file()
+        self.refreshTaskFileStates()
+        if not file_exists:
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(final_file)))
 
@@ -1316,13 +1396,15 @@ class AppBackend(QObject):
         self.stateChanged.emit()
 
     def _apply_queue_event(self, event: str, task: dict[str, Any]) -> None:
-        self._task_model.apply_event(event, task)
+        self._task_model.apply_event(event, self._task_with_file_state(task))
         if event == "removed":
             task_id = str(task.get("id") or "")
             for waiting in self._thumbnail_task_ids.values():
                 waiting.discard(task_id)
         else:
             self._request_task_thumbnail(task)
+        if event in {"removed", "completed", "skipped"}:
+            self._refresh_task_file_watches()
         if event == "waiting_network":
             self._status_message = "代理不可用：YouTube 任务正在等待网络"
         elif event == "completed":
@@ -1352,6 +1434,13 @@ class AppBackend(QObject):
             self._settings_model.general.keep_awake
             and int(self._queue.summary()["active"]) > 0
         )
+        self.stateChanged.emit()
+
+    @Slot()
+    def refreshTaskFileStates(self) -> None:
+        for task in self._queue.tasks:
+            self._task_model.apply_event("file_state", self._task_with_file_state(task))
+        self._refresh_task_file_watches()
         self.stateChanged.emit()
 
     def _request_task_thumbnail(self, task: dict[str, Any]) -> None:
@@ -1491,7 +1580,15 @@ class AppBackend(QObject):
 
     @Slot(str)
     def openDirectory(self, raw_path: str) -> None:
-        path = Path(raw_path).expanduser()
+        text = str(raw_path or "").strip()
+        if not text or "\x00" in text:
+            self.toastRequested.emit("目录不存在，请先在设置中选择有效路径", "warning")
+            return
+        try:
+            path = Path(text).expanduser()
+        except (OSError, RuntimeError, TypeError, ValueError):
+            self.toastRequested.emit("目录不存在，请先在设置中选择有效路径", "warning")
+            return
         if path.is_file() or (not path.is_dir() and path.suffix):
             path = path.parent
         if not path.is_dir():

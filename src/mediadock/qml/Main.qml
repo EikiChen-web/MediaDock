@@ -397,6 +397,7 @@ ApplicationWindow {
                                 thumbnailUrl: model.thumbnailUrl
                                 expectedFilename: model.expectedFilename
                                 finalFilepath: model.finalFilepath
+                                fileExists: model.fileExists
                                 currentItem: model.currentItem
                                 totalItems: model.totalItems
                                 errorMessage: model.errorMessage

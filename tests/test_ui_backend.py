@@ -157,7 +157,11 @@ def test_redownload_creates_forced_copy_without_mutating_terminal_task(
     status: TaskStatus,
 ) -> None:
     backend = make_backend(tmp_path, monkeypatch)
-    output_directory = tmp_path / "下载目录"
+    old_output_directory = tmp_path / "旧下载目录"
+    current_output_directory = tmp_path / "当前下载目录"
+    old_output_directory.mkdir()
+    current_output_directory.mkdir()
+    backend.setCurrentDownloadDirectory(str(current_output_directory))
     original_options = {
         "archive_enabled": True,
         "archive_path": str(tmp_path / "archives" / "archive_youtube.txt"),
@@ -181,9 +185,9 @@ def test_redownload_creates_forced_copy_without_mutating_terminal_task(
             kind=TaskKind.SINGLE,
             total_items=1,
             resolution="2160p",
-            output_path=str(output_directory),
-            final_filepath=str(output_directory / "old.mkv"),
-            expected_filename=str(output_directory / "old.part"),
+            output_path=str(old_output_directory),
+            final_filepath=str(old_output_directory / "old.mkv"),
+            expected_filename=str(old_output_directory / "old.part"),
             status=status,
             raw_options=original_options,
         )
@@ -213,12 +217,13 @@ def test_redownload_creates_forced_copy_without_mutating_terminal_task(
         "container",
         "proxy_mode",
         "cookie_mode",
-        "output_path",
         "kind",
         "total_items",
         "resolution",
     ):
         assert redownload[key] == original[key]
+    assert original["output_path"] == str(old_output_directory)
+    assert redownload["output_path"] == str(current_output_directory)
     assert redownload["raw_options"]["metadata"] == original_options["metadata"]
     assert redownload["raw_options"]["force_redownload"] is True
     assert redownload["final_filepath"] == ""
@@ -227,9 +232,155 @@ def test_redownload_creates_forced_copy_without_mutating_terminal_task(
     command = CommandBuilder(backend._current_settings()).build(
         DownloadTask.from_dict(redownload)
     )
+    output_argument = command[command.index("-P") + 1]
+    assert output_argument == str(current_output_directory)
     assert "--no-download-archive" in command
     assert "--download-archive" not in command
     backend.prepareExit()
+
+
+def test_redownload_start_failure_keeps_error_toast_visible(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    try:
+        old_output_directory = tmp_path / "旧下载目录"
+        old_output_directory.mkdir()
+        blocking_file = tmp_path / "current-download-path-is-a-file"
+        blocking_file.touch()
+        backend.setCurrentDownloadDirectory(str(blocking_file / "downloads"))
+        backend._queue.enqueue(
+            DownloadTask(
+                id="terminal-redownload-start-failure",
+                url="https://example.com/redownload-start-failure",
+                site=SiteType.GENERIC,
+                title="重新下载目录失败",
+                output_path=str(old_output_directory),
+                status=TaskStatus.COMPLETED,
+            )
+        )
+        toasts: list[tuple[str, str]] = []
+        backend.toastRequested.connect(lambda message, kind: toasts.append((message, kind)))
+
+        backend.redownloadTask("terminal-redownload-start-failure")
+
+        copy = backend._queue.tasks[-1]
+        assert copy["id"] != "terminal-redownload-start-failure"
+        assert copy["status"] == "failed"
+        assert toasts and toasts[-1][1] == "error"
+        assert all(kind != "info" for _message, kind in toasts)
+        assert backend.statusMessage == toasts[-1][0]
+    finally:
+        backend.prepareExit()
+
+
+def test_redownload_keeps_distinct_qml_delegate_identity_and_progress(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mediadock.app import dispose_qml_engine
+
+    def delegate_for(item: QObject) -> QObject | None:
+        current: QObject | None = item
+        while current is not None:
+            if current.property("taskId") is not None:
+                return current
+            current = current.parent()
+        return None
+
+    def visual_items(item: QObject) -> list[QObject]:
+        items = [item]
+        for child in item.childItems():  # type: ignore[attr-defined]
+            items.extend(visual_items(child))
+        return items
+
+    backend = make_backend(tmp_path, monkeypatch)
+    engine = QQmlApplicationEngine()
+    engine.setInitialProperties({"backend": backend})
+    qml = Path(__file__).parents[1] / "src" / "mediadock" / "qml" / "Main.qml"
+    old_id = "qml-redownload-old"
+    try:
+        backend._queue.enqueue(
+            DownloadTask(
+                id=old_id,
+                url="https://example.com/qml-redownload",
+                media_title="旧任务",
+                status=TaskStatus.COMPLETED,
+                progress=100.0,
+            )
+        )
+        backend._coordinator.start_task = lambda _task: True  # type: ignore[method-assign]
+        engine.load(QUrl.fromLocalFile(str(qml)))
+        settle_qt_events(qapp)
+
+        list_views = [
+            item
+            for item in visual_items(engine.rootObjects()[0].property("contentItem"))
+            if item.property("reuseItems") is not None
+        ]
+        assert len(list_views) == 1
+        list_views[0].setProperty("reuseItems", True)
+
+        old_delegate = next(
+            delegate
+            for delegate in (
+                delegate_for(item)
+                for item in visual_items(engine.rootObjects()[0].property("contentItem"))
+                if item.objectName() == "taskMediaTitle"
+            )
+            if delegate is not None and str(delegate.property("taskId")) == old_id
+        )
+        redownload_button = next(
+            item
+            for item in visual_items(old_delegate)
+            if item.objectName() == "taskRedownloadButton"
+        )
+        redownload_button.click()
+        settle_qt_events(qapp)
+        new_id = next(
+            str(task["id"])
+            for task in backend._queue.tasks
+            if str(task["id"]) != old_id
+        )
+        delegates_after_insert: dict[str, QObject] = {}
+        for title in visual_items(engine.rootObjects()[0].property("contentItem")):
+            if title.objectName() != "taskMediaTitle":
+                continue
+            delegate = delegate_for(title)
+            if delegate is not None:
+                delegates_after_insert[str(delegate.property("taskId"))] = delegate
+        assert set(delegates_after_insert) == {old_id, new_id}
+        assert float(delegates_after_insert[old_id].property("progress")) == pytest.approx(100.0)
+        assert float(delegates_after_insert[new_id].property("progress")) == pytest.approx(0.0)
+        backend._queue.update_progress(new_id, progress=37.0)
+        settle_qt_events(qapp)
+
+        visual_root = engine.rootObjects()[0].property("contentItem")
+        delegates: dict[str, QObject] = {}
+        for title in visual_items(visual_root):
+            if title.objectName() != "taskMediaTitle":
+                continue
+            delegate = delegate_for(title)
+            if delegate is not None:
+                delegates[str(delegate.property("taskId"))] = delegate
+
+        assert set(delegates) == {old_id, new_id}
+        assert float(delegates[new_id].property("y")) < float(
+            delegates[old_id].property("y")
+        )
+        assert float(delegates[old_id].property("progress")) == pytest.approx(100.0)
+        assert float(delegates[new_id].property("progress")) == pytest.approx(37.0)
+        assert str(delegates[new_id].property("status")) == "downloading"
+        for task_id, expected in ((old_id, 100.0), (new_id, 37.0)):
+            progress_bars = [
+                item
+                for item in visual_items(delegates[task_id])
+                if item.property("from") == 0 and item.property("to") == 100
+            ]
+            assert len(progress_bars) == 1
+            assert float(progress_bars[0].property("value")) == pytest.approx(expected)
+    finally:
+        backend.prepareExit()
+        dispose_qml_engine(engine)
 
 
 def test_open_task_file_and_folder_use_exact_final_filepath(
@@ -270,6 +421,42 @@ def test_open_task_file_and_folder_use_exact_final_filepath(
     assert guessed_file not in [Path(url.toLocalFile()) for url in opened]
     backend.prepareExit()
 
+
+def test_completed_task_file_state_refreshes_without_persisting(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    present = tmp_path / "present.mkv"
+    missing = tmp_path / "missing.mkv"
+    present.write_bytes(b"present")
+    try:
+        backend._queue.enqueue(
+            DownloadTask(
+                id="present-file",
+                url="https://example.com/present",
+                status=TaskStatus.COMPLETED,
+                final_filepath=str(present),
+            )
+        )
+        backend._queue.enqueue(
+            DownloadTask(
+                id="missing-file",
+                url="https://example.com/missing",
+                status=TaskStatus.COMPLETED,
+                final_filepath=str(missing),
+            )
+        )
+        qapp.processEvents()
+        assert backend.taskModel.task("present-file")["file_exists"] is True
+        assert backend.taskModel.task("missing-file")["file_exists"] is False
+        assert "file_exists" not in backend._queue.get_task("present-file")
+
+        missing.write_bytes(b"restored")
+        backend.refreshTaskFileStates()
+        assert backend.taskModel.task("present-file")["file_exists"] is True
+        assert backend.taskModel.task("missing-file")["file_exists"] is True
+    finally:
+        backend.prepareExit()
 
 def test_qml_scene_loads_and_renders_a_task_delegate(
     qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -343,6 +530,7 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
         placeholder_item = find_visual(visual_root, "taskThumbnailPlaceholder")
         open_file_button = find_visual(visual_root, "taskOpenFileButton")
         redownload_button = find_visual(visual_root, "taskRedownloadButton")
+        missing_warning = find_visual(visual_root, "taskFileMissingWarning")
         assert title_item is not None
         assert title_item.property("text") == "yt-dlp 返回的视频真实标题"
         assert filename_item is not None
@@ -353,7 +541,10 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
         )
         assert placeholder_item is not None and placeholder_item.property("visible")
         assert open_file_button is not None and open_file_button.property("visible")
+        assert not bool(open_file_button.property("enabled"))
         assert redownload_button is not None and redownload_button.property("visible")
+        assert redownload_button.property("enabled")
+        assert missing_warning is not None and missing_warning.property("visible")
         backend.prepareExit()
         dispose_qml_engine(engine)
         qapp.processEvents()

@@ -110,7 +110,10 @@ class SystemDiagnostics(QObject):
     @staticmethod
     def _directory_status(raw_path: str) -> tuple[bool, str]:
         try:
-            path = Path(raw_path).expanduser()
+            text = str(raw_path or "").strip()
+            if not text or "\x00" in text:
+                return False, "未知"
+            path = Path(text).expanduser()
         except (OSError, RuntimeError, TypeError, ValueError):
             return False, "未知"
         if not path.is_dir():

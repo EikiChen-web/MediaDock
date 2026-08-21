@@ -223,6 +223,44 @@ def test_current_path_is_capacity_source_and_refreshes_for_manual_and_browse_cha
         backend.prepareExit()
 
 
+def test_unavailable_current_directory_uses_toast_for_open_and_failed_event(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = make_backend(tmp_path, monkeypatch)
+    blocking_file = tmp_path / "download-path-is-a-file"
+    blocking_file.touch()
+    unavailable = blocking_file / "downloads"
+    backend.setCurrentDownloadDirectory(str(unavailable))
+    toasts: list[tuple[str, str]] = []
+    backend.toastRequested.connect(lambda message, kind: toasts.append((message, kind)))
+    try:
+        backend.openDirectory("")
+        backend.openDirectory(backend.currentDownloadDirectory)
+        assert toasts == [
+            ("目录不存在，请先在设置中选择有效路径", "warning"),
+            ("目录不存在，请先在设置中选择有效路径", "warning")
+        ]
+
+        toast_count = len(toasts)
+        backend.addDownload(
+            "https://example.com/directory-failure",
+            True,
+            "原始最高",
+            "MKV",
+            backend.currentDownloadDirectory,
+            False,
+            "direct",
+            "",
+        )
+        start_toasts = toasts[toast_count:]
+        assert backend._queue.tasks[-1]["status"] == "failed"
+        assert start_toasts and start_toasts[-1][1] == "error"
+        assert all(kind != "info" for _message, kind in start_toasts)
+        assert backend.statusMessage == start_toasts[-1][0]
+    finally:
+        backend.prepareExit()
+
+
 def test_main_qml_refreshes_capacity_from_current_path_field() -> None:
     qml = (
         Path(__file__).parents[1] / "src" / "mediadock" / "qml" / "Main.qml"
@@ -231,3 +269,8 @@ def test_main_qml_refreshes_capacity_from_current_path_field() -> None:
     assert 'objectName: "mainDownloadDirectoryField"' in qml
     assert "text: backend.currentDownloadDirectory" in qml
     assert "onTextChanged: backend.setCurrentDownloadDirectory(text)" in qml
+    assert "backend.chooseDownloadDirectory(pathField.text)" in qml
+    assert "if (chosen) pathField.text = chosen" in qml
+    assert "backend.openDirectory(pathField.text)" in qml
+    assert "downloadDirectoryAvailable" not in qml
+    assert "downloadDirectoryWarning" not in qml
