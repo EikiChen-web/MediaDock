@@ -220,6 +220,8 @@ class TaskQueue:
             "cookie_mode": str(
                 cookie_mode if cookie_mode is not None else "default"
             ).lower(),
+            "playlist_id": str(source.get("playlist_id") or ""),
+            "playlist_index": source.get("playlist_index"),
             "created_at": source.get("created_at") or now,
             "updated_at": source.get("updated_at") or now,
             "error_code": source.get("error_code"),

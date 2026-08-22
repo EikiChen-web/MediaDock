@@ -40,6 +40,7 @@ from .progress_parser import (
     parse_progress_line,
     sanitize_log_line,
 )
+from .playlist import canonical_single_video_url, normalize_playlist_payload
 
 __all__ = [
     "AFTER_PREFIX",
@@ -74,10 +75,12 @@ __all__ = [
     "ProgressParser",
     "ProgressSnapshot",
     "build_analysis_arguments",
+    "canonical_single_video_url",
     "check_proxy_port",
     "classify_error",
     "is_proxy_available",
     "normalize_analysis_payload",
+    "normalize_playlist_payload",
     "parse_info_line",
     "parse_progress_line",
     "sanitize_log_line",

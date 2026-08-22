@@ -658,6 +658,48 @@ class CommandBuilder:
     def build_analysis_args(self, url: str, **options: Any) -> list[str]:
         return self.build_analysis_process_command(url, **options).args
 
+    def build_playlist_analysis_process_command(
+        self,
+        url: str,
+        *,
+        site: SiteType | str | None = None,
+    ) -> ProcessCommand:
+        """Build the explicit, flat playlist-discovery command.
+
+        A video URL containing ``list=`` remains current-video by default in
+        :meth:`build_analysis_process_command`.  This named entry point is the
+        only caller that declares playlist intent and therefore deliberately
+        omits ``--no-playlist``.  The auth-check opt-out is scoped to this
+        cheap public/RD discovery command; it is not part of normal analysis
+        or download commands.
+        """
+
+        resolved_site = self._resolve_site(url, site)
+        if resolved_site is not SiteType.YOUTUBE:
+            raise ValueError("Playlist Inspector 只支持 YouTube 播放列表")
+        info = inspect_youtube_url(url)
+        if not info.has_playlist:
+            raise ValueError("URL 中没有 YouTube playlist 标识")
+        command = self.build_analysis_process_command(
+            url,
+            site=resolved_site,
+            flat_playlist=True,
+            download_scope=DownloadScope.PLAYLIST,
+        )
+        arguments = list(command.arguments)
+        separator = arguments.index("--")
+        arguments[separator:separator] = [
+            "--extractor-args",
+            "youtubetab:skip=authcheck",
+        ]
+        return replace(command, arguments=tuple(arguments))
+
+    def build_playlist_analysis_command(self, url: str, **options: Any) -> list[str]:
+        return self.build_playlist_analysis_process_command(url, **options).as_list()
+
+    def build_playlist_analysis_args(self, url: str, **options: Any) -> list[str]:
+        return self.build_playlist_analysis_process_command(url, **options).args
+
 
 def argument_value(command: Sequence[str], option: str) -> str:
     """Return an option's following value; useful in tests and diagnostics."""

@@ -24,6 +24,7 @@ from .settings import (
     Settings,
 )
 from .task import DownloadTask, Task
+from .playlist import PlaylistAnalysisResult, PlaylistEntry
 
 __all__ = [
     "AdvancedSettings",
@@ -47,4 +48,6 @@ __all__ = [
     "TaskKind",
     "TaskStatus",
     "Theme",
+    "PlaylistAnalysisResult",
+    "PlaylistEntry",
 ]

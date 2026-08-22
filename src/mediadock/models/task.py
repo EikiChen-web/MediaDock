@@ -63,6 +63,8 @@ class DownloadTask:
     cookie_mode: CookieMode | None = None
     cookie_file: str = ""
     kind: TaskKind = TaskKind.SINGLE
+    playlist_id: str = ""
+    playlist_index: int | None = None
     current_item: int | None = None
     total_items: int | None = None
     resolution: str = ""
@@ -85,6 +87,12 @@ class DownloadTask:
         self.proxy_mode = _enum_or_default(ProxyMode, self.proxy_mode, None)
         self.cookie_mode = _enum_or_default(CookieMode, self.cookie_mode, None)
         self.kind = _enum_or_default(TaskKind, self.kind, TaskKind.SINGLE)
+        self.playlist_id = str(self.playlist_id or "")
+        if self.playlist_index is not None:
+            try:
+                self.playlist_index = int(self.playlist_index)
+            except (TypeError, ValueError):
+                self.playlist_index = None
         self.progress = min(100.0, max(0.0, float(self.progress)))
         self.media_title = self.media_title or self.title
         self.title = self.title or self.media_title
@@ -129,6 +137,9 @@ class DownloadTask:
                 raw_options = {}
         if not isinstance(raw_options, dict):
             raw_options = {}
+        playlist_context = raw_options.get("playlist_context")
+        if not isinstance(playlist_context, Mapping):
+            playlist_context = {}
 
         known_fields = {
             "url": str(data.get("url", "")),
@@ -170,6 +181,15 @@ class DownloadTask:
             "kind": _enum_or_default(
                 TaskKind, data.get("kind"), TaskKind.SINGLE
             ),
+            "playlist_id": str(
+                data.get("playlist_id")
+                or raw_options.get("playlist_id")
+                or playlist_context.get("playlist_id")
+                or ""
+            ),
+            "playlist_index": data.get("playlist_index")
+            if data.get("playlist_index") is not None
+            else raw_options.get("playlist_index"),
             "current_item": data.get("current_item"),
             "total_items": data.get("total_items"),
             "resolution": str(data.get("resolution", "")),

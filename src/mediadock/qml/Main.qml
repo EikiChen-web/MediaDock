@@ -59,6 +59,9 @@ ApplicationWindow {
             urlField.text = text
             urlField.forceActiveFocus()
         }
+        function onPlaylistInspectorRequested() {
+            playlistInspector.open()
+        }
     }
 
     SettingsDialog {
@@ -83,6 +86,20 @@ ApplicationWindow {
             result: window.visibleAnalysisResult
             busy: backend.analysisBusy
         }
+    }
+
+    PlaylistInspector {
+        id: playlistInspector
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        backend: window.appBackend
+        theme: window.appTheme
+        qualityLabel: qualityCombo.currentText
+        containerLabel: containerCombo.currentText
+        directory: pathField.text
+        forceDirect: forceDirect.checked
+        genericRoute: routeCombo.values[routeCombo.currentIndex]
+        customFormat: customFormatField.text
     }
 
     Popup {
@@ -320,6 +337,14 @@ ApplicationWindow {
                             currentIndex: window.selectedDownloadScope === "playlist" ? 1 : 0
                             enabled: window.youtubeContext.hasVideo && window.youtubeContext.hasPlaylist
                             onActivated: window.selectedDownloadScope = values[currentIndex]
+                        }
+                        PrimaryButton {
+                            theme: window.appTheme
+                            compact: true
+                            text: "播放列表分析"
+                            visible: window.youtubeContext.hasPlaylist === true
+                            enabled: !backend.toolUpdateService.updating && !backend.playlistAnalysisBusy
+                            onClicked: backend.openPlaylistInspector(urlField.text)
                         }
                         Text {
                             id: mixWarning

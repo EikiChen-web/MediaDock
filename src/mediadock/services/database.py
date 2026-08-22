@@ -340,11 +340,25 @@ class Database:
         if not source.get("url"):
             raise ValueError("task.url is required")
 
-        raw_options = source.get("raw_options_json", source.get("raw_options", {}))
-        if not isinstance(raw_options, str):
-            raw_options = json.dumps(
-                raw_options or {}, ensure_ascii=False, default=_json_default
-            )
+        raw_options_value = source.get(
+            "raw_options_json", source.get("raw_options", {})
+        )
+        if isinstance(raw_options_value, str):
+            try:
+                raw_options_mapping = json.loads(raw_options_value)
+            except (TypeError, json.JSONDecodeError):
+                raw_options_mapping = {}
+        else:
+            raw_options_mapping = raw_options_value
+        if not isinstance(raw_options_mapping, Mapping):
+            raw_options_mapping = {}
+        raw_options_mapping = dict(raw_options_mapping)
+        for key in ("playlist_id", "playlist_index"):
+            if source.get(key) is not None:
+                raw_options_mapping.setdefault(key, source[key])
+        raw_options = json.dumps(
+            raw_options_mapping, ensure_ascii=False, default=_json_default
+        )
 
         defaults: dict[str, Any] = {
             "enqueue_seq": None,
@@ -434,6 +448,17 @@ class Database:
             result["raw_options"] = json.loads(result["raw_options_json"] or "{}")
         except (TypeError, json.JSONDecodeError):
             result["raw_options"] = {}
+        raw_options = result["raw_options"]
+        context = raw_options.get("playlist_context") if isinstance(raw_options, Mapping) else {}
+        if not isinstance(context, Mapping):
+            context = {}
+        if isinstance(raw_options, Mapping):
+            if raw_options.get("playlist_id") is not None:
+                result["playlist_id"] = str(raw_options.get("playlist_id") or "")
+            elif context.get("playlist_id") is not None:
+                result["playlist_id"] = str(context.get("playlist_id") or "")
+            if raw_options.get("playlist_index") is not None:
+                result["playlist_index"] = raw_options.get("playlist_index")
         return result
 
     def upsert_task(self, task: Mapping[str, Any] | Any) -> dict[str, Any]:

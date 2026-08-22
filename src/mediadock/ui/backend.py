@@ -38,6 +38,7 @@ from mediadock.core.command_builder import (
 )
 from mediadock.core.network_checker import NetworkChecker
 from mediadock.core.media_metadata import canonical_media_metadata
+from mediadock.core.playlist import canonical_single_video_url
 from mediadock.core.tool_resolver import ResolvedTool, ToolResolver
 from mediadock.models.enums import (
     ContainerFormat,
@@ -56,6 +57,7 @@ from mediadock.services.diagnostics import SystemDiagnostics
 from mediadock.services.download_coordinator import DownloadCoordinator
 from mediadock.services.log_service import LogBuffer
 from mediadock.services.notification_service import NotificationService
+from mediadock.services.playlist_analysis_service import PlaylistAnalysisService
 from mediadock.services.power_service import KeepAwakeService
 from mediadock.services.settings_service import SettingsService
 from mediadock.services.task_queue import TaskQueue
@@ -64,6 +66,7 @@ from mediadock.services.tool_update_service import ToolUpdateService
 from mediadock.sites import detect_site, inspect_youtube_url
 from mediadock.sites.base import hostname_from_url
 from mediadock.ui.task_model import TaskListModel, format_bytes
+from mediadock.ui.playlist_model import PlaylistEntryModel
 
 
 _QUALITY_FROM_LABEL = {
@@ -101,6 +104,14 @@ class _AnalysisRequest:
     identity: tuple[str, str]
     generation: int
     connectivity_test: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class _PlaylistRequest:
+    url: str
+    playlist_id: str
+    identity: tuple[str, str]
+    generation: int
 
 
 def _canonical_media_url(url: str, *, require_complete_host: bool) -> str:
@@ -194,6 +205,7 @@ class AppBackend(QObject):
     toastRequested = Signal(str, str)
     pasteReady = Signal(str)
     queueEvent = Signal(str, dict)
+    playlistInspectorRequested = Signal()
 
     def __init__(
         self,
@@ -277,6 +289,17 @@ class AppBackend(QObject):
         self._analyzer.analysisCancelled.connect(self._analysis_cancelled)
         self._analyzer.logLine.connect(lambda line: self._log.append(line, level="warning", source="分析"))
 
+        self._playlist_model = PlaylistEntryModel(self)
+        self._playlist_model.selectionChanged.connect(self.stateChanged.emit)
+        self._playlist_analyzer = PlaylistAnalysisService(parent=self)
+        self._playlist_analyzer.analysisStarted.connect(self._playlist_analysis_started)
+        self._playlist_analyzer.analysisCompleted.connect(self._playlist_analysis_completed)
+        self._playlist_analyzer.analysisFailed.connect(self._playlist_analysis_failed)
+        self._playlist_analyzer.analysisCancelled.connect(self._playlist_analysis_cancelled)
+        self._playlist_analyzer.logLine.connect(
+            lambda line: self._log.append(line, level="warning", source="播放列表分析")
+        )
+
         self._tool_updates = ToolUpdateService(
             lambda: AppSettings.from_dict(self._settings_model.to_dict()),
             busy_provider=self._media_tools_busy,
@@ -311,6 +334,13 @@ class AppBackend(QObject):
         self._last_successful_analysis_identity: tuple[str, str] | None = None
         self._analysis_thumbnail_source = ""
         self._thumbnail_task_ids: dict[str, set[str]] = {}
+        self._playlist_analysis_busy = False
+        self._playlist_result: dict[str, Any] = {}
+        self._playlist_generation = 0
+        self._playlist_desired_request: _PlaylistRequest | None = None
+        self._playlist_active_request: _PlaylistRequest | None = None
+        self._playlist_pending_request: _PlaylistRequest | None = None
+        self._playlist_inspector_open = False
         self._connectivity_test = ""
         self._proxy_available = False
         self._diagnostics_ok = False
@@ -432,6 +462,10 @@ class AppBackend(QObject):
         return self._task_model
 
     @Property(QObject, constant=True)
+    def playlistEntryModel(self) -> QObject:
+        return self._playlist_model
+
+    @Property(QObject, constant=True)
     def toolUpdateService(self) -> QObject:
         return self._tool_updates
 
@@ -470,6 +504,26 @@ class AppBackend(QObject):
     @Property(bool, notify=stateChanged)
     def analysisBusy(self) -> bool:
         return self._analysis_busy
+
+    @Property(bool, notify=stateChanged)
+    def playlistAnalysisBusy(self) -> bool:
+        return self._playlist_analysis_busy
+
+    @Property(bool, notify=stateChanged)
+    def playlistInspectorOpen(self) -> bool:
+        return self._playlist_inspector_open
+
+    @Property("QVariantMap", notify=stateChanged)
+    def playlistAnalysisResult(self) -> dict[str, Any]:
+        return dict(self._playlist_result)
+
+    @Property(int, notify=stateChanged)
+    def playlistTotalCount(self) -> int:
+        return int(self._playlist_result.get("total_entries") or 0)
+
+    @Property(int, notify=stateChanged)
+    def playlistSelectedCount(self) -> int:
+        return self._playlist_model.selectedCount
 
     @Property(int, constant=True)
     def autoAnalyzeDebounceMs(self) -> int:
@@ -590,7 +644,7 @@ class AppBackend(QObject):
         self.stateChanged.emit()
 
     def _media_tools_busy(self) -> bool:
-        if self._analyzer.is_running:
+        if self._analyzer.is_running or self._playlist_analyzer.is_running:
             return True
         return self._coordinator.has_active_processes
 
@@ -678,6 +732,209 @@ class AppBackend(QObject):
             "playlistId": info.playlist_id,
             "defaultScope": info.default_scope.value,
         }
+
+    def _build_playlist_request(self, url: str) -> _PlaylistRequest | None:
+        canonical_url = _canonical_media_url(url, require_complete_host=True)
+        if not canonical_url:
+            return None
+        try:
+            if detect_site(url) is not SiteType.YOUTUBE:
+                return None
+            info = inspect_youtube_url(url)
+        except (TypeError, ValueError):
+            return None
+        if not info.has_playlist:
+            return None
+        self._playlist_generation += 1
+        return _PlaylistRequest(
+            url=url,
+            playlist_id=info.playlist_id,
+            identity=(canonical_url, info.playlist_id),
+            generation=self._playlist_generation,
+        )
+
+    def _playlist_request_is_current(
+        self, request: _PlaylistRequest | None
+    ) -> bool:
+        desired = self._playlist_desired_request
+        return bool(
+            self._playlist_inspector_open
+            and request is not None
+            and desired is not None
+            and request.identity == desired.identity
+            and request.generation == desired.generation
+        )
+
+    @Slot(str)
+    def openPlaylistInspector(self, url: str) -> None:  # noqa: N802 - QML API
+        text = str(url or "").strip()
+        request = self._build_playlist_request(text)
+        if request is None:
+            self.toastRequested.emit(
+                "请输入包含 playlist 标识的 YouTube 链接后再打开 Playlist Inspector",
+                "warning",
+            )
+            return
+        if self._tool_updates.updating:
+            self.toastRequested.emit("媒体工具正在更新，请等待验证完成后再分析", "warning")
+            return
+
+        self._playlist_inspector_open = True
+        self._playlist_desired_request = request
+        self._playlist_pending_request = None
+        self._playlist_result = {}
+        self._playlist_model.clear()
+        self._playlist_analysis_busy = True
+        self._status_message = "正在读取播放列表条目…"
+        self.playlistInspectorRequested.emit()
+        self.stateChanged.emit()
+
+        if self._playlist_analyzer.is_running:
+            self._playlist_pending_request = request
+            self._playlist_analyzer.cancel()
+        else:
+            self._launch_playlist_analysis(request)
+
+    def _launch_playlist_analysis(self, request: _PlaylistRequest) -> None:
+        if not self._playlist_request_is_current(request):
+            return
+        if self._tool_updates.updating:
+            self._playlist_analysis_busy = False
+            self._status_message = "媒体工具正在更新，播放列表分析未启动"
+            self.stateChanged.emit()
+            return
+        try:
+            if self._settings_model.network.youtube_require_proxy and not self._proxy_available_now():
+                self._playlist_analysis_busy = False
+                self._status_message = "代理不可用：播放列表分析未启动"
+                self.toastRequested.emit(
+                    "代理不可用，YouTube 播放列表分析未启动", "warning"
+                )
+                self.stateChanged.emit()
+                return
+            command = CommandBuilder(
+                self._current_settings()
+            ).build_playlist_analysis_process_command(request.url)
+            self._playlist_analyzer.yt_dlp_path = command.program
+            self._playlist_active_request = request
+            self._playlist_analysis_busy = True
+            self._playlist_analyzer.analyze(
+                request.url, command=command, timeout_ms=90_000
+            )
+        except (TypeError, ValueError, OSError, RuntimeError) as exc:
+            self._playlist_active_request = None
+            self._playlist_analysis_busy = False
+            self._playlist_result = {}
+            self._playlist_model.clear()
+            self._status_message = f"无法开始播放列表分析：{exc}"
+            self._log.append(str(exc), level="warning", source="播放列表分析")
+            self.toastRequested.emit(self._status_message, "error")
+            self.stateChanged.emit()
+
+    def _launch_pending_playlist_analysis(self) -> None:
+        pending = self._playlist_pending_request
+        self._playlist_pending_request = None
+        if pending is not None and self._playlist_request_is_current(pending):
+            self._launch_playlist_analysis(pending)
+
+    def _playlist_analysis_started(self) -> None:
+        self._playlist_analysis_busy = True
+        self._status_message = "正在读取播放列表条目…"
+        self.stateChanged.emit()
+
+    def _playlist_analysis_completed(self, result: dict[str, Any]) -> None:
+        request = self._playlist_active_request
+        self._playlist_active_request = None
+        self._playlist_analysis_busy = False
+        if request is None:
+            return
+        if not self._playlist_request_is_current(request):
+            self._launch_pending_playlist_analysis()
+            return
+        self._playlist_result = dict(result or {})
+        self._playlist_model.set_result(self._playlist_result)
+        self._status_message = "播放列表分析完成"
+        self.stateChanged.emit()
+
+    def _playlist_analysis_failed(self, code: str, message: str, raw: str) -> None:
+        request = self._playlist_active_request
+        self._playlist_active_request = None
+        self._playlist_analysis_busy = False
+        if request is not None and not self._playlist_request_is_current(request):
+            if raw or message:
+                self._log.append(raw or message, level="warning", source="陈旧播放列表分析")
+            self._launch_pending_playlist_analysis()
+            return
+        if request is None:
+            return
+        self._playlist_result = {}
+        self._playlist_model.clear()
+        self._status_message = message
+        self._log.append(raw or message, level="error", source="播放列表分析")
+        self.toastRequested.emit(message, "error")
+        self.stateChanged.emit()
+
+    def _playlist_analysis_cancelled(self) -> None:
+        self._playlist_active_request = None
+        self._playlist_analysis_busy = False
+        if self._playlist_inspector_open:
+            self._launch_pending_playlist_analysis()
+        self.stateChanged.emit()
+
+    @Slot()
+    def cancelPlaylistAnalysis(self) -> None:  # noqa: N802 - QML API
+        self._playlist_generation += 1
+        self._playlist_desired_request = None
+        self._playlist_pending_request = None
+        if not self._playlist_analyzer.cancel():
+            self._playlist_analysis_busy = False
+        self._playlist_result = {}
+        self._playlist_model.clear()
+        self._status_message = "播放列表分析已取消"
+        self.stateChanged.emit()
+
+    @Slot()
+    def closePlaylistInspector(self) -> None:  # noqa: N802 - QML API
+        self._playlist_generation += 1
+        self._playlist_inspector_open = False
+        self._playlist_desired_request = None
+        self._playlist_pending_request = None
+        self._playlist_active_request = None
+        self._playlist_analysis_busy = False
+        self._playlist_result = {}
+        self._playlist_model.clear()
+        self._playlist_analyzer.cancel()
+        self.stateChanged.emit()
+
+    @Slot(str, bool)
+    def setPlaylistEntrySelected(self, row_key: str, selected: bool) -> None:  # noqa: N802
+        self._playlist_model.setSelected(row_key, selected)
+
+    @Slot()
+    def selectPlaylistAll(self) -> None:  # noqa: N802
+        self._playlist_model.selectAll()
+
+    @Slot()
+    def clearPlaylistSelection(self) -> None:  # noqa: N802
+        self._playlist_model.clearSelection()
+
+    @Slot()
+    def invertPlaylistSelection(self) -> None:  # noqa: N802
+        self._playlist_model.invertSelection()
+
+    @Slot(int, int)
+    def selectPlaylistRange(self, start: int, end: int) -> None:  # noqa: N802
+        self._playlist_model.selectRange(start, end)
+
+    @Slot(str)
+    def selectPlaylistRangeText(self, text: str) -> None:  # noqa: N802
+        import re
+
+        match = re.fullmatch(r"\s*(\d+)\s*[-~至]\s*(\d+)\s*", str(text or ""))
+        if match is None:
+            self.toastRequested.emit("范围格式示例：1 - 20", "warning")
+            return
+        self.selectPlaylistRange(int(match.group(1)), int(match.group(2)))
 
     @staticmethod
     def _youtube_download_scope(url: str, requested: str = "") -> DownloadScope:
@@ -1110,6 +1367,151 @@ class AppBackend(QObject):
             return False
         return bool(self._matching_analysis(url, effective_scope))
 
+    @Slot(bool, str, str, str, bool, str, str)
+    def enqueuePlaylistSelection(
+        self,
+        immediate: bool = False,
+        quality_label: str = "",
+        container_label: str = "",
+        directory: str = "",
+        force_direct: bool = False,
+        generic_route: str = "auto",
+        custom_format: str = "",
+    ) -> None:  # noqa: N802 - QML API
+        """Create independent normal tasks for the current Inspector selection."""
+
+        if not self._playlist_result:
+            self.toastRequested.emit("请先完成播放列表分析", "warning")
+            return
+        selected = self._playlist_model.selected_entries()
+        if not selected:
+            self.toastRequested.emit("请至少选择一个视频", "warning")
+            return
+
+        quality = _QUALITY_FROM_LABEL.get(
+            str(quality_label or self.defaultQuality), QualityPreset.ORIGINAL
+        )
+        container = _CONTAINER_FROM_LABEL.get(
+            str(container_label or self.defaultContainer).lower(), ContainerFormat.MKV
+        )
+        output_directory = str(
+            Path(str(directory or self._current_download_directory or self.downloadDirectory).strip()).expanduser()
+        )
+        settings = self._settings_model
+        playlist_id = str(self._playlist_result.get("playlist_id") or "")
+        playlist_context = {
+            "playlist_id": playlist_id,
+            "playlist_title": str(self._playlist_result.get("title") or ""),
+            "playlist_uploader": str(self._playlist_result.get("uploader") or ""),
+            "playlist_url": str(self._playlist_result.get("webpage_url") or ""),
+            "is_mix": bool(self._playlist_result.get("is_mix")),
+            "total_entries": int(self._playlist_result.get("total_entries") or 0),
+        }
+        prepared: list[tuple[DownloadTask, dict[str, Any]]] = []
+        skipped: list[str] = []
+
+        for entry in selected:
+            title = str(entry.get("title") or "未命名视频")
+            entry_url = canonical_single_video_url(
+                str(entry.get("media_id") or ""),
+                str(entry.get("webpage_url") or ""),
+            )
+            try:
+                playlist_index = int(entry.get("playlist_index") or 0)
+            except (TypeError, ValueError):
+                playlist_index = 0
+            if (
+                not entry_url
+                or not playlist_id
+                or playlist_index < 1
+                or str(entry.get("availability") or "")
+            ):
+                skipped.append(title)
+                continue
+
+            try:
+                metadata = canonical_media_metadata(
+                    entry, source_url=entry_url, site=SiteType.YOUTUBE.value
+                )
+                metadata.update(
+                    {"playlist_id": playlist_id, "playlist_index": playlist_index}
+                )
+                hostname = hostname_from_url(entry_url)
+                proxy_mode = (
+                    ProxyMode.DIRECT
+                    if force_direct
+                    else (
+                        ProxyMode.PROXY
+                        if settings.network.youtube_require_proxy
+                        else ProxyMode.AUTO
+                    )
+                )
+                raw_options = {
+                    "proxy_url": settings.network.youtube_proxy,
+                    "youtube_proxy_required": settings.network.youtube_require_proxy,
+                    "archive_enabled": settings.advanced.archive_enabled,
+                    "archive_path": settings.advanced.archive_path(SiteType.YOUTUBE),
+                    "custom_format": str(custom_format or "").strip(),
+                    "audio_format": (
+                        container.value
+                        if quality is QualityPreset.AUDIO_ONLY
+                        and container in {ContainerFormat.M4A, ContainerFormat.MP3}
+                        else None
+                    ),
+                    "download_scope": DownloadScope.CURRENT_VIDEO.value,
+                    "playlist_id": playlist_id,
+                    "playlist_index": playlist_index,
+                    "playlist_context": playlist_context,
+                    "playlist_entry_metadata": dict(entry),
+                    "metadata": metadata,
+                }
+                task = DownloadTask(
+                    url=entry_url,
+                    site=SiteType.YOUTUBE,
+                    title=title,
+                    media_title=title,
+                    thumbnail_url=str(entry.get("thumbnail_url") or ""),
+                    author=str(entry.get("uploader") or ""),
+                    quality=quality,
+                    container=container,
+                    proxy_mode=proxy_mode,
+                    cookie_mode=settings.cookies.mode_for(SiteType.YOUTUBE, hostname),
+                    cookie_file=settings.cookies.cookie_file,
+                    kind=TaskKind.SINGLE,
+                    playlist_id=playlist_id,
+                    playlist_index=playlist_index,
+                    total_items=1,
+                    output_path=output_directory,
+                    raw_options=raw_options,
+                )
+                prepared.append((task, entry))
+            except (TypeError, ValueError, OSError) as exc:
+                skipped.append(f"{title}（{exc}）")
+
+        added: list[dict[str, Any]] = []
+        for task, entry in prepared:
+            try:
+                added.append(self._queue.enqueue(task, start=False))
+            except (TypeError, ValueError, OSError) as exc:
+                skipped.append(f"{entry.get('title') or '未命名视频'}（{exc}）")
+
+        if immediate and added:
+            self._queue.pump()
+        if not added:
+            self._status_message = "没有可加入队列的有效条目"
+            self.toastRequested.emit(self._status_message, "warning")
+            self.stateChanged.emit()
+            return
+
+        self._status_message = f"已将 {len(added)} 个视频作为独立任务加入队列"
+        if skipped:
+            self._status_message += f"，跳过 {len(skipped)} 个不可用条目"
+        self.toastRequested.emit(
+            self._status_message, "warning" if skipped else "info"
+        )
+        self.closePlaylistInspector()
+        self.stateChanged.emit()
+
     @Slot(str, bool, str, str, str, bool, str, str)
     @Slot(str, bool, str, str, str, bool, str, str, str)
     def addDownload(
@@ -1316,6 +1718,8 @@ class AppBackend(QObject):
                 cookie_mode=source.get("cookie_mode"),
                 cookie_file=str(source.get("cookie_file") or ""),
                 kind=source.get("kind"),
+                playlist_id=str(source.get("playlist_id") or ""),
+                playlist_index=source.get("playlist_index"),
                 total_items=source.get("total_items"),
                 resolution=str(source.get("resolution") or ""),
                 # A redownload inherits the media/download parameters, but its
@@ -1535,6 +1939,7 @@ class AppBackend(QObject):
             )
             self._queue.set_max_concurrent(self._settings_model.advanced.concurrent_downloads)
             self._analyzer.yt_dlp_path = self._current_settings().advanced.yt_dlp_path
+            self._playlist_analyzer.yt_dlp_path = self._current_settings().advanced.yt_dlp_path
             self._status_message = "设置已安全保存"
             self.toastRequested.emit(self._status_message, "info")
             self.runDiagnostics()
@@ -1613,6 +2018,8 @@ class AppBackend(QObject):
         self._startup_diagnostics_timer.stop()
         self._proxy_timer.stop()
         self._analyzer.close()
+        self.closePlaylistInspector()
+        self._playlist_analyzer.close()
         self._tool_updates.close()
         self._queue.shutdown()
         self._coordinator.close()
