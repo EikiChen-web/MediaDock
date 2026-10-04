@@ -21,6 +21,7 @@ class ToolInstallSource(StringEnum):
 class ToolUpdateStatus(StringEnum):
     NOT_INSTALLED = "not_installed"
     CHECKING = "checking"
+    CHECK_UNAVAILABLE = "check_unavailable"
     UP_TO_DATE = "up_to_date"
     UPDATE_AVAILABLE = "update_available"
     UPDATING = "updating"
@@ -50,6 +51,7 @@ _TOOL_SOURCE_LABELS = {
 _STATUS_LABELS = {
     ToolUpdateStatus.NOT_INSTALLED: "未安装",
     ToolUpdateStatus.CHECKING: "检查中",
+    ToolUpdateStatus.CHECK_UNAVAILABLE: "无法检查更新",
     ToolUpdateStatus.UP_TO_DATE: "已是最新",
     ToolUpdateStatus.UPDATE_AVAILABLE: "有新版本",
     ToolUpdateStatus.UPDATING: "更新中",

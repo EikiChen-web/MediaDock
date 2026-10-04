@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -15,7 +16,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 
 from mediadock.core.process_manager import ProcessManager, ProcessSpec
@@ -28,6 +29,7 @@ from mediadock.core.tool_resolver import (
 from mediadock.core.tool_update_provider import (
     NullToolUpdateProvider,
     ToolUpdateProvider,
+    ToolUpdateProviderError,
     ToolUpdateRelease,
 )
 from mediadock.core.tool_update_adapter import (
@@ -721,6 +723,7 @@ class ToolUpdateService(QObject):
     logChanged = Signal()
     toastRequested = Signal(str, str)
     operationFinished = Signal(str, bool)
+    _workFinished = Signal(object)
 
     def __init__(
         self,
@@ -733,6 +736,7 @@ class ToolUpdateService(QObject):
         path_resolver: Callable[[str], str | None] | None = None,
         tool_resolver: ToolResolver | None = None,
         provider: ToolUpdateProvider | None = None,
+        background: bool = True,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -743,6 +747,11 @@ class ToolUpdateService(QObject):
         self._manager = process_manager  # compatibility only; never used to update files
         self._tool_resolver = tool_resolver or ToolResolver(path_resolver=path_resolver)
         self._provider = provider or NullToolUpdateProvider()
+        self._background = background
+        self._executor: ThreadPoolExecutor | None = None
+        self._closed = False
+        self._check_summary = ""
+        self._workFinished.connect(self._finish_work, Qt.ConnectionType.QueuedConnection)
         self._records = {
             "yt-dlp": ToolInfo("yt-dlp", "yt-dlp", "yt-dlp"),
             "ffmpeg": ToolInfo("ffmpeg", "FFmpeg", "Gyan.FFmpeg"),
@@ -767,6 +776,48 @@ class ToolUpdateService(QObject):
     @Property(int, notify=toolsChanged)
     def availableUpdateCount(self) -> int:
         return sum(record.can_update for record in self._records.values())
+
+    @Property(str, notify=stateChanged)
+    def checkSummary(self) -> str:
+        return self._check_summary
+
+    def _dispatch(self, work: Callable, finish: Callable) -> None:
+        if not self._background:
+            finish(work())
+            return
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tool-update")
+        future = self._executor.submit(work)
+
+        def done(completed) -> None:
+            if self._closed:
+                return
+            try:
+                result, error = completed.result(), None
+            except Exception as exc:
+                result, error = None, type(exc).__name__
+            self._workFinished.emit((finish, result, error))
+
+        future.add_done_callback(done)
+
+    @Slot(object)
+    def _finish_work(self, payload) -> None:
+        if self._closed:
+            return
+        finish, result, error = payload
+        if error is not None:
+            operation, self._operation = self._operation, ""
+            for record in self._records.values():
+                if record.status in {ToolUpdateStatus.CHECKING, ToolUpdateStatus.UPDATING}:
+                    record.status = (ToolUpdateStatus.CHECK_UNAVAILABLE if operation == "check"
+                                     else ToolUpdateStatus.UPDATE_FAILED)
+                    record.message = record.update_reason = f"工具操作失败：{error}"
+            self._check_summary = "工具操作失败，请重试"
+            self.toolsChanged.emit()
+            self.stateChanged.emit()
+            self.operationFinished.emit(operation, False)
+            return
+        finish(result)
 
     @Property(str, notify=logChanged)
     def logText(self) -> str:
@@ -839,21 +890,57 @@ class ToolUpdateService(QObject):
         self.detectTool(tool_key)
 
     def _run_check(self, keys: list[str]) -> None:
-        if self.busy:
+        if self._closed or self.busy:
             self.toastRequested.emit("另一项工具操作正在进行", "warning")
             return
         self._operation = "check"
-        self._releases.clear()
+        self._check_summary = "正在检查远端版本…"
+        pending = []
         for key in keys:
-            self._check_record(key)
-        self._operation = ""
-        preferences = self._preferences()
-        preferences["last_checked_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        if self._preference_writer is not None:
-            self._preference_writer("tool_updates", preferences)
+            self._releases.pop(key, None)
+            if self._prepare_record(key):
+                pending.append((key, self._records[key].current_version))
         self.toolsChanged.emit()
         self.stateChanged.emit()
-        self.operationFinished.emit("check", True)
+
+        def work():
+            results = []
+            for key, current in pending:
+                try:
+                    release = self._provider.get_latest_version(key, current)
+                    results.append((key, release, None))
+                except Exception as exc:
+                    message = (sanitize_log_line(str(exc)) if isinstance(exc, ToolUpdateProviderError)
+                               else type(exc).__name__)
+                    results.append((key, None, message))
+            return results
+
+        def finish(results):
+            for key, release, error in results:
+                self._apply_release(key, release, error)
+            self._finish_check(keys)
+
+        if pending:
+            self._dispatch(work, finish)
+        else:
+            finish([])
+
+    def _finish_check(self, keys: list[str]) -> None:
+        successful = sum(self._records[key].status in {
+            ToolUpdateStatus.UP_TO_DATE, ToolUpdateStatus.UPDATE_AVAILABLE,
+        } for key in keys)
+        self._operation = ""
+        # Partial success means at least one validated remote release was compared.
+        # Unsupported/failed records retain their own non-success status.
+        self._check_summary = f"远端检查成功 {successful}/{len(keys)}；未完成 {len(keys) - successful}"
+        if successful:
+            preferences = self._preferences()
+            preferences["last_checked_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            if self._preference_writer is not None:
+                self._preference_writer("tool_updates", preferences)
+        self.toolsChanged.emit()
+        self.stateChanged.emit()
+        self.operationFinished.emit("check", bool(successful))
 
     def _configured(self) -> dict[str, str]:
         advanced = self._settings_provider().advanced
@@ -864,7 +951,7 @@ class ToolUpdateService(QObject):
             "deno": str(advanced.deno_path or ""),
         }
 
-    def _check_record(self, key: str) -> None:
+    def _prepare_record(self, key: str) -> bool:
         record = self._records[key]
         self._reset(record)
         try:
@@ -873,7 +960,7 @@ class ToolUpdateService(QObject):
             record.status = ToolUpdateStatus.MANUAL
             record.message = f"工具解析失败：{type(exc).__name__}"
             record.update_reason = record.message
-            return
+            return False
         selected = resolved.get(key)
         record.resolved_source = selected.source if selected else None
         record.path = selected.path if selected else ""
@@ -886,14 +973,14 @@ class ToolUpdateService(QObject):
             record.message = "未找到完整工具组件"
             record.update_reason = record.message
             record.update_button_label = "不可用"
-            return
+            return False
         target = self._target_for(record.resolved_source)
         if target is None:
             record.status = ToolUpdateStatus.MANUAL
             record.message = self._source_reason(record.resolved_source)
             record.update_reason = record.message
             record.update_button_label = "仅检测"
-            return
+            return False
         try:
             entries = self._manifest_entries(target, key)
         except ToolUpdateError as exc:
@@ -901,29 +988,31 @@ class ToolUpdateService(QObject):
             record.message = str(exc)
             record.update_reason = record.message
             record.update_button_label = self._update_label(record.resolved_source)
-            return
+            return False
         record.current_version = entries[0].version
         record.version = entries[0].version
         record.secondary_version = entries[1].version if len(entries) > 1 else ""
-        try:
-            release = self._provider.get_latest_version(key, record.current_version)
-        except Exception as exc:
-            record.status = ToolUpdateStatus.UPDATE_FAILED
-            record.message = f"检查更新失败：{type(exc).__name__}"
+        return True
+
+    def _apply_release(self, key: str, release: ToolUpdateRelease | None, error: str | None) -> None:
+        record = self._records[key]
+        if error is not None:
+            record.status = ToolUpdateStatus.CHECK_UNAVAILABLE
+            record.message = f"无法检查更新：{error}"
             record.update_reason = record.message
             record.update_button_label = self._update_label(record.resolved_source)
             return
         if release is None:
-            record.status = ToolUpdateStatus.UP_TO_DATE
-            record.message = "暂无可用更新信息；可稍后手动检查"
+            record.status = ToolUpdateStatus.CHECK_UNAVAILABLE
+            record.message = "暂不支持在线检查（未配置更新源或该工具不受支持）"
             record.update_reason = record.message
             record.update_button_label = self._update_label(record.resolved_source)
             return
         try:
             self._validate_release(key, release)
-        except ToolUpdateError as exc:
-            record.status = ToolUpdateStatus.UPDATE_FAILED
-            record.message = str(exc)
+        except (ToolUpdateError, AttributeError, TypeError, ValueError):
+            record.status = ToolUpdateStatus.CHECK_UNAVAILABLE
+            record.message = "无法检查更新：远端 metadata 无效"
             record.update_reason = record.message
             record.update_button_label = self._update_label(record.resolved_source)
             return
@@ -1065,7 +1154,7 @@ class ToolUpdateService(QObject):
             self.toastRequested.emit("当前没有可用更新", "info")
 
     def _run_updates(self, keys: list[str], operation: str) -> None:
-        if self.busy:
+        if self._closed or self.busy:
             self.toastRequested.emit("另一项工具操作正在进行", "warning")
             return
         if self._busy_provider():
@@ -1078,7 +1167,7 @@ class ToolUpdateService(QObject):
             self.toastRequested.emit(message, "warning")
             return
         self._operation = operation
-        success = True
+        pending = []
         for key in keys:
             record = self._records[key]
             release = self._releases.get(key)
@@ -1087,13 +1176,31 @@ class ToolUpdateService(QObject):
             record.status = ToolUpdateStatus.UPDATING
             record.message = "正在下载、校验并安全替换工具"
             record.update_reason = record.message
-            self.toolsChanged.emit()
-            try:
-                self._transactional_update(record, release)
-            except ToolUpdateError as exc:
+            pending.append((replace(record), release))
+        self.toolsChanged.emit()
+        self.stateChanged.emit()
+
+        def work():
+            results = []
+            for record, release in pending:
+                try:
+                    self._transactional_update(record, release)
+                    results.append((record.key, release, None))
+                except Exception as exc:
+                    message = str(exc) if isinstance(exc, ToolUpdateError) else type(exc).__name__
+                    results.append((record.key, release, message))
+            return results
+
+        self._dispatch(work, lambda results: self._finish_updates(operation, results))
+
+    def _finish_updates(self, operation: str, results: list) -> None:
+        success = bool(results)
+        for key, release, error in results:
+            record = self._records[key]
+            if error is not None:
                 success = False
                 record.status = ToolUpdateStatus.UPDATE_FAILED
-                record.message = str(exc)
+                record.message = error
                 record.update_reason = record.message
                 # Keep the action available for a later retry; the failed
                 # transaction has already restored the old files.
@@ -1231,6 +1338,12 @@ class ToolUpdateService(QObject):
         self.logChanged.emit()
 
     def close(self) -> None:
+        self._closed = True
+        cancel = getattr(self._provider, "cancel", None)
+        if callable(cancel):
+            cancel()
+        if self._executor is not None:
+            self._executor.shutdown(wait=False, cancel_futures=True)
         self._operation = ""
         if self._manager is not None and hasattr(self._manager, "close"):
             self._manager.close()

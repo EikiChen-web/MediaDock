@@ -141,6 +141,7 @@ class TaskQueue:
         self._running: set[str] = set()
         self._listeners: list[Callable[[str, dict[str, Any]], None]] = []
         self._lock = threading.RLock()
+        self._scheduling_blocked = False
         self._proxy_available_override: bool | None = None
         if restore and self.database is not None:
             self.restore_tasks(auto_resume=auto_resume)
@@ -154,6 +155,18 @@ class TaskQueue:
     def running_ids(self) -> frozenset[str]:
         with self._lock:
             return frozenset(self._running)
+
+    @property
+    def scheduling_blocked(self) -> bool:
+        with self._lock:
+            return self._scheduling_blocked
+
+    def set_scheduling_blocked(self, blocked: bool) -> bool:
+        """Set the scheduling gate and report whether its state changed."""
+        with self._lock:
+            changed = self._scheduling_blocked != bool(blocked)
+            self._scheduling_blocked = bool(blocked)
+            return changed
 
     def subscribe(self, callback: Callable[[str, dict[str, Any]], None]) -> None:
         with self._lock:
@@ -393,6 +406,8 @@ class TaskQueue:
         changed: list[tuple[str, dict[str, Any]]] = []
         proxy_available: bool | None = None
         with self._lock:
+            if self._scheduling_blocked:
+                return []
             slots = self.max_concurrent - len(self._running)
             for task in self._tasks.values():
                 if task["status"] not in {"pending", "waiting_network"}:

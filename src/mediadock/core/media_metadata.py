@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .format_metadata import selected_format_metadata
+
 
 CANONICAL_METADATA_FIELDS = (
     "title",
@@ -18,6 +20,7 @@ CANONICAL_METADATA_FIELDS = (
     "playlist_id",
     "playlist_index",
     "is_playlist",
+    "selected_formats",
 )
 _EMPTY_TEXT_VALUES = {"", "na", "n/a", "none", "null", "--", "-"}
 
@@ -121,6 +124,15 @@ def canonical_media_metadata(
         result["webpage_url"] = source_url.strip()
     if not result.get("site") and metadata_value_present(site):
         result["site"] = normalize_site_name(site)
+    # Analysis info may contain a provisional selection for different settings.
+    # Persist actual selection only from download lifecycle events (or our own
+    # already projected summary passed through the queue's canonical merge).
+    selected = selected_format_metadata(values) if (
+        isinstance(values.get("selected_formats"), Mapping)
+        or values.get("event") in ("before_dl", "before", "after_move", "after")
+    ) else {}
+    if selected:
+        result["selected_formats"] = selected
     return {
         key: value
         for key, value in result.items()
@@ -137,7 +149,30 @@ def merge_nonempty_metadata(
     merged = dict(current or {})
     for key, value in (incoming or {}).items():
         if key in CANONICAL_METADATA_FIELDS and metadata_value_present(value):
-            merged[key] = value
+            if key == "selected_formats":
+                previous = selected_format_metadata({"selected_formats": merged.get(key)})
+                latest = selected_format_metadata({"selected_formats": value})
+                if latest:
+                    if (previous.get("format_id") and latest.get("format_id")
+                            and previous["format_id"] != latest["format_id"]):
+                        previous = {}
+                    combined = {**previous, **latest}
+                    if previous.get("components") and latest.get("components"):
+                        # AFTER may omit fields reported in BEFORE. Merge the
+                        # selected streams by exact format_id, never by row.
+                        components = [dict(item) for item in previous["components"]]
+                        positions = {item["format_id"]: index for index, item in enumerate(components)
+                                     if item.get("format_id")}
+                        for item in latest["components"]:
+                            index = positions.get(item.get("format_id"))
+                            if index is None:
+                                components.append(item)
+                            else:
+                                components[index] = {**components[index], **item}
+                        combined["components"] = components[:16]
+                    merged[key] = combined
+            else:
+                merged[key] = value
     return merged
 
 

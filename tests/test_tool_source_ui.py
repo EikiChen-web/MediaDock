@@ -12,6 +12,7 @@ from PySide6.QtCore import QCoreApplication, QObject, Signal
 from PySide6.QtWidgets import QApplication
 
 from mediadock.core.process_manager import ProcessSpec
+from mediadock.core.github_tool_update_provider import GitHubYtDlpUpdateProvider
 from mediadock.core.tool_resolver import ToolResolver, ToolSource
 from mediadock.models.settings import AppSettings
 from mediadock.models.tool_update import ToolInfo
@@ -153,6 +154,8 @@ def test_packaged_backend_passes_bundled_source_to_tool_updates_page(
 
     backend = AppBackend()
     service = backend._tool_updates
+    assert isinstance(service._provider, GitHubYtDlpUpdateProvider)
+    assert service._background is True
 
     def respond(spec: ProcessSpec) -> tuple[int, str]:
         if spec.arguments == ("--version",):

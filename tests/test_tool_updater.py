@@ -79,6 +79,7 @@ def _service(app_root: Path, user_root: Path, provider: FakeProvider, *, project
     return ToolUpdateService(
         lambda: AppSettings(),
         provider=provider,
+        background=False,
         tool_resolver=resolver,
         busy_provider=lambda: busy,
     )

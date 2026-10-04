@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from mediadock.models.task import DownloadTask
 from mediadock.services.database import Database
 from mediadock.services.task_queue import TaskQueue
@@ -45,6 +47,73 @@ def make_task(task_id: str, site: str, status: str = "pending") -> dict[str, obj
         "status": status,
         "title": task_id,
     }
+
+
+@pytest.mark.parametrize("trigger", [
+    "pump", "start_pending", "enqueue", "network_restored", "remove",
+    "set_max_concurrent", "process_stopped", "complete", "fail", "skip",
+    "pause", "cancel", "resume", "retry",
+])
+def test_scheduling_gate_blocks_every_queue_start_path(trigger):
+    manager = FakeProcessManager()
+    queue = TaskQueue(process_manager=manager, restore=False)
+    first = make_task("first", "bilibili")
+    queue.enqueue(first, start=True)
+    queue.enqueue(make_task("pending", "bilibili"))
+    queue.enqueue(make_task("completed", "bilibili", "completed"))
+    queue.enqueue(make_task("paused", "bilibili", "paused"))
+    queue.enqueue(make_task("failed", "bilibili", "failed"))
+    assert queue.set_scheduling_blocked(True)
+    assert queue.scheduling_blocked
+    assert not queue.set_scheduling_blocked(True)
+    if trigger not in {"complete", "fail", "skip", "pause", "cancel", "process_stopped"}:
+        queue.complete("first", schedule=False)
+    actions = {
+        "pump": queue.pump,
+        "start_pending": queue.start_pending,
+        "enqueue": lambda: queue.enqueue(make_task("new", "bilibili"), start=True),
+        "network_restored": lambda: queue.set_proxy_available(True),
+        "remove": lambda: queue.remove("completed"),
+        "set_max_concurrent": lambda: queue.set_max_concurrent(3),
+        "process_stopped": lambda: queue.process_stopped("first"),
+        "complete": lambda: queue.complete("first"),
+        "fail": lambda: queue.fail("first"),
+        "skip": lambda: queue.skip("first"),
+        "pause": lambda: queue.pause("first"),
+        "cancel": lambda: queue.cancel("first"),
+        "resume": lambda: queue.resume("paused"),
+        "retry": lambda: queue.retry("failed"),
+    }
+    events = []
+    queue.subscribe(lambda event, task: events.append(event))
+    actions[trigger]()
+    assert queue.pump() == []
+    assert manager.started == ["first"]
+    assert queue.get_task("pending")["status"] == "pending"
+    assert "started" not in events
+    assert queue.set_scheduling_blocked(False)
+    assert queue.pump()[0] == "pending"
+
+
+def test_scheduling_gate_blocks_replenishment_after_synchronous_start_failure():
+    started = []
+
+    def start(task):
+        started.append(task["id"])
+        if task["id"] == "first":
+            queue.set_scheduling_blocked(True)
+            return False
+        return True
+
+    queue = TaskQueue(process_manager=start, restore=False)
+    queue.enqueue(make_task("first", "bilibili"))
+    queue.enqueue(make_task("pending", "bilibili"))
+    assert queue.pump() == []
+    assert queue.get_task("first")["status"] == "failed"
+    assert queue.get_task("pending")["status"] == "pending"
+    assert started == ["first"]
+    queue.set_scheduling_blocked(False)
+    assert queue.pump() == ["pending"]
 
 
 def test_concurrency_starts_next_task_after_completion(tmp_path) -> None:

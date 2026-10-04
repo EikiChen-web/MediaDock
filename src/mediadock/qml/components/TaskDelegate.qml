@@ -33,6 +33,7 @@ Rectangle {
     signal openFileRequested(string taskId)
     signal redownloadRequested(string taskId)
     signal openFolderRequested(string taskId)
+    signal detailsRequested(string taskId)
 
     function basename(path) {
         var normalized = (path || "").replace(/\\/g, "/")
@@ -43,7 +44,7 @@ Rectangle {
     readonly property string displayedPath: finalFilepath || expectedFilename
     readonly property string displayedFilename: basename(displayedPath)
 
-    implicitHeight: details.visible ? 156 : 132
+    implicitHeight: 156 + Math.max(0, taskActions.implicitHeight - 30)
     radius: theme.radius
     color: mouse.hovered ? theme.cardHover : theme.surface
     border.width: 1
@@ -97,6 +98,7 @@ Rectangle {
                     objectName: "taskMediaTitle"
                     Layout.fillWidth: true
                     text: root.mediaTitle || root.title || "等待获取标题"
+                    textFormat: Text.PlainText
                     color: theme.text
                     font.pixelSize: 14
                     font.weight: Font.DemiBold
@@ -164,6 +166,7 @@ Rectangle {
                     objectName: "taskFilenameText"
                     Layout.fillWidth: true
                     text: root.errorMessage || root.displayedFilename
+                    textFormat: Text.PlainText
                     visible: text.length > 0
                     color: root.errorMessage.length > 0 ? theme.danger : theme.muted
                     font.pixelSize: 11
@@ -181,6 +184,12 @@ Rectangle {
                     font.weight: Font.DemiBold
                 }
                 Item { Layout.fillWidth: !secondaryInfo.visible }
+            }
+            Flow {
+                id: taskActions
+                Layout.fillWidth: true
+                spacing: 6
+                PrimaryButton { objectName: "taskDetailsButton"; theme: root.theme; compact: true; text: "详情"; onClicked: root.detailsRequested(root.taskId) }
                 PrimaryButton { theme: root.theme; compact: true; text: "暂停"; visible: root.status === "downloading" || root.status === "merging"; onClicked: root.pauseRequested(root.taskId) }
                 PrimaryButton { theme: root.theme; compact: true; text: "恢复"; visible: root.status === "paused" || root.status === "waiting_network"; onClicked: root.resumeRequested(root.taskId) }
                 PrimaryButton { theme: root.theme; compact: true; text: "取消"; visible: ["pending","analyzing","waiting_network","downloading","merging","paused"].indexOf(root.status) >= 0; onClicked: root.cancelRequested(root.taskId) }

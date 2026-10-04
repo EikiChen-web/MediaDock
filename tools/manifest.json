@@ -23,17 +23,17 @@
   "tools": [
     {
       "key": "yt-dlp",
-      "version": "2026.07.04",
+      "version": "2026.08.19",
       "path": "tools/yt-dlp/yt-dlp.exe",
       "asset": "yt-dlp.exe",
-      "source_url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.07.04/yt-dlp.exe",
-      "checksum_url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.07.04/SHA2-256SUMS",
-      "sha256": "52fe3c26dcf71fbdc85b528589020bb0b8e383155cfa81b64dd447bbe35e24b8",
-      "binary_sha256": "52fe3c26dcf71fbdc85b528589020bb0b8e383155cfa81b64dd447bbe35e24b8",
-      "size_bytes": 18226085,
+      "source_url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp.exe",
+      "checksum_url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/SHA2-256SUMS",
+      "sha256": "66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a",
+      "binary_sha256": "66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a",
+      "size_bytes": 17840399,
       "license": "Unlicense for yt-dlp; bundled executable also contains third-party license notices",
-      "license_url": "https://github.com/yt-dlp/yt-dlp/blob/2026.07.04/LICENSE",
-      "downloaded_at": "2026-08-18T07:39:22Z"
+      "license_url": "https://github.com/yt-dlp/yt-dlp/blob/2026.08.19/LICENSE",
+      "downloaded_at": "2026-10-04T19:49:29.965605+00:00"
     },
     {
       "key": "ffmpeg",

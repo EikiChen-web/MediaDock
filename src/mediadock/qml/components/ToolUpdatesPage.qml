@@ -104,6 +104,15 @@ Item {
             }
         }
 
+        Text {
+            Layout.fillWidth: true
+            text: root.service.checkSummary
+            visible: text.length > 0
+            color: root.theme.muted
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+        }
+
         GridLayout {
             id: toolUpdatePreferences
             objectName: "toolUpdatePreferences"
@@ -176,7 +185,7 @@ Item {
                     enabled: false
                     onActivated: root.savePreferences()
                     ToolTip.visible: hovered
-                    ToolTip.text: "更新使用当前工具来源的发布通道；本版不自动切换来源。"
+                    ToolTip.text: "在线检查仅支持 yt-dlp stable；暂不支持 nightly。工具来源保持不变。"
                 }
             }
         }

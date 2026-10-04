@@ -102,6 +102,13 @@ ApplicationWindow {
         customFormat: customFormatField.text
     }
 
+    TaskDetailsDialog {
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        backend: window.appBackend
+        theme: window.appTheme
+    }
+
     Popup {
         id: toast
         property string message: ""
@@ -434,6 +441,7 @@ ApplicationWindow {
                                 onOpenFileRequested: function(id) { backend.openTaskFile(id) }
                                 onRedownloadRequested: function(id) { backend.redownloadTask(id) }
                                 onOpenFolderRequested: function(id) { backend.openTaskFolder(id) }
+                                onDetailsRequested: function(id) { backend.openTaskDetails(id) }
                             }
 
                             footer: Item { width: taskList.width; height: 6 }

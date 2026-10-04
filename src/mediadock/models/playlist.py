@@ -11,6 +11,10 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 
+def availability_is_selectable(availability: str) -> bool:
+    return availability in {"", "public", "unlisted"}
+
+
 @dataclass(frozen=True, slots=True)
 class PlaylistEntry:
     """One flat-playlist entry, including unavailable placeholders."""
@@ -28,12 +32,12 @@ class PlaylistEntry:
 
     @property
     def selectable(self) -> bool:
-        return not self.availability and bool(self.media_id or self.webpage_url)
+        return availability_is_selectable(self.availability) and bool(self.media_id or self.webpage_url)
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
         result["selectable"] = self.selectable
-        result["is_available"] = not bool(self.availability)
+        result["is_available"] = availability_is_selectable(self.availability)
         return result
 
 
@@ -66,4 +70,4 @@ class PlaylistAnalysisResult:
         }
 
 
-__all__ = ["PlaylistAnalysisResult", "PlaylistEntry"]
+__all__ = ["PlaylistAnalysisResult", "PlaylistEntry", "availability_is_selectable"]

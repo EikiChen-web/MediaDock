@@ -39,7 +39,8 @@ from mediadock.core.command_builder import (
 from mediadock.core.network_checker import NetworkChecker
 from mediadock.core.media_metadata import canonical_media_metadata
 from mediadock.core.playlist import canonical_single_video_url
-from mediadock.core.tool_resolver import ResolvedTool, ToolResolver
+from mediadock.core.tool_resolver import ResolvedTool, ToolResolver, ToolSource
+from mediadock.core.github_tool_update_provider import GitHubYtDlpUpdateProvider
 from mediadock.models.enums import (
     ContainerFormat,
     CookieMode,
@@ -51,6 +52,7 @@ from mediadock.models.enums import (
     Theme,
 )
 from mediadock.models.settings import AppSettings
+from mediadock.models.playlist import availability_is_selectable
 from mediadock.models.task import DownloadTask
 from mediadock.services.database import Database
 from mediadock.services.diagnostics import SystemDiagnostics
@@ -58,6 +60,8 @@ from mediadock.services.download_coordinator import DownloadCoordinator
 from mediadock.services.log_service import LogBuffer
 from mediadock.services.notification_service import NotificationService
 from mediadock.services.playlist_analysis_service import PlaylistAnalysisService
+from mediadock.services.download_records import DownloadRecordService, active_identities, media_identity
+from mediadock.services.task_details import TaskDetailsService
 from mediadock.services.power_service import KeepAwakeService
 from mediadock.services.settings_service import SettingsService
 from mediadock.services.task_queue import TaskQueue
@@ -291,6 +295,17 @@ class AppBackend(QObject):
 
         self._playlist_model = PlaylistEntryModel(self)
         self._playlist_model.selectionChanged.connect(self.stateChanged.emit)
+        self._record_service = DownloadRecordService(self)
+        self._record_service.completed.connect(self._playlist_records_completed)
+        self._record_generation = 0
+        self._record_summary = "下载记录：尚未载入"
+        self._record_busy = False
+        self._record_refresh_timer = QTimer(self)
+        self._record_refresh_timer.setSingleShot(True)
+        self._record_refresh_timer.setInterval(150)
+        self._record_refresh_timer.timeout.connect(self.refreshPlaylistRecords)
+        self._task_details = TaskDetailsService(self)
+        self._task_details.updated.connect(self.stateChanged.emit)
         self._playlist_analyzer = PlaylistAnalysisService(parent=self)
         self._playlist_analyzer.analysisStarted.connect(self._playlist_analysis_started)
         self._playlist_analyzer.analysisCompleted.connect(self._playlist_analysis_completed)
@@ -302,6 +317,7 @@ class AppBackend(QObject):
 
         self._tool_updates = ToolUpdateService(
             lambda: AppSettings.from_dict(self._settings_model.to_dict()),
+            provider=GitHubYtDlpUpdateProvider(),
             busy_provider=self._media_tools_busy,
             preference_reader=self._settings_service.get,
             preference_writer=lambda key, value: self._settings_service.set(
@@ -311,6 +327,7 @@ class AppBackend(QObject):
             parent=self,
         )
         self._tool_updates.toastRequested.connect(self.toastRequested.emit)
+        self._tool_updates.stateChanged.connect(self._sync_tool_update_scheduling)
         self._tool_updates.operationFinished.connect(self._tool_operation_finished)
 
         self._diagnostics = SystemDiagnostics(
@@ -456,6 +473,7 @@ class AppBackend(QObject):
 
     def _task_file_changed(self, _path: str) -> None:
         self.refreshTaskFileStates()
+        self._task_details.refresh_file()
 
     @Property(QObject, constant=True)
     def taskModel(self) -> QObject:
@@ -524,6 +542,49 @@ class AppBackend(QObject):
     @Property(int, notify=stateChanged)
     def playlistSelectedCount(self) -> int:
         return self._playlist_model.selectedCount
+
+    @Property(str, notify=stateChanged)
+    def playlistRecordSummary(self) -> str:
+        return self._record_summary
+
+    @Property(bool, notify=stateChanged)
+    def playlistRecordsBusy(self) -> bool:
+        return self._record_busy
+
+    @Property("QVariantMap", notify=stateChanged)
+    def taskDetails(self) -> dict[str, Any]:
+        return self._task_details.snapshot
+
+    @Slot(str)
+    def openTaskDetails(self, task_id: str) -> None:
+        task = self._queue.get_task(task_id)
+        if task is None:
+            self.closeTaskDetails()
+            self.toastRequested.emit("任务已不存在", "info")
+            return
+        resolved = self._resolve_current_tools()
+        probe = resolved.get("ffprobe")
+        ffmpeg = resolved.get("ffmpeg")
+        # Require the resolver's same-group pair, never a system PATH fallback.
+        path = ""
+        if (probe is not None and ffmpeg is not None
+                and probe.source is not ToolSource.SYSTEM_PATH
+                and ffmpeg.source is not ToolSource.SYSTEM_PATH
+                and Path(probe.path).parent == Path(ffmpeg.path).parent):
+            path = probe.path
+        self._task_details.open(task, path)
+        self.stateChanged.emit()
+
+    @Slot()
+    def closeTaskDetails(self) -> None:
+        self._task_details.close()
+        self.stateChanged.emit()
+
+    @Slot()
+    def copyTaskDiagnostics(self) -> None:
+        if self._task_details.snapshot.get("task_id"):
+            QGuiApplication.clipboard().setText(self._task_details.diagnostic_markdown())
+            self.toastRequested.emit("已复制脱敏诊断信息（个人路径已隐藏）", "info")
 
     @Property(int, constant=True)
     def autoAnalyzeDebounceMs(self) -> int:
@@ -647,6 +708,13 @@ class AppBackend(QObject):
         if self._analyzer.is_running or self._playlist_analyzer.is_running:
             return True
         return self._coordinator.has_active_processes
+
+    @Slot()
+    def _sync_tool_update_scheduling(self) -> None:
+        blocked = self._tool_updates.updating
+        changed = self._queue.set_scheduling_blocked(blocked)
+        if changed and not blocked:
+            self._queue.pump()
 
     def _tool_operation_finished(self, operation: str, success: bool) -> None:
         if success and operation.startswith("update"):
@@ -780,6 +848,7 @@ class AppBackend(QObject):
             return
 
         self._playlist_inspector_open = True
+        self._invalidate_playlist_records()
         self._playlist_desired_request = request
         self._playlist_pending_request = None
         self._playlist_result = {}
@@ -853,6 +922,7 @@ class AppBackend(QObject):
             return
         self._playlist_result = dict(result or {})
         self._playlist_model.set_result(self._playlist_result)
+        self.refreshPlaylistRecords()
         self._status_message = "播放列表分析完成"
         self.stateChanged.emit()
 
@@ -883,6 +953,7 @@ class AppBackend(QObject):
 
     @Slot()
     def cancelPlaylistAnalysis(self) -> None:  # noqa: N802 - QML API
+        self._invalidate_playlist_records()
         self._playlist_generation += 1
         self._playlist_desired_request = None
         self._playlist_pending_request = None
@@ -895,6 +966,7 @@ class AppBackend(QObject):
 
     @Slot()
     def closePlaylistInspector(self) -> None:  # noqa: N802 - QML API
+        self._invalidate_playlist_records()
         self._playlist_generation += 1
         self._playlist_inspector_open = False
         self._playlist_desired_request = None
@@ -905,6 +977,47 @@ class AppBackend(QObject):
         self._playlist_model.clear()
         self._playlist_analyzer.cancel()
         self.stateChanged.emit()
+
+    def _invalidate_playlist_records(self) -> None:
+        self._record_generation += 1
+        self._record_refresh_timer.stop()
+        self._record_service.invalidate()
+        self._record_busy = False
+        self._record_summary = "下载记录：尚未载入"
+
+    @Slot()
+    def refreshPlaylistRecords(self) -> None:
+        if not self._playlist_inspector_open or not self._playlist_result:
+            return
+        self._record_generation += 1
+        self._record_busy = True
+        self._playlist_model.mark_records_pending()
+        self._record_summary = "下载记录：正在读取…"
+        advanced = self._settings_model.advanced
+        self._record_service.refresh(
+            self._record_generation, self._playlist_model.entries(),
+            advanced.archive_path(SiteType.YOUTUBE), advanced.archive_enabled,
+            str(self._database.path), self._queue.tasks,
+        )
+        self.stateChanged.emit()
+
+    @Slot(int, dict)
+    def _playlist_records_completed(self, generation: int, snapshot: dict[str, Any]) -> None:
+        if generation != self._record_generation or not self._playlist_inspector_open:
+            return
+        self._record_busy = False
+        self._playlist_model.update_records(snapshot.get("records") or {})
+        archive = str(snapshot.get("archive_state") or "unreadable")
+        labels = {"loaded": "已载入", "missing": "Archive 尚未建立", "disabled": "Archive 未启用",
+                  "unreadable": "Archive 读取失败", "updating": "Archive 正在更新，请刷新"}
+        self._record_summary = "下载记录：" + labels.get(archive, "无法读取")
+        if snapshot.get("error"):
+            self._record_summary += " · 部分记录无法判断"
+        self.stateChanged.emit()
+
+    @Slot()
+    def selectPlaylistUndownloaded(self) -> None:
+        self._playlist_model.selectUndownloaded()
 
     @Slot(str, bool)
     def setPlaylistEntrySelected(self, row_key: str, selected: bool) -> None:  # noqa: N802
@@ -1409,9 +1522,19 @@ class AppBackend(QObject):
         }
         prepared: list[tuple[DownloadTask, dict[str, Any]]] = []
         skipped: list[str] = []
+        duplicate_count = 0
+        active_before = active_identities(self._queue.tasks)
+        seen_identities = set(active_before)
 
         for entry in selected:
             title = str(entry.get("title") or "未命名视频")
+            identity = media_identity(entry)
+            if identity and identity in seen_identities:
+                if identity in active_before:
+                    skipped.append(title)
+                else:
+                    duplicate_count += 1
+                continue
             entry_url = canonical_single_video_url(
                 str(entry.get("media_id") or ""),
                 str(entry.get("webpage_url") or ""),
@@ -1424,7 +1547,7 @@ class AppBackend(QObject):
                 not entry_url
                 or not playlist_id
                 or playlist_index < 1
-                or str(entry.get("availability") or "")
+                or not availability_is_selectable(str(entry.get("availability") or ""))
             ):
                 skipped.append(title)
                 continue
@@ -1485,6 +1608,8 @@ class AppBackend(QObject):
                     raw_options=raw_options,
                 )
                 prepared.append((task, entry))
+                if identity:
+                    seen_identities.add(identity)
             except (TypeError, ValueError, OSError) as exc:
                 skipped.append(f"{title}（{exc}）")
 
@@ -1497,17 +1622,21 @@ class AppBackend(QObject):
 
         if immediate and added:
             self._queue.pump()
+        exclusions = ""
+        if skipped:
+            exclusions += f"，排除 {len(skipped)} 个已在队列或不可用条目"
+        if duplicate_count:
+            exclusions += f"，排除 {duplicate_count} 个批次内重复视频条目"
         if not added:
-            self._status_message = "没有可加入队列的有效条目"
+            self._status_message = "新增 0 个任务" + exclusions
             self.toastRequested.emit(self._status_message, "warning")
             self.stateChanged.emit()
             return
 
         self._status_message = f"已将 {len(added)} 个视频作为独立任务加入队列"
-        if skipped:
-            self._status_message += f"，跳过 {len(skipped)} 个不可用条目"
+        self._status_message += exclusions
         self.toastRequested.emit(
-            self._status_message, "warning" if skipped else "info"
+            self._status_message, "warning" if exclusions else "info"
         )
         self.closePlaylistInspector()
         self.stateChanged.emit()
@@ -1703,6 +1832,9 @@ class AppBackend(QObject):
             deepcopy(dict(raw_options)) if isinstance(raw_options, Mapping) else {}
         )
         copied_options["force_redownload"] = True
+        metadata = copied_options.get("metadata")
+        if isinstance(metadata, dict):
+            metadata.pop("selected_formats", None)
         try:
             task = DownloadTask(
                 url=str(source.get("url") or ""),
@@ -1800,6 +1932,19 @@ class AppBackend(QObject):
         self.stateChanged.emit()
 
     def _apply_queue_event(self, event: str, task: dict[str, Any]) -> None:
+        if self._task_details.snapshot.get("task_id") == str(task.get("id") or ""):
+            if event == "removed":
+                self.closeTaskDetails()
+            else:
+                self._task_details.update_task(task)
+        if (self._playlist_inspector_open and self._playlist_result
+                and event in {"added", "started", "analyzing", "downloading", "merging", "completed",
+                              "skipped", "removed", "failed", "cancelled", "paused", "resumed", "retried", "network_restored", "waiting_network"}
+                and media_identity(task) in {media_identity(e) for e in self._playlist_model.entries()}):
+            self._record_generation += 1
+            self._record_service.invalidate(clear_cache=False)
+            self._playlist_model.mark_records_pending()
+            self._record_refresh_timer.start()
         self._task_model.apply_event(event, self._task_with_file_state(task))
         if event == "removed":
             task_id = str(task.get("id") or "")
@@ -1940,6 +2085,8 @@ class AppBackend(QObject):
             self._queue.set_max_concurrent(self._settings_model.advanced.concurrent_downloads)
             self._analyzer.yt_dlp_path = self._current_settings().advanced.yt_dlp_path
             self._playlist_analyzer.yt_dlp_path = self._current_settings().advanced.yt_dlp_path
+            self._record_service.invalidate()
+            self.refreshPlaylistRecords()
             self._status_message = "设置已安全保存"
             self.toastRequested.emit(self._status_message, "info")
             self.runDiagnostics()
@@ -2020,6 +2167,8 @@ class AppBackend(QObject):
         self._analyzer.close()
         self.closePlaylistInspector()
         self._playlist_analyzer.close()
+        self._record_service.close()
+        self._task_details.shutdown()
         self._tool_updates.close()
         self._queue.shutdown()
         self._coordinator.close()

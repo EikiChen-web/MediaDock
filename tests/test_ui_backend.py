@@ -50,6 +50,8 @@ def make_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AppBackend:
     backend = AppBackend()
     # UI tests validate the bridge itself; executable probing has its own tests.
     backend._diagnostics.run = lambda _settings: None  # type: ignore[method-assign]
+    # These bridge tests must not resolve or fetch remote thumbnail fixtures.
+    monkeypatch.setattr(backend._thumbnail_cache, "fetch", lambda _url: None)
     backend._tool_updates._preference_reader = (
         lambda key, default: {"check_on_startup": False}
         if key == "tool_updates"
@@ -166,7 +168,8 @@ def test_redownload_creates_forced_copy_without_mutating_terminal_task(
         "archive_enabled": True,
         "archive_path": str(tmp_path / "archives" / "archive_youtube.txt"),
         "custom_format": "bv*+ba/b",
-        "metadata": {"title": "原始标题", "uploader": "作者"},
+        "metadata": {"title": "原始标题", "uploader": "作者",
+                     "selected_formats": {"format_id": "137+140", "height": 1080}},
     }
     backend._queue.enqueue(
         DownloadTask(
@@ -224,7 +227,8 @@ def test_redownload_creates_forced_copy_without_mutating_terminal_task(
         assert redownload[key] == original[key]
     assert original["output_path"] == str(old_output_directory)
     assert redownload["output_path"] == str(current_output_directory)
-    assert redownload["raw_options"]["metadata"] == original_options["metadata"]
+    assert redownload["raw_options"]["metadata"] == {"title": "原始标题", "uploader": "作者"}
+    assert original["raw_options"]["metadata"]["selected_formats"]["height"] == 1080
     assert redownload["raw_options"]["force_redownload"] is True
     assert redownload["final_filepath"] == ""
     assert redownload["expected_filename"] == ""

@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from PySide6.QtCore import QAbstractListModel, QByteArray, QModelIndex, Property, Qt, Signal, Slot
+from mediadock.services.download_records import media_identity
 
 
 def _duration_text(value: Any) -> str:
@@ -33,6 +34,7 @@ class PlaylistEntryModel(QAbstractListModel):
     WebpageUrlRole = Qt.UserRole + 10
     MediaIdRole = Qt.UserRole + 11
     ThumbnailUrlRole = Qt.UserRole + 12
+    RecordLabelRole = Qt.UserRole + 13
 
     selectionChanged = Signal()
 
@@ -49,6 +51,7 @@ class PlaylistEntryModel(QAbstractListModel):
         WebpageUrlRole: b"webpageUrl",
         MediaIdRole: b"mediaId",
         ThumbnailUrlRole: b"thumbnailUrl",
+        RecordLabelRole: b"recordLabel",
     }
 
     def __init__(self, parent=None) -> None:
@@ -57,14 +60,51 @@ class PlaylistEntryModel(QAbstractListModel):
         self._visible_rows: list[int] = []
         self._selected: set[str] = set()
         self._search_text = ""
+        self._records: dict[str, dict[str, Any]] = {}
 
     @Property(int, notify=selectionChanged)
     def selectedCount(self) -> int:  # noqa: N802 - QML API
         return len(self._selected)
 
-    @Property(int, constant=True)
+    @Property(int, notify=selectionChanged)
     def totalCount(self) -> int:  # noqa: N802 - QML API
         return len(self._entries)
+
+    @Property(int, notify=selectionChanged)
+    def visibleCount(self) -> int:
+        return len(self._visible_rows)
+
+    @Property(int, notify=selectionChanged)
+    def hiddenSelectedCount(self) -> int:
+        visible = {str(self._entries[i]["row_key"]) for i in self._visible_rows}
+        return len(self._selected - visible)
+
+    @Property(int, notify=selectionChanged)
+    def recordedCount(self) -> int:
+        return sum(bool(self._record(e).get("recorded")) for e in self._entries)
+
+    @Property(int, notify=selectionChanged)
+    def unknownCount(self) -> int:
+        return sum(not bool(self._record(e).get("known")) for e in self._entries)
+
+    def _record(self, entry: Mapping[str, Any]) -> dict[str, Any]:
+        return self._records.get(media_identity(entry), {})
+
+    def entries(self) -> list[dict[str, Any]]:
+        return [dict(entry) for entry in self._entries]
+
+    def update_records(self, records: Mapping[str, Any]) -> None:
+        """Refresh evidence without resetting rows, search or user selection."""
+        self._records = {str(k): dict(v) for k, v in records.items()}
+        if self._visible_rows:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self._visible_rows) - 1, 0), [self.RecordLabelRole])
+        self.selectionChanged.emit()
+
+    def mark_records_pending(self) -> None:
+        # Keep a last known badge while preventing automatic selection from stale negatives.
+        for record in self._records.values():
+            record["known"] = False
+        self.selectionChanged.emit()
 
     @Property(str, notify=selectionChanged)
     def searchText(self) -> str:  # noqa: N802 - QML API
@@ -94,6 +134,7 @@ class PlaylistEntryModel(QAbstractListModel):
             self.WebpageUrlRole: str(entry.get("webpage_url") or ""),
             self.MediaIdRole: str(entry.get("media_id") or ""),
             self.ThumbnailUrlRole: str(entry.get("thumbnail_url") or ""),
+            self.RecordLabelRole: str(self._record(entry).get("label") or "记录尚未检查"),
         }
         return values.get(role)
 
@@ -107,10 +148,12 @@ class PlaylistEntryModel(QAbstractListModel):
             if not isinstance(source, Mapping):
                 source = {}
             row = dict(source)
+            row.setdefault("site", "youtube")
             row["row_key"] = str(position)
             normalized.append(row)
         self.beginResetModel()
         self._entries = normalized
+        self._records = {}
         self._selected.clear()
         self._rebuild_visible_rows()
         self.endResetModel()
@@ -198,6 +241,25 @@ class PlaylistEntryModel(QAbstractListModel):
             if str(entry["row_key"]) in self._selected
         ]
 
+    @Slot()
+    def selectUndownloaded(self) -> None:
+        """Replace selection only inside the current filter; deduplicate by video."""
+        before = set(self._selected)
+        seen: set[str] = set()
+        for i in self._visible_rows:
+            entry = self._entries[i]
+            key = str(entry["row_key"])
+            self._selected.discard(key)
+            identity = media_identity(entry)
+            record = self._record(entry)
+            if (entry.get("selectable") and identity and identity not in seen
+                    and record.get("known") and not record.get("recorded")
+                    and record.get("queue") == "none"):
+                self._selected.add(key)
+                seen.add(identity)
+        self._emit_all_selection_rows(before)
+        self.selectionChanged.emit()
+
     def _entry_for_key(self, key: str) -> dict[str, Any] | None:
         for entry in self._entries:
             if str(entry.get("row_key")) == key:
@@ -227,8 +289,8 @@ class PlaylistEntryModel(QAbstractListModel):
 
     def _emit_all_selection_rows(self, before: set[str]) -> None:
         changed = before.symmetric_difference(self._selected)
-        for key in changed:
-            self._emit_row_changed(key)
+        if changed and self._visible_rows:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self._visible_rows) - 1, 0), [self.SelectedRole])
 
 
 __all__ = ["PlaylistEntryModel"]

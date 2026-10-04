@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 Popup {
     id: root
+    objectName: "playlistInspector"
     required property var backend
     required property var theme
     property string qualityLabel: ""
@@ -47,6 +48,7 @@ Popup {
                 Text {
                     Layout.fillWidth: true
                     text: root.backend.playlistAnalysisResult.title || "Playlist Inspector"
+                    textFormat: Text.PlainText
                     color: root.theme.text
                     font.pixelSize: 17
                     font.weight: Font.DemiBold
@@ -55,13 +57,14 @@ Popup {
                 Text {
                     Layout.fillWidth: true
                     text: root.backend.playlistAnalysisResult.uploader || "YouTube 播放列表"
+                    textFormat: Text.PlainText
                     color: root.theme.muted
                     font.pixelSize: 11
                     elide: Text.ElideRight
                 }
             }
             Text {
-                text: "已选择 " + root.backend.playlistSelectedCount + " / " + root.backend.playlistTotalCount
+                text: "已选择 " + root.backend.playlistSelectedCount + " · 隐藏已选 " + root.backend.playlistEntryModel.hiddenSelectedCount
                 color: root.theme.accent
                 font.pixelSize: 13
                 font.weight: Font.DemiBold
@@ -75,6 +78,28 @@ Popup {
         }
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.theme.border }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.topMargin: 10
+            Text {
+                Layout.fillWidth: true
+                text: root.backend.playlistRecordSummary + " · 已记录 " + root.backend.playlistEntryModel.recordedCount
+                    + " / 当前解析到 " + root.backend.playlistEntryModel.totalCount
+                    + (root.backend.playlistAnalysisResult.is_mix ? "（本次解析快照）" : "")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: root.theme.muted
+                font.pixelSize: 12
+            }
+            PrimaryButton {
+                theme: root.theme; compact: true; text: "刷新下载记录"
+                enabled: !root.backend.playlistAnalysisBusy && !root.backend.playlistRecordsBusy
+                onClicked: root.backend.refreshPlaylistRecords()
+            }
+        }
 
         Rectangle {
             Layout.fillWidth: true
@@ -129,6 +154,29 @@ Popup {
             Layout.leftMargin: 16
             Layout.rightMargin: 16
             Layout.topMargin: 8
+            PrimaryButton {
+                objectName: "selectUndownloadedButton"
+                theme: root.theme; compact: true
+                text: root.backend.playlistEntryModel.searchText ? "仅选择当前结果中未下载" : "仅选择未下载"
+                enabled: !root.backend.playlistAnalysisBusy && !root.backend.playlistRecordsBusy
+                onClicked: root.backend.selectPlaylistUndownloaded()
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "已有记录但文件缺失的条目不会自动重下，可通过现有重新下载操作处理。\n"
+                    + "无法判断 " + root.backend.playlistEntryModel.unknownCount + " 条；可手动选择，最终由现有下载链判重。"
+                textFormat: Text.PlainText
+                color: root.theme.subtle
+                wrapMode: Text.Wrap
+                font.pixelSize: 11
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.topMargin: 8
             Layout.bottomMargin: 10
             spacing: 8
             Text { text: "选择范围"; color: root.theme.muted; font.pixelSize: 12 }
@@ -150,7 +198,7 @@ Popup {
             }
             Item { Layout.fillWidth: true }
             Text {
-                text: root.backend.playlistAnalysisBusy ? "正在读取条目…" : (root.backend.playlistTotalCount + " 个视频")
+                text: root.backend.playlistAnalysisBusy ? "正在读取条目…" : ("当前结果 " + root.backend.playlistEntryModel.visibleCount + " / " + root.backend.playlistEntryModel.totalCount)
                 color: root.theme.muted
                 font.pixelSize: 12
             }
@@ -171,6 +219,7 @@ Popup {
                 Text { text: "序号"; color: root.theme.subtle; font.pixelSize: 11; Layout.preferredWidth: 46 }
                 Text { text: "标题"; color: root.theme.subtle; font.pixelSize: 11; Layout.fillWidth: true }
                 Text { text: "时长"; color: root.theme.subtle; font.pixelSize: 11; Layout.preferredWidth: 72; horizontalAlignment: Text.AlignRight }
+                Text { text: "下载记录"; color: root.theme.subtle; font.pixelSize: 11; Layout.preferredWidth: 190 }
             }
         }
 
@@ -195,6 +244,7 @@ Popup {
                 required property string title
                 required property string durationText
                 required property string availability
+                required property string recordLabel
                 width: entriesView.width - (entriesView.ScrollBar.vertical.visible ? 12 : 0)
                 height: 40
                 radius: root.theme.radiusSmall
@@ -214,13 +264,14 @@ Popup {
                     }
                     Text {
                         Layout.preferredWidth: 46
-                        text: ("000" + entryDelegate.playlistIndex).slice(-3)
+                        text: String(entryDelegate.playlistIndex).padStart(3, "0")
                         color: entryDelegate.selectable ? root.theme.muted : root.theme.subtle
                         font.pixelSize: 12
                     }
                     Text {
                         Layout.fillWidth: true
                         text: entryDelegate.title + (entryDelegate.availability ? "  ·  " + entryDelegate.availability : "")
+                        textFormat: Text.PlainText
                         color: entryDelegate.selectable ? root.theme.text : root.theme.subtle
                         font.pixelSize: 12
                         elide: Text.ElideRight
@@ -231,6 +282,17 @@ Popup {
                         color: root.theme.muted
                         font.pixelSize: 12
                         horizontalAlignment: Text.AlignRight
+                    }
+                    Text {
+                        Layout.preferredWidth: 190
+                        text: entryDelegate.recordLabel
+                        textFormat: Text.PlainText
+                        color: root.theme.muted
+                        font.pixelSize: 11
+                        elide: Text.ElideRight
+                        ToolTip.visible: recordHover.hovered
+                        ToolTip.text: text
+                        HoverHandler { id: recordHover }
                     }
                 }
             }

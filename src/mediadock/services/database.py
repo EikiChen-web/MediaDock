@@ -657,6 +657,70 @@ class Database:
             result.append(item)
         return result
 
+    @staticmethod
+    def query_download_records(
+        path: str | Path, identities: Iterable[str], *, timeout: float = 1.0
+    ) -> list[dict[str, str]]:
+        """Read only relevant successful records, without constructing/migrating a DB.
+
+        Legacy IDs live in JSON or URLs, so a deterministic SQL function performs
+        the identity projection. One SELECT filters both tables in SQLite; no
+        per-entry queries or complete table fetches cross the repository boundary.
+        Exceptions deliberately propagate: an unreadable DB is not empty history.
+        """
+        from mediadock.services.download_records import media_identity
+
+        wanted = sorted(set(identities) - {""})
+        if not wanted:
+            return []
+
+        def identity(site: str, url: str, metadata: str) -> str:
+            try:
+                options = json.loads(metadata or "{}")
+            except (ValueError, TypeError):
+                options = {}
+            return media_identity({"site": site, "url": url, "raw_options": options})
+
+        def successful(metadata: str) -> bool:
+            # Corruption must fail the read, not masquerade as no history.
+            value = json.loads(metadata or "{}")
+            if not isinstance(value, dict):
+                raise ValueError("invalid history metadata")
+            return value.get("status", "completed") == "completed"
+
+        uri = Path(path).absolute().as_uri() + "?mode=ro"
+        connection = sqlite3.connect(uri, uri=True, timeout=timeout)
+        try:
+            connection.row_factory = sqlite3.Row
+            connection.create_function("record_identity", 3, identity, deterministic=True)
+            connection.create_function("record_success", 1, successful, deterministic=True)
+            rows = connection.execute(
+                """
+                WITH wanted AS (SELECT value FROM json_each(?)), records AS (
+                    SELECT record_identity(site, url, raw_options_json) AS identity,
+                           COALESCE(NULLIF(final_filepath, ''), final_file_path) AS path,
+                           'file' AS path_kind
+                    FROM tasks WHERE status = 'completed'
+                    UNION ALL
+                    SELECT record_identity(h.site, h.url, h.metadata_json),
+                           CASE WHEN h.output_path = t.output_path
+                                     AND COALESCE(t.final_filepath, '') = ''
+                                     AND COALESCE(t.final_file_path, '') = ''
+                                THEN '' ELSE h.output_path END,
+                           CASE WHEN t.id IS NULL OR h.output_path = t.output_path
+                                THEN 'unknown' ELSE 'file' END
+                    FROM download_history h LEFT JOIN tasks t ON t.id = h.task_id
+                    WHERE record_success(h.metadata_json)
+                )
+                SELECT identity, path, path_kind FROM records
+                WHERE identity IN (SELECT value FROM wanted)
+                """,
+                (json.dumps(wanted),),
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            connection.close()
+
     def set_site_rule(
         self,
         domain: str,
