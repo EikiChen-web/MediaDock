@@ -1,6 +1,7 @@
 """Read-only task details; one on-demand local ffprobe and one bounded stat worker."""
 
 from __future__ import annotations
+from mediadock.core.file_transfer import NAMESPACE, is_file_task
 
 from collections.abc import Mapping
 from copy import deepcopy
@@ -177,6 +178,10 @@ class TaskDetailsService(QObject):
                           "basic": [], "requested": [], "selected": [], "measured": [],
                           "probe_status": "下载完成后可测量"}
         self._refresh_rows()
+        if is_file_task(task):
+            self._snapshot["probe_status"] = "普通文件不执行 ffprobe；仅报告传输完整性，不保证来源真实性"
+            self.updated.emit()
+            return
         if str(task.get("status")) != "completed":
             return
         path = str(task.get("final_filepath") or task.get("final_file_path") or "")
@@ -207,7 +212,8 @@ class TaskDetailsService(QObject):
             if self._process.state() != QProcess.ProcessState.NotRunning:
                 self._process.kill()
             self._snapshot["measured"] = []
-            self._snapshot["probe_status"] = "任务已变化，重新打开详情可测量"
+            self._snapshot["probe_status"] = ("普通文件仅报告传输完整性，不保证来源真实性"
+                                               if is_file_task(task) else "任务已变化，重新打开详情可测量")
             self._file_state = "尚未检查"
         self._task = deepcopy(task)
         self._refresh_rows()
@@ -252,6 +258,25 @@ class TaskDetailsService(QObject):
         def rows(pairs):
             return [{"label": label, "value": str(value)} for label, value in pairs
                     if value is not None and value != ""]
+
+        if is_file_task(task):
+            transfer = raw[NAMESPACE]
+            self._snapshot["is_file"] = True
+            self._snapshot["basic"] = rows([
+                ("文件名", transfer.get("filename")), ("Task ID", task.get("id")),
+                ("状态", task.get("status")), ("直链", transfer.get("display_url")),
+                ("任务下载目录", task.get("output_path")), ("最终文件", task.get("final_filepath")),
+                ("错误摘要", task.get("error_message")),
+            ])
+            self._snapshot["requested"] = rows([
+                ("引擎", "aria2 HTTP"), ("连接数", transfer.get("connections")),
+                ("网络", "配置代理" if transfer.get("network", {}).get("proxy") else "直连"),
+                ("GID", transfer.get("gid")), ("Attempt", transfer.get("attempt")),
+                ("完整性", transfer.get("integrity", "尚未完成")), ("SHA256", transfer.get("sha256")),
+            ])
+            self._snapshot["selected"] = []
+            self._snapshot["measured"] = []
+            return
 
         self._snapshot["basic"] = rows([
             ("标题", task.get("media_title") or task.get("title") or metadata.get("title")),

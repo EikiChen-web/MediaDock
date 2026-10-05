@@ -1,6 +1,7 @@
 """Read-only QML list model reflecting the task service."""
 
 from __future__ import annotations
+from mediadock.core.file_transfer import is_file_task
 
 from typing import Any, Mapping
 
@@ -153,6 +154,8 @@ class TaskListModel(QAbstractListModel):
         if role == self.EtaRole:
             return format_eta(task.get("eta"))
         if role == self.ResolutionRole:
+            if is_file_task(task):
+                return "普通文件"
             return str(task.get("resolution") or _QUALITY_LABELS.get(str(task.get("quality")), "原始最高"))
         if role == self.ThumbnailRole:
             return str(task.get("thumbnail") or "")

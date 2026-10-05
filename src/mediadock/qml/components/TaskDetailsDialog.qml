@@ -34,7 +34,10 @@ Popup {
                 width: scroller.availableWidth
                 spacing: 14
                 Repeater {
-                    model: [
+                    model: root.detail.is_file ? [
+                        { heading: "普通文件", rows: root.detail.basic || [] },
+                        { heading: "传输信息", rows: root.detail.requested || [] }
+                    ] : [
                         { heading: "基本信息 · 任务快照", rows: root.detail.basic || [] },
                         { heading: "A. 请求设置 · 用户意图", rows: root.detail.requested || [] },
                         { heading: "B. 本次 yt-dlp 选择结果", rows: root.detail.selected || [] },

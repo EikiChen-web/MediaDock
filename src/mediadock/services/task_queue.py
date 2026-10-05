@@ -25,6 +25,7 @@ from mediadock.core.media_metadata import (
 )
 
 from .database import Database
+from mediadock.core.file_transfer import NAMESPACE, assert_target_available, is_file_task
 
 
 TASK_STATUSES = frozenset(
@@ -267,6 +268,7 @@ class TaskQueue:
         with self._lock:
             if record["id"] in self._tasks:
                 raise ValueError(f"task already exists: {record['id']}")
+            assert_target_available(record, list(self._tasks.values()))
             if self.database is not None:
                 record.update(self._persist(record))
                 self._next_enqueue_seq = max(
@@ -308,7 +310,9 @@ class TaskQueue:
             self._next_enqueue_seq = 0
             for task in prepared_rows:
                 original_status = task["status"]
-                if original_status in ACTIVE_STATUSES:
+                if is_file_task(task) and original_status in ACTIVE_STATUSES | {"pending", "waiting_network"}:
+                    task["status"] = "paused"
+                elif original_status in ACTIVE_STATUSES:
                     task["status"] = "pending" if auto_resume else "paused"
                 elif auto_resume and original_status in {"paused", "waiting_network"}:
                     task["status"] = "pending"
@@ -365,6 +369,8 @@ class TaskQueue:
 
     @staticmethod
     def _requires_youtube_proxy(task: Mapping[str, Any]) -> bool:
+        if is_file_task(task):
+            return False
         if task.get("site") != "youtube":
             return False
         proxy_mode = str(task.get("proxy_mode", "auto")).lower()
@@ -664,6 +670,16 @@ class TaskQueue:
             snapshot = deepcopy(task)
         self._emit("metadata", snapshot)
         return snapshot
+
+    def update_file_transfer(self, task_id: str, transfer: dict) -> None:
+        """Persist an engine checkpoint without entering media metadata parsing."""
+        json.dumps(transfer, allow_nan=False)
+        with self._lock:
+            task = self._tasks[str(task_id)]
+            task["raw_options"][NAMESPACE] = deepcopy(transfer)
+            task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
+            task["updated_at"] = _now()
+            self._persist(task)
 
     def update_progress(self, task_id: str, **progress: Any) -> dict[str, Any]:
         allowed = {

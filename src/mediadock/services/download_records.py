@@ -39,6 +39,8 @@ def _mapping(value: Any) -> Mapping:
 def media_identity(value: Mapping) -> str:
     """Never treat a task's top-level id (UUID) as a video ID."""
     raw = _mapping(value.get("raw_options", value.get("raw_options_json")))
+    if isinstance(raw.get("file_transfer"), Mapping):
+        return ""
     metadata = _mapping(value.get("metadata")) or _mapping(raw.get("metadata"))
     sources = (value, metadata, raw)
     sites = {str(s.get("site") or s.get("extractor_key") or s.get("extractor") or "").lower()

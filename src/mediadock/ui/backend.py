@@ -57,6 +57,9 @@ from mediadock.models.task import DownloadTask
 from mediadock.services.database import Database
 from mediadock.services.diagnostics import SystemDiagnostics
 from mediadock.services.download_coordinator import DownloadCoordinator
+from mediadock.services.download_engine_router import DownloadEngineRouter
+from mediadock.services.aria2_engine import Aria2Engine
+from mediadock.core.file_transfer import NAMESPACE, is_file_task, make_file_task, suggested_filename, assert_target_available
 from mediadock.services.log_service import LogBuffer
 from mediadock.services.notification_service import NotificationService
 from mediadock.services.playlist_analysis_service import PlaylistAnalysisService
@@ -264,15 +267,20 @@ class AppBackend(QObject):
 
         self._network_checker = NetworkChecker()
         self._coordinator = DownloadCoordinator(self._current_settings, self)
+        aria2_tool = self._tool_resolver.resolve("aria2")
+        if aria2_tool is not None and aria2_tool.source is ToolSource.SYSTEM_PATH:
+            aria2_tool = None
+        self._file_engine = Aria2Engine(aria2_tool.path if aria2_tool else "", self._data_dir, self)
+        self._engine_router = DownloadEngineRouter(self._coordinator, self._file_engine)
         self._queue = TaskQueue(
             self._database,
-            self._coordinator,
+            self._engine_router,
             network_checker=self._proxy_available_now,
             max_concurrent=self._settings_model.advanced.concurrent_downloads,
             restore=self._settings_model.general.restore_incomplete_tasks,
             auto_resume=False,
         )
-        self._coordinator.set_queue(self._queue)
+        self._engine_router.set_queue(self._queue)
         self._coordinator.logLine.connect(self._download_log)
         self._queue.subscribe(lambda event, task: self.queueEvent.emit(event, task))
         self.queueEvent.connect(self._apply_queue_event)
@@ -707,11 +715,11 @@ class AppBackend(QObject):
     def _media_tools_busy(self) -> bool:
         if self._analyzer.is_running or self._playlist_analyzer.is_running:
             return True
-        return self._coordinator.has_active_processes
+        return self._engine_router.has_active_processes
 
     @Slot()
     def _sync_tool_update_scheduling(self) -> None:
-        blocked = self._tool_updates.updating
+        blocked = self._exit_prepared or self._tool_updates.updating
         changed = self._queue.set_scheduling_blocked(blocked)
         if changed and not blocked:
             self._queue.pump()
@@ -1641,6 +1649,45 @@ class AppBackend(QObject):
         self.closePlaylistInspector()
         self.stateChanged.emit()
 
+    @Slot(str, result=str)
+    def fileDownloadPreview(self, urls: str) -> str:
+        try:
+            lines = [line.strip() for line in urls.splitlines() if line.strip()]
+            if len(lines) > 20:
+                raise ValueError("单批最多 20 个文件")
+            return "\n".join(suggested_filename(url) for url in lines)
+        except ValueError as exc:
+            return str(exc)
+
+    @Slot(str, str, str, int, bool, bool, result=bool)
+    def addFileDownloads(self, urls: str, directory: str, filename: str,
+                         connections: int, use_proxy: bool, immediate: bool) -> bool:
+        try:
+            lines = [line.strip() for line in urls.splitlines() if line.strip()]
+            if not 1 <= len(lines) <= 20:
+                raise ValueError("请输入 1 至 20 个 HTTP/HTTPS 直链")
+            if immediate and self._tool_updates.updating:
+                raise ValueError("媒体工具正在更新，请稍后再启动任务")
+            proxy = self._settings_model.network.youtube_proxy if use_proxy else ""
+            if use_proxy and not proxy:
+                raise ValueError("尚未配置 HTTP 代理")
+            staged = []
+            for url in lines:
+                name = filename if len(lines) == 1 else suggested_filename(url)
+                task = make_file_task(url, directory, name, connections=connections, proxy=proxy)
+                assert_target_available(task, self._queue.tasks + staged)
+                staged.append(task)
+            for task in staged:
+                self._queue.enqueue(task)
+            if immediate:
+                self._queue.pump()
+            self.toastRequested.emit(f"已加入 {len(staged)} 个普通文件任务", "info")
+            return True
+        except (ValueError, OSError) as exc:
+            message = str(exc) if isinstance(exc, ValueError) else "磁盘错误：无法访问保存目录"
+            self.toastRequested.emit(message, "error")
+            return False
+
     @Slot(str, bool, str, str, str, bool, str, str)
     @Slot(str, bool, str, str, str, bool, str, str, str)
     def addDownload(
@@ -1786,7 +1833,7 @@ class AppBackend(QObject):
         if self._tool_updates.updating:
             self.toastRequested.emit("媒体工具正在更新，请稍后恢复任务", "warning")
             return
-        if self._coordinator.is_running(task_id):
+        if self._engine_router.is_running(task_id):
             self.toastRequested.emit("原进程仍在结束，请稍后再恢复", "warning")
             return
         try:
@@ -1796,7 +1843,7 @@ class AppBackend(QObject):
 
     @Slot(str)
     def cancelTask(self, task_id: str) -> None:
-        self._coordinator.prepare_stop(task_id, "cancel")
+        self._engine_router.prepare_stop(task_id, "cancel")
         try:
             self._queue.cancel(task_id)
         except (KeyError, ValueError) as exc:
@@ -1814,6 +1861,26 @@ class AppBackend(QObject):
 
     @Slot(str)
     def redownloadTask(self, task_id: str) -> None:
+        source = self._queue.get_task(task_id)
+        if source and is_file_task(source):
+            if self._tool_updates.updating or self._engine_router.is_running(task_id):
+                self.toastRequested.emit("引擎仍在工作，请稍后再重新下载", "warning")
+                return
+            if source["status"] not in {"failed", "paused", "cancelled"}:
+                self.toastRequested.emit("普通文件请使用新文件名加入新任务；原文件会保留", "info")
+                return
+            old = source["raw_options"][NAMESPACE]
+            fresh = make_file_task(old["original_url"], old["directory"], old["filename"],
+                                   connections=old["connections"], proxy=old["network"].get("proxy", ""),
+                                   expected_sha256=old.get("expected_sha256", ""))["raw_options"][NAMESPACE]
+            fresh["attempt"] = old.get("attempt", 0)
+            self._queue.update_file_transfer(task_id, fresh)
+            self._queue.update_progress(task_id, downloaded_bytes=0, total_bytes=None, progress=0)
+            if source["status"] == "paused":
+                self._queue.resume(task_id)
+            else:
+                self._queue.retry(task_id)
+            return
         if self._tool_updates.updating:
             self.toastRequested.emit("媒体工具正在更新，请稍后重新下载", "warning")
             return
@@ -1882,7 +1949,7 @@ class AppBackend(QObject):
 
     @Slot(str)
     def removeTask(self, task_id: str) -> None:
-        self._coordinator.prepare_stop(task_id, "cancel")
+        self._engine_router.prepare_stop(task_id, "cancel")
         if not self._queue.remove(task_id):
             self.toastRequested.emit("任务不存在", "warning")
 
@@ -1901,6 +1968,9 @@ class AppBackend(QObject):
     @Slot(str)
     def openTaskFile(self, task_id: str) -> None:
         task = self._queue.get_task(task_id)
+        if task and is_file_task(task):
+            self.openTaskFolder(task_id)
+            return
         if not task:
             self.toastRequested.emit("任务不存在", "warning")
             return
@@ -1937,7 +2007,7 @@ class AppBackend(QObject):
                 self.closeTaskDetails()
             else:
                 self._task_details.update_task(task)
-        if (self._playlist_inspector_open and self._playlist_result
+        if (not is_file_task(task) and self._playlist_inspector_open and self._playlist_result
                 and event in {"added", "started", "analyzing", "downloading", "merging", "completed",
                               "skipped", "removed", "failed", "cancelled", "paused", "resumed", "retried", "network_restored", "waiting_network"}
                 and media_identity(task) in {media_identity(e) for e in self._playlist_model.entries()}):
@@ -2161,6 +2231,7 @@ class AppBackend(QObject):
         if self._exit_prepared:
             return
         self._exit_prepared = True
+        self._queue.set_scheduling_blocked(True)
         self._auto_analysis_timer.stop()
         self._startup_diagnostics_timer.stop()
         self._proxy_timer.stop()
@@ -2171,7 +2242,7 @@ class AppBackend(QObject):
         self._task_details.shutdown()
         self._tool_updates.close()
         self._queue.shutdown()
-        self._coordinator.close()
+        self._engine_router.close()
         self._database.pause_active_tasks()
         self._keep_awake.close()
         if self._tray_icon is not None:

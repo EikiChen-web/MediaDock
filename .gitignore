@@ -59,6 +59,7 @@ MediaDock-review.zip
 tools/yt-dlp/
 tools/ffmpeg/
 tools/deno/
+tools/aria2/
 
 # Downloaded media (never commit real downloads)
 *.mp4

@@ -13,6 +13,7 @@ from typing import Callable, Mapping
 PROJECT_ROOT_ENV = "MEDIADOCK_PROJECT_ROOT"
 
 _LOCAL_TOOL_PATHS = {
+    "aria2": Path("tools") / "aria2" / "aria2c.exe",
     "yt-dlp": Path("tools") / "yt-dlp" / "yt-dlp.exe",
     "ffmpeg": Path("tools") / "ffmpeg" / "ffmpeg.exe",
     "ffprobe": Path("tools") / "ffmpeg" / "ffprobe.exe",
@@ -20,6 +21,7 @@ _LOCAL_TOOL_PATHS = {
 }
 
 _EXECUTABLE_NAMES = {
+    "aria2": "aria2c",
     "yt-dlp": "yt-dlp",
     "ffmpeg": "ffmpeg",
     "ffprobe": "ffprobe",

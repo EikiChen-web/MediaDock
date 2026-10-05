@@ -64,6 +64,14 @@ ApplicationWindow {
         }
     }
 
+    FileDownloadDialog {
+        id: fileDownloadDialog
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        backend: window.appBackend
+        theme: window.appTheme
+    }
+
     SettingsDialog {
         id: settingsDialog
         objectName: "settingsDialog"
@@ -196,6 +204,7 @@ ApplicationWindow {
                     ToolTip.text: backend.darkTheme ? "切换浅色主题" : "切换深色主题"
                     onClicked: backend.toggleTheme()
                 }
+                PrimaryButton { objectName: "fileDownloadEntry"; theme: window.appTheme; compact: true; text: "普通文件"; onClicked: fileDownloadDialog.open() }
                 PrimaryButton { theme: window.appTheme; compact: true; text: "设置"; onClicked: settingsDialog.open() }
             }
         }

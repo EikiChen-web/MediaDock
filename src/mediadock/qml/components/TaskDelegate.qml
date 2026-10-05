@@ -79,7 +79,7 @@ Rectangle {
                 objectName: "taskThumbnailPlaceholder"
                 anchors.centerIn: parent
                 visible: thumbnailImage.status !== Image.Ready
-                text: root.site === "youtube" ? "YT" : root.site === "bilibili" ? "B站" : "WEB"
+                text: root.resolution === "普通文件" ? "文件" : root.site === "youtube" ? "YT" : root.site === "bilibili" ? "B站" : "WEB"
                 color: theme.subtle
                 font.pixelSize: 18
                 font.weight: Font.Bold
@@ -194,7 +194,8 @@ Rectangle {
                 PrimaryButton { theme: root.theme; compact: true; text: "恢复"; visible: root.status === "paused" || root.status === "waiting_network"; onClicked: root.resumeRequested(root.taskId) }
                 PrimaryButton { theme: root.theme; compact: true; text: "取消"; visible: ["pending","analyzing","waiting_network","downloading","merging","paused"].indexOf(root.status) >= 0; onClicked: root.cancelRequested(root.taskId) }
                 PrimaryButton { theme: root.theme; compact: true; text: "重试"; visible: root.status === "failed" || root.status === "cancelled"; onClicked: root.retryRequested(root.taskId) }
-                PrimaryButton { objectName: "taskOpenFileButton"; theme: root.theme; compact: true; text: "打开文件"; visible: root.status === "completed" && root.finalFilepath.length > 0; enabled: root.fileExists; onClicked: root.openFileRequested(root.taskId) }
+                PrimaryButton { theme: root.theme; compact: true; text: "从头新下载（保留旧断点）"; visible: root.resolution === "普通文件" && ["failed", "paused", "cancelled"].indexOf(root.status) >= 0; onClicked: root.redownloadRequested(root.taskId) }
+                PrimaryButton { objectName: "taskOpenFileButton"; theme: root.theme; compact: true; text: "打开文件"; visible: root.resolution !== "普通文件" && root.status === "completed" && root.finalFilepath.length > 0; enabled: root.fileExists; onClicked: root.openFileRequested(root.taskId) }
                 PrimaryButton { objectName: "taskRedownloadButton"; theme: root.theme; compact: true; text: "重新下载"; visible: root.status === "completed" || root.status === "skipped"; onClicked: root.redownloadRequested(root.taskId) }
                 PrimaryButton { theme: root.theme; compact: true; text: "打开目录"; visible: root.status === "completed" || root.status === "skipped"; onClicked: root.openFolderRequested(root.taskId) }
                 PrimaryButton { theme: root.theme; compact: true; danger: true; text: "删除"; visible: ["downloading","merging","analyzing"].indexOf(root.status) < 0; onClicked: root.removeRequested(root.taskId) }

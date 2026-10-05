@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "key": "aria2",
+  "version": "1.37.0",
+  "path": "tools/aria2/aria2c.exe",
+  "asset": "aria2-1.37.0-win-64bit-build1.zip",
+  "source_url": "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip",
+  "size_bytes": 2475379,
+  "sha256": "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288",
+  "binary_sha256": "be2099c214f63a3cb4954b09a0becd6e2e34660b886d4c898d260febfe9d70c2",
+  "upstream_asset_digest": null,
+  "verification": "Official GitHub HTTPS release metadata and size; locally computed hashes are acquisition/copy identities, not an upstream signature.",
+  "version_output": "aria2 version 1.37.0\nCopyright (C) 2006, 2019 Tatsuhiro Tsujikawa\n\nThis program is free software; you can redistribute it and/or modify\nit under the terms of the GNU General Public License as published by\nthe Free Software Foundation; either version 2 of the License, or\n(at your option) any later version.\n\nThis program is distributed in the hope that it will be useful,\nbut WITHOUT ANY WARRANTY; without even the implied warranty of\nMERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the\nGNU General Public License for more details.\n\n** Configuration **\nEnabled Features: Async DNS, BitTorrent, Firefox3 Cookie, GZip, HTTPS, Message Digest, Metalink, XML-RPC, SFTP\nHash Algorithms: sha-1, sha-224, sha-256, sha-384, sha-512, md5, adler32\nLibraries: zlib/1.3 expat/2.5.0 sqlite3/3.43.1 GMP/6.3.0 c-ares/1.19.1 libssh2/1.11.0\nCompiler: mingw-w64 8.0.0 (alpha) / gcc 10-win32 20220113\n  built by  x86_64-pc-linux-gnu\n  targeting x86_64-w64-mingw32\n  on        Nov 15 2023 11:17:49\nSystem: Windows 6.2 (x86_64) (6.2)\n\nReport bugs to https://github.com/aria2/aria2/issues\nVisit https://aria2.github.io/\n",
+  "notices": [
+    "AUTHORS",
+    "COPYING",
+    "ChangeLog",
+    "LICENSE.OpenSSL",
+    "NEWS",
+    "README.html",
+    "README.mingw"
+  ]
+}
