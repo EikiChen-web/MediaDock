@@ -70,15 +70,15 @@ class FileFixture:
                     self.end_headers()
                     written = 0
                     for offset in range(start, end+1, 65536):
+                        if route == "/disconnect.bin" and offset >= 1024*1024:
+                            self.connection.shutdown(socket.SHUT_RDWR)
+                            break
                         chunk = CONTENT[offset:min(offset+65536, end+1)]
                         self.wfile.write(chunk)
                         self.wfile.flush()
                         written += len(chunk)
                         with fixture.lock:
                             fixture.sent += len(chunk)
-                        if route == "/disconnect.bin" and written >= 1024*1024:
-                            self.connection.shutdown(socket.SHUT_RDWR)
-                            break
                         time.sleep(fixture.delay)
                 except (OSError, ConnectionError):
                     pass

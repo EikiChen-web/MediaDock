@@ -13,9 +13,10 @@ import time
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 
-from mediadock.core.file_transfer import NAMESPACE, assert_target_available
+from mediadock.core.file_transfer import HTTP_RETRY_POLICY, NAMESPACE, assert_target_available
 from mediadock.services.aria2_process import Aria2Process, RpcError
-from mediadock.services.http_file_source import FileTransferError, probe_source
+from mediadock.services.http_file_source import FileTransferError, RelayState, probe_source
+from mediadock.services.file_resume import inspect_control
 
 
 def number(value):
@@ -23,6 +24,18 @@ def number(value):
         return max(0, int(value))
     except (TypeError, ValueError, OverflowError):
         return 0
+
+
+def transient_result(status, relay_failure):
+    code = number(status.get("errorCode"))
+    if code in {2, 5, 6, 19, 29}:
+        return True
+    if relay_failure is None or not relay_failure.transient:
+        return False
+    # aria2 1.37 reports an exhausted premature EOF as UNKNOWN_ERROR (1).
+    # Match its exact transport message; other unknown failures stay terminal.
+    return code == 22 or (code == 1 and status.get("errorMessage") in {
+        "Got EOF from the server.", "No URI available."})
 
 
 @dataclass
@@ -37,6 +50,7 @@ class Attempt:
     permitted: Event = field(default_factory=Event)
     thread: Thread | None = None
     uncertain: bool = False
+    epoch: int = 0
 
 
 class Aria2Engine(QObject):
@@ -88,6 +102,7 @@ class Aria2Engine(QObject):
             raise ValueError("文件任务 GID 无效")
         transfer["attempt"] = number(transfer.get("attempt")) + 1
         transfer["session"] = self.owner.session
+        transfer.update(retry_policy=dict(HTTP_RETRY_POLICY), recovery_count=0, reconnecting=False)
         self.queue.update_file_transfer(task["id"], transfer)
         attempt = Attempt(task["id"], transfer["attempt"], self.owner.session, transfer, self.queue.max_concurrent)
         self.attempts[task["id"]] = attempt
@@ -119,7 +134,7 @@ class Aria2Engine(QObject):
     def _emit(self, attempt, kind, payload=None):
         if not self.closed:
             try:
-                self.eventReady.emit(attempt, kind, payload)
+                self.eventReady.emit((attempt, attempt.epoch), kind, payload)
             except RuntimeError:
                 # Parent QObject can be destroyed while a worker is in I/O.
                 self.closed = True
@@ -132,33 +147,104 @@ class Aria2Engine(QObject):
         self._emit(attempt, "stopped" if confirmed else "uncertain")
 
     def _run(self, attempt):
+        try:
+            self.owner.start(attempt.cap)
+            while not self.closed and not attempt.stopped.is_set():
+                try:
+                    self._transfer_once(attempt)
+                    break
+                except FileTransferError as exc:
+                    if attempt.uncertain or not exc.transient:
+                        raise
+                    count = attempt.transfer["recovery_count"]
+                    if count >= HTTP_RETRY_POLICY["recoveries"]:
+                        raise FileTransferError(exc.category, "网络连接多次中断，自动续传失败；已保留断点，可稍后继续。", code="retry_exhausted") from None
+                    if self.closed or attempt.stopped.is_set():
+                        break
+                    if not self.owner.check_health():
+                        raise RpcError(code=self.owner.unavailable_code or "engine_control_unavailable")
+                    # The previous GID is inactive and its relay registration has
+                    # been revoked. Validate before reserving another attempt.
+                    self._resume_info(attempt)
+                    attempt.epoch += 1
+                    attempt.transfer["recovery_count"] = count + 1
+                    attempt.transfer["attempt"] += 1
+                    attempt.transfer["reconnecting"] = True
+                    self._checkpoint(attempt)
+                    self.owner.diagnostics.record("http_recovery", task_id=attempt.task_id,
+                        recovery=count+1, code=exc.code, process_alive=True)
+                    if attempt.stopped.wait(max(count+1, exc.retry_after)) or self.closed:
+                        break
+        except FileTransferError as exc:
+            self._emit(attempt, "error_pending", (exc.category, str(exc)))
+        except (OSError, ValueError, KeyError, TypeError):
+            self._emit(attempt, "error_pending", ("disk", "文件任务错误：无法读取或保存工作数据"))
+        finally:
+            attempt.transfer["reconnecting"] = False
+            self._emit(attempt, "transfer", deepcopy(attempt.transfer))
+            self._emit(attempt, "uncertain" if attempt.uncertain else "stopped")
+
+    def _checkpoint(self, attempt):
+        attempt.persisted.clear()
+        self._emit(attempt, "prepared", deepcopy(attempt.transfer))
+        while not attempt.persisted.wait(.05):
+            if self.closed or attempt.stopped.is_set():
+                return False
+        return not self.closed and not attempt.stopped.is_set()
+
+    def _probe(self, attempt, resuming):
+        for index in range(HTTP_RETRY_POLICY["max_tries"]):
+            if self.closed or attempt.stopped.is_set():
+                raise FileTransferError("cancelled", "任务已停止")
+            try:
+                return probe_source(attempt.transfer, resuming)
+            except FileTransferError as exc:
+                if not exc.transient:
+                    raise
+                if index+1 == HTTP_RETRY_POLICY["max_tries"]:
+                    raise FileTransferError(exc.category, "网络连接多次失败，自动重连已停止；现有断点已保留，可稍后继续。",
+                                            code="probe_retry_exhausted") from None
+                self.owner.diagnostics.record("http_probe_retry", task_id=attempt.task_id, retry=index+1, code=exc.code)
+                attempt.transfer["reconnecting"] = True
+                self._emit(attempt, "transfer", deepcopy(attempt.transfer))
+                if attempt.stopped.wait(max(HTTP_RETRY_POLICY["retry_wait"], exc.retry_after)):
+                    raise FileTransferError("cancelled", "任务已停止")
+
+    def _resume_info(self, attempt):
+        transfer = attempt.transfer
+        if Path(transfer["target"]).exists():
+            raise FileTransferError("target", "目标冲突：文件已存在；已保留断点")
+        control = inspect_control(Path(transfer["part"]), transfer.get("validator", {}).get("size"))
+        info = self._probe(attempt, True)
+        if info["size"] != control["size"]:
+            raise FileTransferError("resume", "无法续传：资源大小已变化；已保留断点")
+        return info
+
+    def _transfer_once(self, attempt):
         transfer = attempt.transfer
         gid = transfer["gid"]
         relay_url = ""
         relay_stopped = Event()
         registered = False
         try:
-            self.owner.start(attempt.cap)
             part = Path(transfer["part"])
             control = Path(str(part) + ".aria2")
             resuming = part.exists() or control.exists()
-            if resuming and (not part.is_file() or not control.is_file() or control.stat().st_size < 16):
-                raise FileTransferError("resume", "无法续传：部分文件或 .aria2 控制文件缺失/损坏，已保留现有数据")
-            info = probe_source(transfer, resuming)
+            info = self._resume_info(attempt) if resuming else self._probe(attempt, False)
             transfer["validator"] = info
             part.parent.mkdir(parents=True, exist_ok=True)
-            self._emit(attempt, "prepared", transfer)
-            while not attempt.persisted.wait(.05):
-                if self.closed or attempt.stopped.is_set():
-                    return
-            if self.closed or attempt.stopped.is_set():
+            if not self._checkpoint(attempt):
                 return
-            errors = []
-            relay_url = self.owner.relay.register(transfer, relay_stopped, errors)
+            state = RelayState(lambda summary, generation=transfer["attempt"]: self.owner.diagnostics.record(
+                               "http_range", task_id=attempt.task_id, attempt=generation, **summary))
+            relay_url = self.owner.relay.register(deepcopy(transfer), relay_stopped, state)
             options = {"dir": str(part.parent), "out": part.name,
                        "split": str(transfer["connections"] if info["ranges"] else 1),
                        "max-connection-per-server": str(transfer["connections"] if info["ranges"] else 1),
-                       "min-split-size": "1M", "http-accept-gzip": "false"}
+                       "min-split-size": "1M", "http-accept-gzip": "false", "always-resume": "true",
+                       "max-tries": str(HTTP_RETRY_POLICY["max_tries"]), "timeout": str(HTTP_RETRY_POLICY["timeout"]),
+                       "connect-timeout": str(HTTP_RETRY_POLICY["connect_timeout"]),
+                       "retry-wait": str(HTTP_RETRY_POLICY["retry_wait"])}
             # Old paused GIDs carry expired relay URLs. Remove only after stop;
             # new submission retains the same persisted GID and engine control file.
             try:
@@ -191,6 +277,7 @@ class Aria2Engine(QObject):
                     self.owner.rpc("removeDownloadResult", gid)
             registered = True  # includes ambiguous accepted addUri timeouts
             self.owner.add_once(gid, relay_url, options)
+            attempt.permitted.clear()
             self._emit(attempt, "ready")
             while not attempt.permitted.wait(.05):
                 if self.closed or attempt.stopped.is_set():
@@ -198,18 +285,23 @@ class Aria2Engine(QObject):
             if self.closed or attempt.stopped.is_set():
                 return
             self.owner.unpause_once(gid)
+            transfer["reconnecting"] = False
+            self._emit(attempt, "transfer", deepcopy(transfer))
             while not attempt.stopped.wait(.15):
                 if self.closed:
                     return
                 status = self.owner.status(gid)
-                state = status["status"]
+                current_state = status["status"]
+                fatal = state.failure()
+                if fatal:
+                    raise fatal
                 total = number(status.get("totalLength"))
                 done = number(status.get("completedLength"))
                 speed = number(status.get("downloadSpeed"))
                 self._emit(attempt, "progress", {"downloaded_bytes": done, "total_bytes": total or None,
                     "speed": speed, "eta": max(0, total-done)//speed if speed and total else None,
                     "progress": min(99.9, done*100/total) if total else None, "indeterminate": not total})
-                if state == "complete":
+                if current_state == "complete":
                     if not part.is_file():
                         raise FileTransferError("disk", "磁盘错误：完成文件不存在")
                     digest = hashlib.sha256()
@@ -226,18 +318,20 @@ class Aria2Engine(QObject):
                         raise FileTransferError("integrity", "完整性错误：实际大小不匹配")
                     self._emit(attempt, "complete", {"sha256": value, "size": part.stat().st_size})
                     return
-                if state == "error":
-                    if errors:
-                        raise FileTransferError(*errors[-1])
+                if current_state == "error":
                     code = number(status.get("errorCode"))
-                    category = "resume" if code in {8, 10, 13} else "disk" if code in {9, 14, 16, 17, 18, 19} else "http"
-                    raise FileTransferError(category, f"{ {'resume':'无法续传','disk':'磁盘错误','http':'HTTP 传输错误'}[category]}：aria2 code {code}；工作文件已保留")
-                if state in {"paused", "removed"}:
+                    last, tail = state.snapshot()
+                    transfer["last_http_error"] = {"aria2_code": code, "message_present": bool(status.get("errorMessage")),
+                        "message_sha256": hashlib.sha256(str(status.get("errorMessage", "")).encode()).hexdigest(),
+                        "relay_code": last.code if last else "unknown", "range_tail": tail}
+                    self.owner.diagnostics.record("http_gid_error", task_id=attempt.task_id,
+                        attempt=transfer["attempt"], **transfer["last_http_error"])
+                    transient = transient_result(status, last)
+                    category = "resume" if code in {8, 10, 13} else "disk" if code in {9, 14, 15, 16, 17, 18} else "http"
+                    raise FileTransferError(category, f"HTTP 传输错误：aria2 code {code}；工作文件已保留",
+                        transient=transient, code=last.code if last else f"aria2_{code}", retry_after=last.retry_after if last else 0)
+                if current_state in {"paused", "removed"}:
                     return
-        except FileTransferError as exc:
-            self._emit(attempt, "error_pending", (exc.category, str(exc)))
-        except (OSError, ValueError, KeyError, TypeError):
-            self._emit(attempt, "error_pending", ("disk", "文件任务错误：无法读取或保存工作数据"))
         finally:
             confirmed = not registered or self.owner.confirm_stopped(gid)
             relay_stopped.set()
@@ -245,10 +339,14 @@ class Aria2Engine(QObject):
                 self.owner.relay.unregister(relay_url)
             # Retain the slot and attempt until inactivity is confirmed. Only the
             # shared process owner may decide to terminate an unhealthy daemon.
-            self._emit(attempt, "stopped" if confirmed else "uncertain")
+            attempt.uncertain = not confirmed
 
     @Slot(object, str, object)
     def _apply(self, attempt, kind, payload):
+        if isinstance(attempt, tuple):
+            attempt, epoch = attempt
+            if epoch != attempt.epoch:
+                return
         if self.closed or self.attempts.get(attempt.task_id) is not attempt or attempt.session != self.owner.session:
             return
         task_id = attempt.task_id
@@ -268,7 +366,11 @@ class Aria2Engine(QObject):
             attempt.stopped.set()
         elif kind == "prepared" and not attempt.stopped.is_set():
             self.queue.update_file_transfer(task_id, payload)
+            self.queue.update_progress(task_id)
             attempt.persisted.set()
+        elif kind == "transfer":
+            self.queue.update_file_transfer(task_id, payload)
+            self.queue.update_progress(task_id)
         elif kind == "ready":
             if self.queue.scheduling_blocked:
                 attempt.stopped.set()

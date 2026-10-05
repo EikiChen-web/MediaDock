@@ -442,6 +442,7 @@ ApplicationWindow {
                                 currentItem: model.currentItem
                                 totalItems: model.totalItems
                                 errorMessage: model.errorMessage
+                                recoveryText: model.recoveryText
                                 onPauseRequested: function(id) { backend.pauseTask(id) }
                                 onResumeRequested: function(id) { backend.resumeTask(id) }
                                 onCancelRequested: function(id) { backend.cancelTask(id) }

@@ -10,6 +10,9 @@ from uuid import uuid4
 
 NAMESPACE = "file_transfer"
 ENGINE = "aria2_http"
+HTTP_RETRY_POLICY = {"max_tries": 8, "retry_wait": 1, "timeout": 60,
+                     "connect_timeout": 10, "source_timeout": 30, "recoveries": 2,
+                     "max_retry_after": 10}
 
 
 def engine_id(task: dict) -> str:

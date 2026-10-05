@@ -280,7 +280,7 @@ def test_forced_parent_exit_recovery(tmp_path, qapp):
 def test_real_errors_never_complete(harness, tmp_path, qapp, route):
     with FileFixture(delay=.001) as fixture:
         task_id = harness.add(fixture.url + "/" + route, tmp_path / "output")
-        until(qapp, lambda: harness.state(task_id)["status"] == "failed")
+        until(qapp, lambda: harness.state(task_id)["status"] == "failed", timeout=70)
         assert not (tmp_path / "output" / "result.bin").exists()
         assert not harness.engine.is_running(task_id)
 

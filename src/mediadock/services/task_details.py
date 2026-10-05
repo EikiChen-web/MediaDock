@@ -278,6 +278,9 @@ class TaskDetailsService(QObject):
                 ("Last-Modified", transfer.get("validator", {}).get("modified")),
                 ("网络", "配置代理" if transfer.get("network", {}).get("proxy") else "直连"),
                 ("GID", transfer.get("gid")), ("Attempt", transfer.get("attempt")),
+                ("重试策略", "aria2 最多 8 次，间隔 1 s，超时 60 s；自动恢复最多 2 次"
+                 if transfer.get("retry_policy") else "未记录"),
+                ("自动恢复次数", transfer.get("recovery_count", 0)),
                 ("完整性", transfer.get("integrity", "尚未完成")), ("SHA256", transfer.get("sha256")),
             ])
             self._snapshot["selected"] = []

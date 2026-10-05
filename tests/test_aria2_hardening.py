@@ -150,7 +150,7 @@ def test_relay_error_does_not_end_healthy_task(harness, qapp, tmp_path):
     with FileFixture(delay=.015) as fixture:
         good = harness.add(fixture.url + "/range.bin", tmp_path / "output", name="good.bin", connections=1)
         bad = harness.add(fixture.url + "/disconnect.bin", tmp_path / "output", name="bad.bin", connections=1)
-        until(qapp, lambda: harness.state(bad)["status"] == "failed")
+        until(qapp, lambda: harness.state(bad)["status"] == "failed", timeout=70)
         owner = harness.engine.owner
         pid, job = owner.process.pid, owner.job.handle
         completed(qapp, harness, good)

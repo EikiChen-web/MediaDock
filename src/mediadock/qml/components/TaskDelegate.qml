@@ -24,6 +24,7 @@ Rectangle {
     property int currentItem: 0
     property int totalItems: 0
     property string errorMessage: ""
+    property string recoveryText: ""
 
     signal pauseRequested(string taskId)
     signal resumeRequested(string taskId)
@@ -165,7 +166,7 @@ Rectangle {
                     id: secondaryInfo
                     objectName: "taskFilenameText"
                     Layout.fillWidth: true
-                    text: root.errorMessage || root.displayedFilename
+                    text: root.errorMessage || root.recoveryText || root.displayedFilename
                     textFormat: Text.PlainText
                     visible: text.length > 0
                     color: root.errorMessage.length > 0 ? theme.danger : theme.muted

@@ -15,6 +15,7 @@ import time
 from mediadock.services.aria2_diagnostics import Aria2Diagnostics
 
 from mediadock.services.http_file_source import FileTransferError, HttpFileSource
+from mediadock.core.file_transfer import HTTP_RETRY_POLICY
 from mediadock.services.owned_process_job import OwnedProcessJob
 
 
@@ -240,7 +241,9 @@ class Aria2Process:
                     "--enable-dht6=false", "--enable-peer-exchange=false", "--bt-enable-lpd=false",
                     "--check-certificate=true", "--auto-save-interval=1",
                     "--file-allocation=none", "--allow-overwrite=false", "--auto-file-renaming=false",
-                    "--always-resume=true", "--max-tries=1", "--connect-timeout=4", "--timeout=5",
+                    "--always-resume=true", f"--max-tries={HTTP_RETRY_POLICY['max_tries']}",
+                    f"--connect-timeout={HTTP_RETRY_POLICY['connect_timeout']}",
+                    f"--timeout={HTTP_RETRY_POLICY['timeout']}", f"--retry-wait={HTTP_RETRY_POLICY['retry_wait']}",
                     "--quiet=true", "--summary-interval=0", "--all-proxy=", "--http-proxy=",
                     "--https-proxy=", "--ftp-proxy=", "--no-proxy=*", "--disk-cache=0"]
             env = {key: value for key, value in os.environ.items()
@@ -344,7 +347,7 @@ class Aria2Process:
             process_alive=self.process is not None and self.process.poll() is None)
 
     def status(self, gid):
-        return self.task_rpc("tellStatus", gid, ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "errorCode"])
+        return self.task_rpc("tellStatus", gid, ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "errorCode", "errorMessage"])
 
     def add_once(self, gid, url, options):
         try:

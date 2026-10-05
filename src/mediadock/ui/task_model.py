@@ -1,7 +1,7 @@
 """Read-only QML list model reflecting the task service."""
 
 from __future__ import annotations
-from mediadock.core.file_transfer import is_file_task
+from mediadock.core.file_transfer import NAMESPACE, is_file_task
 
 from typing import Any, Mapping
 
@@ -81,6 +81,7 @@ class TaskListModel(QAbstractListModel):
     FinalFilepathRole = Qt.UserRole + 17
     AuthorRole = Qt.UserRole + 18
     FileExistsRole = Qt.UserRole + 19
+    RecoveryTextRole = Qt.UserRole + 20
 
     _ROLE_NAMES = {
         TaskIdRole: b"taskId",
@@ -102,6 +103,7 @@ class TaskListModel(QAbstractListModel):
         FinalFilepathRole: b"finalFilepath",
         AuthorRole: b"author",
         FileExistsRole: b"fileExists",
+        RecoveryTextRole: b"recoveryText",
     }
 
     def __init__(self, tasks: list[Mapping[str, Any]] | None = None, parent=None) -> None:
@@ -177,6 +179,13 @@ class TaskListModel(QAbstractListModel):
             return str(task.get("author") or "")
         if role == self.FileExistsRole:
             return bool(task.get("file_exists", True))
+        if role == self.RecoveryTextRole:
+            if is_file_task(task) and task.get("status") == "downloading":
+                transfer = task["raw_options"][NAMESPACE]
+                if transfer.get("reconnecting"):
+                    count = transfer.get("recovery_count", 0)
+                    return f"正在重新连接… 自动重试 {count}/2" if count else "正在重新连接…"
+            return ""
         return None
 
     @Slot(list)
