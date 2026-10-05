@@ -202,7 +202,7 @@ def test_partial_result_retains_unsupported_and_local_versions(qapp, tmp_path, r
         assert item["currentVersion"] == version
         assert item["status"] == "check_unavailable"
         assert "暂不支持在线检查" in item["message"]
-    assert "1/3" in service.checkSummary
+    assert "1/1" in service.checkSummary
     assert finished == [("check", True)]
     assert len(writes) == 1
     service.checkTool("deno")

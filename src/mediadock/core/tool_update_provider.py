@@ -60,6 +60,8 @@ class ToolUpdateProvider(Protocol):
 class NullToolUpdateProvider:
     """Safe default which performs no network access or update."""
 
+    supported_tools: tuple[str, ...] = ()
+
     def get_latest_version(
         self, _tool_key: str, _current_version: str
     ) -> ToolUpdateRelease | None:

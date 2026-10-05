@@ -219,6 +219,7 @@ def test_project_local_tools_never_enqueue_winget(
         "ffprobe": root / "tools" / "ffmpeg" / "ffprobe.exe",
         "deno": root / "tools" / "deno" / "deno.exe",
         "winget": tmp_path / "system" / "winget.exe",
+        "aria2": root / "tools" / "aria2" / "aria2c.exe",
     }
     for path in paths.values():
         path.parent.mkdir(parents=True, exist_ok=True)

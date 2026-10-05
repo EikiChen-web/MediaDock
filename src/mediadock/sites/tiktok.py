@@ -27,7 +27,7 @@ class TikTokAdapter(SiteAdapter):
             proxy_mode=settings.network.route_for(SiteType.GENERIC, hostname),
             cookie_mode=settings.cookies.mode_for(SiteType.GENERIC, hostname),
             proxy_required=False,
-            proxy_url=settings.network.youtube_proxy,
+            proxy_url=settings.network.proxy_url,
         )
 
     def command_options(self) -> tuple[str, ...]:

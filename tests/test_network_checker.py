@@ -88,8 +88,8 @@ def test_youtube_connectivity_probe_is_explicit_and_uses_proxy() -> None:
     assert probe.args[probe.args.index("--proxy") + 1] == "http://127.0.0.1:7897"
 
 
-def test_bilibili_connectivity_probe_forces_direct_route() -> None:
-    probe = NetworkChecker.build_connectivity_probe("bilibili")
+def test_connectivity_probe_obeys_explicit_direct_route() -> None:
+    probe = NetworkChecker.build_connectivity_probe("bilibili", direct=True)
 
     assert probe.url == BILIBILI_CONNECTIVITY_TEST_URL
     assert probe.args[-1] == BILIBILI_CONNECTIVITY_TEST_URL

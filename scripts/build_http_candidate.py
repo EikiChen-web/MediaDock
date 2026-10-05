@@ -38,16 +38,16 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9]{4,16}", args.id):
         raise ValueError("Candidate id must be 4-16 lowercase letters/digits")
-    evidence = ROOT / ".cache" / ("p1b-build-" + args.id)
-    output = ROOT / ".cache/nuitka/work" / ("p1b-" + args.id)
-    candidate = ROOT / "dist/candidates" / ("MediaDock-HTTP-P1B-RC3-" + args.id)
+    evidence = ROOT / ".cache" / ("p1c-build-" + args.id)
+    output = ROOT / ".cache/nuitka/work" / ("p1c-" + args.id)
+    candidate = ROOT / "dist/candidates" / ("MediaDock-HTTP-P1C-RC1-" + args.id)
     if any(p.exists() for p in (evidence, output, candidate)):
         raise FileExistsError("Fresh evidence, compiler output and candidate paths are required")
     if run(["git", "branch", "--show-current"]) != "feature/aria2-http":
         raise RuntimeError("Unexpected branch")
     run(["git", "diff", "--check"])
     if run(["git", "status", "--porcelain"]):
-        raise RuntimeError("RC3 requires a clean committed source tree")
+        raise RuntimeError("Phase 1C RC1 requires a clean committed source tree")
     head = run(["git", "rev-parse", "HEAD"])
     baseline = json.loads(run(["git", "show", "9e5befbc5ee9caf3360ebdad403dc252d440ab87:tools/manifest.json"]))
     source_manifest = ROOT / "tools/manifest.json"

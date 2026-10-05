@@ -31,8 +31,7 @@ def test_invalid_proxy_rejected(proxy, tmp_path):
 
 
 def test_file_settings_roundtrip_and_task_snapshot(backend, tmp_path):
-    youtube = backend._settings_model.network.youtube_proxy
-    assert backend.fileDownloadSettings == {"default_connections": 4, "proxy_mode": "direct", "http_proxy": ""}
+    assert backend.fileDownloadSettings == {"default_connections": 4, "proxy_mode": "configured", "http_proxy": "http://127.0.0.1:7897"}
     assert backend.saveFileDownloadSettings(8, True, "http://127.0.0.1:23456")
     assert backend.addFileDownloads("https://example.test/a", str(tmp_path / "files"), "a", 8, True, False)
     task = deepcopy(backend._queue.tasks[0])
@@ -42,7 +41,8 @@ def test_file_settings_roundtrip_and_task_snapshot(backend, tmp_path):
     restored = SettingsService(backend._settings_service.path).load_model()
     assert restored.file_downloads.default_connections == 1
     assert restored.file_downloads.proxy_mode == "direct"
-    assert restored.network.youtube_proxy == youtube
+    assert restored.network.proxy_url == ""
+    assert restored.network.default_route.value == "direct"
     assert not backend.saveFileDownloadSettings(4, True, "http://u:PRIVATE@host:123")
     assert "PRIVATE" not in backend._settings_service.path.read_text(encoding="utf-8")
 

@@ -53,7 +53,7 @@ def test_youtube_uses_proxy_and_firefox_cookie(settings: AppSettings) -> None:
 def test_bilibili_inherits_global_cookie_by_default(settings: AppSettings) -> None:
     command = CommandBuilder(settings).build(BILIBILI_URL)
     proxy_index = command.index("--proxy")
-    assert command[proxy_index + 1] == ""
+    assert command[proxy_index + 1] == settings.network.proxy_url
     assert argument_value(command, "--cookies-from-browser") == "firefox"
     assert "--sleep-interval" not in command
 
@@ -88,11 +88,11 @@ def test_cookie_modes_do_not_cross_contaminate_sites(settings: AppSettings) -> N
     assert "--cookies" not in tiktok
 
 
-def test_bilibili_remains_direct_even_if_proxy_is_requested(settings: AppSettings) -> None:
+def test_bilibili_obeys_explicit_proxy(settings: AppSettings) -> None:
     command = CommandBuilder(settings).build(
         BILIBILI_URL, proxy_mode=ProxyMode.PROXY
     )
-    assert argument_value(command, "--proxy") == ""
+    assert argument_value(command, "--proxy") == settings.network.proxy_url
 
 
 def test_youtube_can_be_explicitly_forced_direct(settings: AppSettings) -> None:
@@ -305,11 +305,11 @@ def test_custom_arguments_cannot_override_owned_policy_or_add_urls(
         CommandBuilder(settings).build(YOUTUBE_URL, custom_args=custom_args)
 
 
-def test_bilibili_direct_setting_can_be_explicitly_disabled(settings: AppSettings) -> None:
-    settings.network.bilibili_force_direct = False
+def test_bilibili_obeys_default_direct(settings: AppSettings) -> None:
+    settings.network.default_route = ProxyMode.DIRECT
     command = CommandBuilder(settings).build(BILIBILI_URL)
 
-    assert "--proxy" not in command
+    assert argument_value(command, "--proxy") == ""
 
 
 def test_qprocess_contract_keeps_program_separate(settings: AppSettings) -> None:
@@ -323,8 +323,8 @@ def test_analysis_command_uses_same_site_routes(settings: AppSettings) -> None:
     builder = CommandBuilder(settings)
     youtube = builder.build_analysis_command(YOUTUBE_URL)
     bilibili = builder.build_analysis_command(BILIBILI_URL)
-    assert argument_value(youtube, "--proxy") == settings.network.youtube_proxy
-    assert argument_value(bilibili, "--proxy") == ""
+    assert argument_value(youtube, "--proxy") == settings.network.proxy_url
+    assert argument_value(bilibili, "--proxy") == settings.network.proxy_url
     assert "--dump-single-json" in youtube
     assert "--flat-playlist" in youtube
     assert "--skip-download" in youtube

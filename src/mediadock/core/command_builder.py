@@ -376,19 +376,15 @@ class CommandBuilder:
         policy = adapter_for_site(site).policy(self.settings, hostname)
         requested_route = _coerce_optional_enum(ProxyMode, proxy_mode)
 
-        if site is SiteType.BILIBILI and self.settings.network.bilibili_force_direct:
-            route = ProxyMode.DIRECT
-        elif requested_route in {None, ProxyMode.AUTO}:
+        if requested_route in {None, ProxyMode.AUTO}:
             route = policy.proxy_mode
         else:
             route = requested_route
 
-        arguments: list[str] = []
-        if route is ProxyMode.PROXY:
-            effective_proxy = proxy_url or policy.proxy_url or self.settings.network.youtube_proxy
-            arguments.extend(["--proxy", _validate_proxy_url(effective_proxy)])
-        elif route is ProxyMode.DIRECT:
-            arguments.extend(["--proxy", ""])
+        from mediadock.core.network_routing import resolve_route
+
+        effective_proxy = resolve_route(url, route.value, proxy_url or self.settings.network.proxy_url)
+        arguments: list[str] = ["--proxy", _validate_proxy_url(effective_proxy) if effective_proxy else ""]
 
         effective_cookie = _coerce_optional_enum(CookieMode, cookie_mode)
         if effective_cookie is None:

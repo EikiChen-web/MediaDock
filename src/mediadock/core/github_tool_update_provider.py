@@ -43,6 +43,7 @@ class _GitHubRedirects(HTTPRedirectHandler):
 
 
 class GitHubYtDlpUpdateProvider:
+    supported_tools = ("yt-dlp",)
     """Synchronous contract, invoked by ToolUpdateService's single worker.
 
     Trust comes from the official HTTPS API's sha256 digest, never from

@@ -317,15 +317,15 @@ ApplicationWindow {
                         }
                         PrimaryButton { theme: window.appTheme; compact: true; text: "浏览"; onClicked: { var chosen = backend.chooseDownloadDirectory(pathField.text); if (chosen) pathField.text = chosen } }
                         PrimaryButton { theme: window.appTheme; compact: true; text: "打开"; onClicked: backend.openDirectory(pathField.text) }
-                        CheckBox { id: forceDirect; text: "本次强制直连"; visible: backend.detectSite(urlField.text) === "youtube" }
+                        CheckBox { id: forceDirect; text: "本次强制直连"; visible: false }
                         ThemedComboBox {
                             id: routeCombo
                             objectName: "mainRouteCombo"
                             theme: window.appTheme
-                            visible: backend.detectSite(urlField.text) === "generic"
+                            visible: true
                             Layout.preferredWidth: visible ? 112 : 0
                             property var values: ["auto", "direct", "proxy"]
-                            model: ["自动路由", "强制直连", "使用代理"]
+                            model: ["默认网络策略", "本次直连", "使用代理规则"]
                         }
                         TextField {
                             id: customFormatField

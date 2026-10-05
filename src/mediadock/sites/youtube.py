@@ -76,18 +76,14 @@ class YouTubeAdapter(SiteAdapter):
         self, settings: AppSettings | None = None, hostname: str = ""
     ) -> SitePolicy:
         settings = settings or AppSettings()
-        proxy_mode = (
-            ProxyMode.PROXY
-            if settings.network.youtube_require_proxy
-            else ProxyMode.AUTO
-        )
+        proxy_mode = settings.network.route_for(self.site_type, hostname)
         return SitePolicy(
             site=self.site_type,
             display_name=self.display_name,
             proxy_mode=proxy_mode,
             cookie_mode=settings.cookies.mode_for(self.site_type, hostname),
-            proxy_required=settings.network.youtube_require_proxy,
-            proxy_url=settings.network.youtube_proxy,
+            proxy_required=proxy_mode is ProxyMode.PROXY,
+            proxy_url=settings.network.proxy_url,
         )
 
 

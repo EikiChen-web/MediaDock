@@ -370,10 +370,8 @@ class TaskQueue:
         return bool(result)
 
     @staticmethod
-    def _requires_youtube_proxy(task: Mapping[str, Any]) -> bool:
+    def _requires_proxy(task: Mapping[str, Any]) -> bool:
         if is_file_task(task):
-            return False
-        if task.get("site") != "youtube":
             return False
         proxy_mode = str(task.get("proxy_mode", "auto")).lower()
         if proxy_mode in {"direct", "none", "off", "force_direct"}:
@@ -382,9 +380,7 @@ class TaskQueue:
         if isinstance(options, Mapping):
             if options.get("force_direct") is True:
                 return False
-            if options.get("youtube_proxy_required") is False:
-                return False
-        return True
+        return proxy_mode == "proxy"
 
     def _set_status(
         self,
@@ -420,7 +416,7 @@ class TaskQueue:
             for task in self._tasks.values():
                 if task["status"] not in {"pending", "waiting_network"}:
                     continue
-                if self._requires_youtube_proxy(task):
+                if self._requires_proxy(task):
                     if proxy_available is None:
                         try:
                             proxy_available = self._proxy_is_available()
@@ -913,7 +909,7 @@ class TaskQueue:
             with self._lock:
                 changed: list[dict[str, Any]] = []
                 for task in self._tasks.values():
-                    if task["status"] == "waiting_network" and self._requires_youtube_proxy(
+                    if task["status"] == "waiting_network" and self._requires_proxy(
                         task
                     ):
                         changed.append(self._set_status(task, "pending"))

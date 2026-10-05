@@ -196,7 +196,7 @@ def test_updater_queue_scheduling_gate_covers_background_operation(backend, monk
     started = []
     monkeypatch.setattr(backend._coordinator, "start_task", lambda task: started.append(task["id"]) or True)
     task = queue.enqueue(DownloadTask(url="https://www.youtube.com/watch?v=AAAAAAAAAAA", site="youtube",
-                                     raw_options={"youtube_proxy_required": True}))
+                                     proxy_mode="proxy"))
     completed = queue.enqueue(DownloadTask(url="https://www.youtube.com/watch?v=BBBBBBBBBBB", site="youtube"))
     queue.complete(completed["id"], schedule=False)
     queue.set_proxy_available(False)

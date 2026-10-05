@@ -128,10 +128,13 @@ Item {
                 Layout.fillWidth: true
                 text: "启动时检查组件更新"
                 font.pixelSize: 12
-                enabled: false
+                enabled: true
                 ToolTip.visible: hovered
-                ToolTip.text: "暂不启用启动时自动检查；请在此页面手动检查更新。"
-                onToggled: root.savePreferences()
+                ToolTip.text: "启动后在后台检查受支持组件的 stable 更新"
+                onToggled: {
+                    if (!checked) autoInstallCheck.checked = false
+                    root.savePreferences()
+                }
             }
 
             CheckBox {
@@ -140,14 +143,18 @@ Item {
                 Layout.fillWidth: true
                 text: "自动安装更新"
                 font.pixelSize: 12
-                enabled: false
+                enabled: true
                 ToolTip.visible: hovered
-                ToolTip.text: "暂不启用自动安装更新"
-                onToggled: root.savePreferences()
+                ToolTip.text: "仅自动安装支持在线更新的应用内组件；任务使用中时跳过"
+                onToggled: {
+                    if (checked) startupCheck.checked = true
+                    root.savePreferences()
+                }
             }
 
             RowLayout {
                 id: frequencyGroup
+                visible: false
                 objectName: "toolFrequencyGroup"
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
@@ -344,7 +351,7 @@ Item {
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
                                     height: 4
-                                    opacity: modelData.status === "checking" || modelData.status === "updating" ? 1 : 0
+                                    opacity: root.service.busy && (modelData.status === "checking" || modelData.status === "updating") ? 1 : 0
                                     indeterminate: opacity > 0 && modelData.progress <= 0
                                     value: modelData.progress / 100
                                 }

@@ -24,17 +24,12 @@ _FLAT_MODEL_PATHS: dict[str, tuple[str, str]] = {
     "show_notifications": ("general", "show_notifications"),
     "keep_awake": ("general", "keep_awake"),
     "restore_unfinished_tasks": ("general", "restore_incomplete_tasks"),
-    "youtube_proxy": ("network", "youtube_proxy"),
-    "youtube_proxy_required": ("network", "youtube_require_proxy"),
-    "bilibili_force_direct": ("network", "bilibili_force_direct"),
-    "generic_route_mode": ("network", "generic_default_mode"),
     "socket_timeout": ("network", "connection_timeout"),
     "retries": ("network", "retries"),
     "fragment_retries": ("network", "fragment_retries"),
     "sleep_requests": ("network", "sleep_requests"),
     "sleep_interval_min": ("network", "sleep_interval_min"),
     "sleep_interval_max": ("network", "sleep_interval_max"),
-    "domain_routes": ("network", "domain_routes"),
     "cookie_file": ("cookies", "cookie_file"),
     "domain_cookie_modes": ("cookies", "site_modes"),
     "yt_dlp_path": ("advanced", "yt_dlp_path"),
@@ -72,6 +67,7 @@ def _model_defaults_as_flat() -> dict[str, Any]:
     flat["site_cookie_modes"] = site_cookie_modes
     flat["schema_version"] = nested.get("schema_version", 1)
     flat["file_downloads"] = nested["file_downloads"]
+    flat["network"] = {key: nested["network"][key] for key in ("proxy_url", "default_route")}
     # AppSettings currently has no dedicated fields for these UI/runtime hints.
     # Keeping them as extensions preserves forwards/backwards compatibility.
     flat["ffprobe_path"] = ""
@@ -158,6 +154,8 @@ def _flat_payload_to_nested(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Build JSON accepted by ``AppSettings.from_dict`` from flat settings."""
 
     nested = AppSettings().to_dict()
+    if isinstance(payload.get("network"), Mapping):
+        nested["network"].update(deepcopy(payload["network"]))
     for flat_key, (group_name, field_name) in _FLAT_MODEL_PATHS.items():
         if flat_key in payload:
             nested[group_name][field_name] = deepcopy(payload[flat_key])
@@ -180,6 +178,19 @@ def _flat_payload_to_nested(payload: Mapping[str, Any]) -> dict[str, Any]:
 def _normalise_payload(
     payload: Mapping[str, Any], defaults: Mapping[str, Any]
 ) -> dict[str, Any]:
+    payload = deepcopy(dict(payload))
+    network = dict(payload.get("network") or {})
+    if "proxy_url" not in network:
+        legacy_proxy = payload.get("youtube_proxy", network.get("youtube_proxy"))
+        if legacy_proxy is not None:
+            network["proxy_url"] = legacy_proxy
+    # Legacy site rules are deliberately retired, never converted to overrides.
+    for key in ("youtube_proxy", "youtube_proxy_required", "youtube_require_proxy",
+                "bilibili_force_direct", "generic_route_mode", "generic_default_mode", "domain_routes"):
+        payload.pop(key, None)
+        network.pop(key, None)
+    if network:
+        payload["network"] = network
     has_model_groups = any(
         isinstance(payload.get(group), Mapping)
         for group in ("general", "network", "cookies", "advanced")

@@ -138,6 +138,7 @@ class NetworkChecker:
         proxy_url: str = "http://127.0.0.1:7897",
         url: str | None = None,
         socket_timeout: int = 20,
+        direct: bool = False,
     ) -> ConnectivityProbe:
         """Build, but do not execute, an explicit site test.
 
@@ -148,20 +149,19 @@ class NetworkChecker:
         normalized = site.strip().lower()
         if normalized in {"youtube", "youtube_music", "youtube music"}:
             target = url or YOUTUBE_CONNECTIVITY_TEST_URL
-            route = ["--proxy", proxy_url]
             site_name = "youtube"
         elif normalized in {"bilibili", "bili"}:
             target = url or BILIBILI_CONNECTIVITY_TEST_URL
-            route = ["--proxy", ""]
             site_name = "bilibili"
         else:
             if not url:
                 raise ValueError("通用站点连通性测试必须明确提供 URL")
             target = url
-            route = []
             site_name = normalized or "generic"
 
         _validate_http_url(target)
+        from mediadock.core.network_routing import resolve_route
+        route = ["--proxy", resolve_route(target, "direct" if direct else "proxy", proxy_url)]
         arguments = (
             "--simulate",
             "--skip-download",

@@ -81,14 +81,14 @@ def test_youtube_default_policy_requires_proxy_and_firefox_cookie() -> None:
 
 def test_bilibili_default_policy_inherits_global_cookie() -> None:
     policy = BilibiliAdapter().policy(AppSettings(), "www.bilibili.com")
-    assert policy.proxy_mode is ProxyMode.DIRECT
-    assert policy.proxy_url == ""
+    assert policy.proxy_mode is ProxyMode.PROXY
+    assert policy.proxy_url == AppSettings().network.proxy_url
     assert policy.cookie_mode is CookieMode.FIREFOX
 
 
 def test_tiktok_keeps_generic_route_and_cookie_policy() -> None:
     settings = AppSettings()
-    settings.network.domain_routes["www.tiktok.com"] = ProxyMode.DIRECT.value
+    settings.network.default_route = ProxyMode.DIRECT
 
     policy = TikTokAdapter().policy(settings, "www.tiktok.com")
 
@@ -97,9 +97,9 @@ def test_tiktok_keeps_generic_route_and_cookie_policy() -> None:
     assert policy.proxy_required is False
 
 
-def test_generic_domain_route_is_remembered() -> None:
+def test_generic_uses_default_route() -> None:
     settings = AppSettings()
-    settings.network.domain_routes["media.example"] = ProxyMode.PROXY.value
+    settings.network.default_route = ProxyMode.PROXY
     policy = GenericAdapter().policy(settings, "media.example")
     assert policy.proxy_mode is ProxyMode.PROXY
 

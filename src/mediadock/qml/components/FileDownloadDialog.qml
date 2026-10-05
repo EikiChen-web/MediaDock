@@ -63,10 +63,10 @@ Popup {
         RowLayout {
             Text { text: "每文件连接数"; color: root.theme.muted }
             ThemedComboBox { id: connections; objectName: "fileConnections"; theme: root.theme; model: ["1", "4", "8"]; currentIndex: 1 }
-            ThemedComboBox { id: route; objectName: "fileProxyMode"; theme: root.theme; model: ["直连", "使用普通文件 HTTP 代理"] }
+            ThemedComboBox { id: route; objectName: "fileProxyMode"; theme: root.theme; model: ["直连", "使用代理规则"] }
         }
         TextField { id: proxy; objectName: "fileHttpProxy"; Accessible.name: "普通文件 HTTP 代理"; visible: route.currentIndex === 1; Layout.fillWidth: true; placeholderText: "http://host:port（不支持账号密码）"; color: root.theme.text; selectByMouse: true; background: Rectangle { color: root.theme.surfaceAlt; border.color: root.theme.border; radius: 6 } }
-        Text { Layout.fillWidth: true; text: "连接数与代理选项保存为普通文件默认设置；已有任务保持创建时设置。"; color: root.theme.muted; wrapMode: Text.Wrap }
+        Text { Layout.fillWidth: true; text: "代理地址与默认网络策略和视频下载共用；已有任务保持创建时设置。"; color: root.theme.muted; wrapMode: Text.Wrap }
         Text { Layout.fillWidth: true; text: "已存在的目标不会覆盖。暂停后保留断点；服务器无法可靠续传时会停止并保留工作文件。"; color: root.theme.muted; wrapMode: Text.Wrap }
         Item { Layout.fillHeight: true }
         RowLayout {

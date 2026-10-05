@@ -95,53 +95,29 @@ class GeneralSettings:
 
 @dataclass
 class NetworkSettings:
-    youtube_proxy: str = "http://127.0.0.1:7897"
-    youtube_require_proxy: bool = True
-    bilibili_force_direct: bool = True
-    generic_default_mode: ProxyMode = ProxyMode.AUTO
+    proxy_url: str = "http://127.0.0.1:7897"
+    default_route: ProxyMode = ProxyMode.PROXY
     connection_timeout: int = 60
     retries: int = 5
     fragment_retries: int = 10
     sleep_requests: int = 2
     sleep_interval_min: int = 8
     sleep_interval_max: int = 15
-    domain_routes: dict[str, str] = field(default_factory=dict)
 
     def route_for(self, site: SiteType, hostname: str = "") -> ProxyMode:
         """Return the effective route without performing a network request."""
 
-        site = SiteType(site)
-        if site is SiteType.YOUTUBE:
-            return ProxyMode.PROXY if self.youtube_require_proxy else ProxyMode.AUTO
-        if site is SiteType.BILIBILI and self.bilibili_force_direct:
-            return ProxyMode.DIRECT
-        saved = self.domain_routes.get(hostname.lower().rstrip("."))
-        return _coerce_enum(
-            ProxyMode, saved, self.generic_default_mode
-        )
+        from mediadock.core.network_routing import resolve_route
+
+        return ProxyMode.PROXY if resolve_route(hostname, self.default_route.value, self.proxy_url) else ProxyMode.DIRECT
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> "NetworkSettings":
         data = data or {}
         defaults = cls()
-        raw_routes = data.get("domain_routes", {})
-        routes = {
-            str(domain).lower().rstrip("."): str(mode)
-            for domain, mode in raw_routes.items()
-        } if isinstance(raw_routes, Mapping) else {}
         return cls(
-            youtube_proxy=str(data.get("youtube_proxy", defaults.youtube_proxy)),
-            youtube_require_proxy=bool(
-                data.get("youtube_require_proxy", defaults.youtube_require_proxy)
-            ),
-            bilibili_force_direct=bool(
-                data.get("bilibili_force_direct", defaults.bilibili_force_direct)
-            ),
-            generic_default_mode=_coerce_enum(
-                ProxyMode,
-                data.get("generic_default_mode"),
-                defaults.generic_default_mode,
-            ),
+            proxy_url=str(data.get("proxy_url", data.get("youtube_proxy", defaults.proxy_url))),
+            default_route=ProxyMode.DIRECT if data.get("default_route") == "direct" else ProxyMode.PROXY,
             connection_timeout=max(
                 1, int(data.get("connection_timeout", defaults.connection_timeout))
             ),
@@ -158,7 +134,6 @@ class NetworkSettings:
             sleep_interval_max=max(
                 0, int(data.get("sleep_interval_max", defaults.sleep_interval_max))
             ),
-            domain_routes=routes,
         )
 
 

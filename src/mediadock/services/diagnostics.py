@@ -7,12 +7,13 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from mediadock.core.network_checker import NetworkChecker
+from mediadock.core.network_checker import NetworkChecker, is_loopback_host
 from mediadock.core.tool_resolver import ResolvedTool, ToolResolver
 
 
@@ -101,10 +102,16 @@ class SystemDiagnostics(QObject):
             }
 
     @staticmethod
-    def _proxy_available(proxy_url: str, timeout: float = 0.7) -> bool:
+    def _proxy_available(proxy_url: str, timeout: float = 0.7) -> bool | None:
         # Startup diagnostics must never contact an arbitrary remote host.  The
         # shared checker accepts loopback only; remote proxy connectivity is an
         # explicit, user-triggered action in the settings page.
+        try:
+            host = urlsplit(proxy_url).hostname or ""
+        except ValueError:
+            return False
+        if host and not is_loopback_host(host):
+            return None
         return NetworkChecker(timeout).check_proxy(proxy_url).available
 
     @staticmethod
@@ -183,14 +190,14 @@ class SystemDiagnostics(QObject):
         }
         if tools["aria2"]["available"] and tools["aria2"]["version"] != "aria2 version 1.37.0":
             tools["aria2"].update(available=False, hint="需要 aria2 1.37.0")
-        proxy_ok = cls._proxy_available(settings.get("youtubeProxy", "http://127.0.0.1:7897"))
+        proxy_ok = cls._proxy_available(settings.get("proxyUrl", "http://127.0.0.1:7897"))
         writable, disk_free = cls._directory_status(settings.get("downloadDirectory", r"G:\YouTube"))
         missing = [name for name, probe in tools.items() if name != "aria2" and not probe["available"]]
         problems: list[str] = []
         if missing:
             problems.append("缺少 " + "、".join(missing))
-        if not proxy_ok:
-            problems.append("YouTube 代理端口不可用")
+        if proxy_ok is False and settings.get("defaultRoute", "proxy") == "proxy":
+            problems.append("代理端口不可用")
         if not writable:
             problems.append("下载目录不存在或不可写")
         return {

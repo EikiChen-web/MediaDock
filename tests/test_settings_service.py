@@ -11,7 +11,7 @@ def test_defaults_match_first_run_requirements(tmp_path) -> None:
     service = SettingsService(tmp_path / "settings.json")
 
     assert service.get("download_directory") == r"G:\YouTube"
-    assert service.get("youtube_proxy") == "http://127.0.0.1:7897"
+    assert service.get("network.proxy_url") == "http://127.0.0.1:7897"
     assert service.get("cookie_mode") == "firefox"
     assert service.get("default_quality") == "original"
     assert service.get("default_container") == "mkv"
@@ -78,7 +78,7 @@ def test_typed_model_round_trip_and_flat_mapping(tmp_path) -> None:
         {
             "download_directory": r"D:\媒体",
             "default_quality": "2160p",
-            "generic_route_mode": "direct",
+            "network": {"default_route": "direct"},
         }
     )
 
@@ -86,7 +86,7 @@ def test_typed_model_round_trip_and_flat_mapping(tmp_path) -> None:
     assert isinstance(model, AppSettings)
     assert model.general.download_directory == r"D:\媒体"
     assert model.general.quality is QualityPreset.UHD_4K
-    assert model.network.generic_default_mode is ProxyMode.DIRECT
+    assert model.network.default_route is ProxyMode.DIRECT
 
     model.general.container = ContainerFormat.MP4
     service.set("future_setting", 42)
@@ -140,7 +140,8 @@ def test_loads_nested_app_settings_json_as_flat_controller_data(tmp_path) -> Non
 
     service = SettingsService(path)
     assert service.get("download_directory") == r"E:\视频"
-    assert service.get("youtube_proxy_required") is False
+    assert service.get("youtube_proxy_required") is None
+    assert service.load_model().network.default_route is ProxyMode.PROXY
     assert service.get("advanced.future_option") == "kept"
 
     service.save()

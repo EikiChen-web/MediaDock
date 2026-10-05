@@ -756,14 +756,64 @@ class ToolUpdateService(QObject):
             "yt-dlp": ToolInfo("yt-dlp", "yt-dlp", "yt-dlp"),
             "ffmpeg": ToolInfo("ffmpeg", "FFmpeg", "Gyan.FFmpeg"),
             "deno": ToolInfo("deno", "Deno", "DenoLand.Deno"),
+            "aria2": ToolInfo("aria2", "aria2", "aria2"),
         }
         self._releases: dict[str, ToolUpdateRelease] = {}
         self._operation = ""
         self._log_lines: list[str] = []
+        self._startup_done = False
+        self._startup_auto_install = False
+        for key, record in self._records.items():
+            if not self._supports_remote(key):
+                record.message = record.update_reason = "暂不支持在线检查"
 
     @Property("QVariantList", notify=toolsChanged)
     def tools(self) -> list[dict[str, object]]:
-        return [self._records[key].to_qml() for key in _UPDATABLE_KEYS]
+        return [record.to_qml() for record in self._records.values()]
+
+    def _supports_remote(self, key: str) -> bool:
+        return key in _UPDATABLE_KEYS and key in getattr(self._provider, "supported_tools", _UPDATABLE_KEYS)
+
+    def apply_local_diagnostics(self, tools: dict) -> None:
+        """Merge worker-produced local versions on the QObject owner thread."""
+        if self._closed:
+            return
+        for key, record in self._records.items():
+            if record.status in {ToolUpdateStatus.CHECKING, ToolUpdateStatus.UPDATING, ToolUpdateStatus.UPDATE_SUCCESS}:
+                continue
+            probe = tools.get(key) or {}
+            if record.status is ToolUpdateStatus.NOT_CHECKED:
+                record.path = str(probe.get("path") or "")
+                record.current_version = record.version = str(probe.get("version") or "")
+                try:
+                    record.resolved_source = ToolSource(probe["source"])
+                    record.source = _install_source(record.resolved_source)
+                except (KeyError, ValueError):
+                    record.resolved_source = None
+                    record.source = ToolInstallSource.UNKNOWN
+            elif str(probe.get("path") or "") != record.path:
+                continue
+            if not record.current_version:
+                record.current_version = record.version = str(probe.get("version") or "")
+            if key == "ffmpeg":
+                secondary = tools.get("ffprobe") or {}
+                if record.status is ToolUpdateStatus.NOT_CHECKED:
+                    record.secondary_path = str(secondary.get("path") or "")
+                    record.secondary_version = str(secondary.get("version") or "")
+                elif str(secondary.get("path") or "") != record.secondary_path:
+                    continue
+                if not record.secondary_version:
+                    record.secondary_version = str(secondary.get("version") or "")
+        self.toolsChanged.emit()
+
+    @Slot()
+    def startupCheck(self) -> None:
+        if self._closed or self._startup_done:
+            return
+        self._startup_done = True
+        if self.checkOnStartup:
+            self._startup_auto_install = self.autoInstall
+            self.detectAll()
 
     @Property(bool, notify=stateChanged)
     def busy(self) -> bool:
@@ -796,7 +846,10 @@ class ToolUpdateService(QObject):
                 result, error = completed.result(), None
             except Exception as exc:
                 result, error = None, type(exc).__name__
-            self._workFinished.emit((finish, result, error))
+            try:
+                self._workFinished.emit((finish, result, error))
+            except RuntimeError:
+                pass  # QObject was destroyed while the worker completed.
 
         future.add_done_callback(done)
 
@@ -841,34 +894,20 @@ class ToolUpdateService(QObject):
 
     @Property(bool, notify=stateChanged)
     def shouldCheckOnStartup(self) -> bool:
-        preferences = self._preferences()
-        if not bool(preferences.get("check_on_startup", True)):
-            return False
-        frequency = str(preferences.get("frequency", "daily"))
-        if frequency == "never":
-            return False
-        raw_last = str(preferences.get("last_checked_at", ""))
-        if not raw_last:
-            return True
-        try:
-            last = datetime.fromisoformat(raw_last)
-            if last.tzinfo is None:
-                last = last.replace(tzinfo=timezone.utc)
-        except ValueError:
-            return True
-        return datetime.now(timezone.utc) - last.astimezone(timezone.utc) >= timedelta(
-            days=7 if frequency == "weekly" else 1
-        )
+        return self.checkOnStartup
 
     def _preferences(self) -> dict[str, Any]:
         value = self._preference_reader("tool_updates", {})
-        return dict(value) if isinstance(value, dict) else {}
+        values = dict(value) if isinstance(value, dict) else {}
+        if not values.get("check_on_startup", True):
+            values["auto_install"] = False
+        return values
 
     @Slot(bool, bool, str, str)
     def savePreferences(self, check_on_startup: bool, auto_install: bool, frequency: str, channel: str) -> None:
         values = {
             "check_on_startup": bool(check_on_startup),
-            "auto_install": bool(auto_install),
+            "auto_install": bool(auto_install and check_on_startup),
             "frequency": frequency if frequency in {"daily", "weekly", "never"} else "daily",
             "yt_dlp_channel": channel if channel in {"keep", "stable", "nightly"} else "keep",
             "last_checked_at": self._preferences().get("last_checked_at", ""),
@@ -879,10 +918,23 @@ class ToolUpdateService(QObject):
 
     @Slot()
     def detectAll(self) -> None:
-        self._run_check(list(_UPDATABLE_KEYS))
+        if self._closed or self.busy:
+            return
+        for key in self._records:
+            if not self._supports_remote(key):
+                self._prepare_unsupported(key)
+        self.toolsChanged.emit()
+        self._run_check([key for key in self._records if self._supports_remote(key)])
 
     @Slot(str)
     def detectTool(self, tool_key: str) -> None:
+        if self._closed or self.busy:
+            return
+        if tool_key in self._records and not self._supports_remote(tool_key):
+            self._prepare_unsupported(tool_key)
+            self.toolsChanged.emit()
+            self.operationFinished.emit("check", False)
+            return
         self._run_check([tool_key] if tool_key in self._records else list(_UPDATABLE_KEYS))
 
     @Slot(str)
@@ -892,6 +944,12 @@ class ToolUpdateService(QObject):
     def _run_check(self, keys: list[str]) -> None:
         if self._closed or self.busy:
             self.toastRequested.emit("另一项工具操作正在进行", "warning")
+            return
+        keys = [key for key in keys if self._supports_remote(key)]
+        if not keys:
+            self._check_summary = "暂不支持在线检查"
+            self.stateChanged.emit()
+            self._startup_auto_install = False
             return
         self._operation = "check"
         self._check_summary = "正在检查远端版本…"
@@ -941,6 +999,11 @@ class ToolUpdateService(QObject):
         self.toolsChanged.emit()
         self.stateChanged.emit()
         self.operationFinished.emit("check", bool(successful))
+        auto_install, self._startup_auto_install = self._startup_auto_install, False
+        if auto_install and self.checkOnStartup and self.autoInstall and not self._closed:
+            available = [key for key in keys if self._records[key].can_update]
+            if available:
+                self._run_updates(available, "update_startup")
 
     def _configured(self) -> dict[str, str]:
         advanced = self._settings_provider().advanced
@@ -953,9 +1016,12 @@ class ToolUpdateService(QObject):
 
     def _prepare_record(self, key: str) -> bool:
         record = self._records[key]
+        previous = replace(record)
         self._reset(record)
         try:
             resolved = self._tool_resolver.resolve_many(self._configured())
+            if key == "aria2":
+                resolved[key] = self._tool_resolver.resolve(key)
         except Exception as exc:
             record.status = ToolUpdateStatus.MANUAL
             record.message = f"工具解析失败：{type(exc).__name__}"
@@ -968,11 +1034,20 @@ class ToolUpdateService(QObject):
             secondary = resolved.get("ffprobe")
             record.secondary_path = secondary.path if secondary else ""
         record.source = _install_source(record.resolved_source)
+        if record.path and (record.path, record.secondary_path) == (previous.path, previous.secondary_path):
+            record.version = previous.version
+            record.current_version = previous.current_version
+            record.secondary_version = previous.secondary_version
         if selected is None or (key == "ffmpeg" and not record.secondary_path):
             record.status = ToolUpdateStatus.NOT_INSTALLED
             record.message = "未找到完整工具组件"
             record.update_reason = record.message
             record.update_button_label = "不可用"
+            return False
+        if key == "aria2":
+            record.status = ToolUpdateStatus.MANUAL
+            record.message = record.update_reason = "暂不支持在线检查"
+            record.update_button_label = "仅检测"
             return False
         target = self._target_for(record.resolved_source)
         if target is None:
@@ -993,6 +1068,14 @@ class ToolUpdateService(QObject):
         record.version = entries[0].version
         record.secondary_version = entries[1].version if len(entries) > 1 else ""
         return True
+
+    def _prepare_unsupported(self, key: str) -> None:
+        if self._prepare_record(key):
+            self._apply_release(key, None, None)
+        elif "暂不支持在线检查" not in self._records[key].message:
+            record = self._records[key]
+            record.message += "；暂不支持在线检查"
+            record.update_reason = record.message
 
     def _apply_release(self, key: str, release: ToolUpdateRelease | None, error: str | None) -> None:
         record = self._records[key]

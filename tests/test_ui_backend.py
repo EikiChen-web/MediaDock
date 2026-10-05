@@ -667,7 +667,6 @@ def test_tool_updates_page_layout_scrolls_at_small_size_and_stays_stable(
         groups = [
             window.findChild(QObject, "toolStartupCheck"),
             window.findChild(QObject, "toolAutoInstallCheck"),
-            window.findChild(QObject, "toolFrequencyGroup"),
             window.findChild(QObject, "toolChannelGroup"),
         ]
         assert all(group is not None for group in groups)
@@ -681,9 +680,7 @@ def test_tool_updates_page_layout_scrolls_at_small_size_and_stays_stable(
             for index, first in enumerate(narrow_rects)
             for second in narrow_rects[index + 1 :]
         )
-        frequency_combo = window.findChild(QObject, "toolFrequencyCombo")
         channel_combo = window.findChild(QObject, "toolChannelCombo")
-        assert frequency_combo is not None and float(frequency_combo.property("width")) >= 88
         assert channel_combo is not None and float(channel_combo.property("width")) >= 112
 
         window.setProperty("width", 1360)
@@ -738,6 +735,8 @@ def test_tool_updates_page_layout_scrolls_at_small_size_and_stays_stable(
         ):
             record.status = status
             record.message = message
+            service._operation = "check" if status is ToolUpdateStatus.CHECKING else ""
+            service.stateChanged.emit()
             service.toolsChanged.emit()
             settle()
             settle()

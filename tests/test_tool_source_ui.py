@@ -94,6 +94,7 @@ def test_tool_update_service_passes_bundled_source_to_qml(
     monkeypatch.delenv("MEDIADOCK_PROJECT_ROOT", raising=False)
     packaged_root = tmp_path / "MediaDock"
     for relative in (
+        "tools/aria2/aria2c.exe",
         "tools/yt-dlp/yt-dlp.exe",
         "tools/ffmpeg/ffmpeg.exe",
         "tools/ffmpeg/ffprobe.exe",
@@ -138,6 +139,7 @@ def test_packaged_backend_passes_bundled_source_to_tool_updates_page(
 ) -> None:
     packaged_root = tmp_path / "E" / "App" / "MediaDock"
     for relative in (
+        "tools/aria2/aria2c.exe",
         "tools/yt-dlp/yt-dlp.exe",
         "tools/ffmpeg/ffmpeg.exe",
         "tools/ffmpeg/ffprobe.exe",
@@ -187,6 +189,7 @@ def test_development_backend_source_remains_project_local(
 ) -> None:
     project_root = tmp_path / "D" / "Codex" / "MediaDock"
     for relative in (
+        "tools/aria2/aria2c.exe",
         "tools/yt-dlp/yt-dlp.exe",
         "tools/ffmpeg/ffmpeg.exe",
         "tools/ffmpeg/ffprobe.exe",

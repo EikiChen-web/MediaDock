@@ -26,10 +26,8 @@ Dialog {
         notificationCheck.checked = s.showNotifications !== false
         awakeCheck.checked = s.keepAwake === true
         restoreCheck.checked = s.restoreTasks !== false
-        proxyField.text = s.youtubeProxy || "http://127.0.0.1:7897"
-        youtubeProxyRequired.checked = s.youtubeProxyRequired !== false
-        bilibiliDirect.checked = s.bilibiliForceDirect !== false
-        genericRoute.currentIndex = Math.max(0, genericRoute.values.indexOf(s.genericRoute || "auto"))
+        proxyField.text = s.proxyUrl || ""
+        genericRoute.currentIndex = Math.max(0, genericRoute.values.indexOf(s.defaultRoute || "proxy"))
         timeoutField.value = s.socketTimeout || 60
         retriesField.value = s.retries === undefined ? 5 : s.retries
         sleepMin.value = s.sleepMin === undefined || s.sleepMin === null ? 8 : s.sleepMin
@@ -166,11 +164,10 @@ Dialog {
                         y: 22
                         spacing: 15
                         Text { text: "网络设置"; color: theme.text; font.pixelSize: 17; font.weight: Font.DemiBold }
-                        LabeledField { id: proxyField; theme: root.theme; label: "YouTube 代理地址"; Layout.fillWidth: true }
-                        CheckBox { id: youtubeProxyRequired; text: "YouTube 默认必须使用代理（推荐）" }
-                        CheckBox { id: bilibiliDirect; text: "Bilibili 强制直连（--proxy 空字符串）" }
-                        Text { text: "通用站点默认策略"; color: theme.muted; font.pixelSize: 12 }
-                        ThemedComboBox { id: genericRoute; objectName: "settingsGenericRouteCombo"; theme: root.theme; Layout.fillWidth: true; property var values: ["auto","direct","proxy"]; model: ["自动","直连","代理"] }
+                        LabeledField { id: proxyField; theme: root.theme; label: "代理地址"; Layout.fillWidth: true }
+                        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; text: "使用代理时，MediaDock 将请求交给此 HTTP 代理；具体直连、代理及节点选择由代理程序自身规则决定。"; color: theme.muted; font.pixelSize: 12 }
+                        Text { text: "默认网络策略"; color: theme.muted; font.pixelSize: 12 }
+                        ThemedComboBox { id: genericRoute; objectName: "settingsGenericRouteCombo"; theme: root.theme; Layout.fillWidth: true; property var values: ["proxy","direct"]; model: ["使用代理规则","直连"] }
                         GridLayout {
                             Layout.fillWidth: true; columns: 2; columnSpacing: 18; rowSpacing: 12
                             Text { text: "连接超时（秒）"; color: theme.muted } SpinBox { id: timeoutField; from: 5; to: 600; value: 60 }
@@ -180,8 +177,8 @@ Dialog {
                             Text { text: "分片重试次数"; color: theme.muted } SpinBox { id: fragmentRetries; from: 0; to: 100; value: 10 }
                         }
                         RowLayout {
-                            PrimaryButton { theme: root.theme; text: "测试 YouTube"; onClicked: backend.testYouTubeConnectivity() }
-                            PrimaryButton { theme: root.theme; text: "测试 Bilibili 直连"; onClicked: backend.testBilibiliConnectivity() }
+                            PrimaryButton { theme: root.theme; text: "测试代理"; onClicked: backend.testProxyConnectivity(proxyField.text) }
+                            PrimaryButton { theme: root.theme; text: "测试直连"; onClicked: backend.testDirectConnectivity() }
                         }
                         Item { Layout.fillHeight: true }
                     }
@@ -276,10 +273,8 @@ Dialog {
                         showNotifications: notificationCheck.checked,
                         keepAwake: awakeCheck.checked,
                         restoreTasks: restoreCheck.checked,
-                        youtubeProxy: proxyField.text,
-                        youtubeProxyRequired: youtubeProxyRequired.checked,
-                        bilibiliForceDirect: bilibiliDirect.checked,
-                        genericRoute: genericRoute.values[genericRoute.currentIndex],
+                        proxyUrl: proxyField.text,
+                        defaultRoute: genericRoute.values[genericRoute.currentIndex],
                         socketTimeout: timeoutField.value,
                         retries: retriesField.value,
                         sleepMin: sleepMin.value,

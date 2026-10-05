@@ -222,10 +222,8 @@ def build_analysis_arguments(url: str, options: AnalysisOptions | None = None) -
     if opts.flat_playlist:
         args.append("--flat-playlist")
 
-    if opts.direct:
-        args.extend(("--proxy", ""))
-    elif opts.proxy_url:
-        args.extend(("--proxy", opts.proxy_url))
+    from mediadock.core.network_routing import resolve_route
+    args.extend(("--proxy", resolve_route(url, "direct" if opts.direct or not opts.proxy_url else "proxy", opts.proxy_url)))
 
     cookie_mode = _enum_text(opts.cookie_mode).lower()
     if cookie_mode in {"firefox", "chrome", "edge"}:

@@ -67,6 +67,7 @@ from mediadock.services.download_records import DownloadRecordService, active_id
 from mediadock.services.task_details import TaskDetailsService
 from mediadock.services.power_service import KeepAwakeService
 from mediadock.services.settings_service import SettingsService
+from mediadock.services.network_test import NetworkTest
 from mediadock.services.task_queue import TaskQueue
 from mediadock.services.thumbnail_cache import ThumbnailCache
 from mediadock.services.tool_update_service import ToolUpdateService
@@ -339,6 +340,8 @@ class AppBackend(QObject):
         self._tool_updates.toastRequested.connect(self.toastRequested.emit)
         self._tool_updates.stateChanged.connect(self._sync_tool_update_scheduling)
         self._tool_updates.operationFinished.connect(self._tool_operation_finished)
+        self._network_test = NetworkTest(self)
+        self._network_test.completed.connect(self.toastRequested.emit)
 
         self._diagnostics = SystemDiagnostics(
             self,
@@ -393,6 +396,10 @@ class AppBackend(QObject):
         self._startup_diagnostics_timer.setSingleShot(True)
         self._startup_diagnostics_timer.setInterval(STARTUP_DIAGNOSTICS_DELAY_MS)
         self._startup_diagnostics_timer.timeout.connect(self.runDiagnostics)
+        self._startup_update_timer = QTimer(self)
+        self._startup_update_timer.setSingleShot(True)
+        self._startup_update_timer.setInterval(800)
+        self._startup_update_timer.timeout.connect(self._tool_updates.startupCheck)
 
         self._proxy_timer = QTimer(self)
         self._proxy_timer.setInterval(15_000)
@@ -614,7 +621,10 @@ class AppBackend(QObject):
 
     @Property("QVariantMap", notify=stateChanged)
     def fileDownloadSettings(self) -> dict[str, Any]:
-        return self._settings_model.to_dict()["file_downloads"]
+        values = self._settings_model.to_dict()["file_downloads"]
+        values["proxy_mode"] = "configured" if self._settings_model.network.default_route is ProxyMode.PROXY else "direct"
+        values["http_proxy"] = self._settings_model.network.proxy_url
+        return values
 
     @Slot(int, bool, str, result=bool)
     def saveFileDownloadSettings(self, connections: int, configured: bool, proxy: str) -> bool:
@@ -626,8 +636,8 @@ class AppBackend(QObject):
                 raise ValueError("请填写普通文件专用 HTTP 代理地址")
             model = AppSettings.from_dict(self._settings_model.to_dict())
             model.file_downloads.default_connections = connections
-            model.file_downloads.proxy_mode = "configured" if configured else "direct"
-            model.file_downloads.http_proxy = proxy
+            model.network.default_route = ProxyMode.PROXY if configured else ProxyMode.DIRECT
+            model.network.proxy_url = proxy
             self._settings_service.save_model(model)
             self._settings_model = self._settings_service.load_model()
             self.stateChanged.emit()
@@ -704,10 +714,8 @@ class AppBackend(QObject):
             "showNotifications": model.general.show_notifications,
             "keepAwake": model.general.keep_awake,
             "restoreTasks": model.general.restore_incomplete_tasks,
-            "youtubeProxy": model.network.youtube_proxy,
-            "youtubeProxyRequired": model.network.youtube_require_proxy,
-            "bilibiliForceDirect": model.network.bilibili_force_direct,
-            "genericRoute": model.network.generic_default_mode.value,
+            "proxyUrl": model.network.proxy_url,
+            "defaultRoute": model.network.default_route.value,
             "socketTimeout": model.network.connection_timeout,
             "retries": model.network.retries,
             "fragmentRetries": model.network.fragment_retries,
@@ -737,6 +745,8 @@ class AppBackend(QObject):
         # Let the first window paint before launching local tool probes.  The
         # manual refresh action still runs diagnostics immediately.
         self._startup_diagnostics_timer.start()
+        if not self._tool_updates._startup_done:
+            self._startup_update_timer.start()
         restored = len(self._queue.tasks)
         if restored:
             self._status_message = f"已恢复 {restored} 个历史任务；未完成任务保持暂停。"
@@ -771,11 +781,13 @@ class AppBackend(QObject):
     def _diagnostics_completed(self, result: dict[str, Any]) -> None:
         self._diagnostics_ok = bool(result.get("ok"))
         self._diagnostics_summary = str(result.get("summary") or "环境检测完成")
-        self._proxy_available = bool(result.get("proxy_available"))
+        proxy_result = result.get("proxy_available")
+        self._proxy_available = self._proxy_available_now() if proxy_result is None else bool(proxy_result)
         # Diagnostics checks the persisted default directory for writability, but
         # the main-page capacity indicator follows the live current path.
         self._refresh_current_disk_free()
         tools = result.get("tools") or {}
+        self._tool_updates.apply_local_diagnostics(tools)
         if "aria2" in tools:
             self._file_tool_status = dict(tools["aria2"])
             self._file_engine.owner.executable = str(self._file_tool_status.get("path") or "")
@@ -787,7 +799,7 @@ class AppBackend(QObject):
             path = probe.get("path") or ("未找到应用管理的工具" if name == "aria2" else "自动搜索 PATH")
             lines.append(f"{marker} {name}: {detail} [{probe.get('source') or 'unavailable'}]\n  {path}")
         self._tool_status_text = "\n".join(lines)
-        self._network_status = "网络就绪" if self._proxy_available else "Bilibili 可直连"
+        self._network_status = "代理可用" if self._proxy_available else "代理不可用"
         self._status_message = self._diagnostics_summary
         self._queue.set_proxy_available(self._proxy_available)
         self._log.append(self._diagnostics_summary, level="info", source="环境")
@@ -795,7 +807,13 @@ class AppBackend(QObject):
 
     def _proxy_available_now(self) -> bool:
         try:
-            return self._network_checker.youtube_proxy_available(self._settings_model.network.youtube_proxy)
+            # Background polling probes loopback only. A remote proxy is not
+            # declared unavailable merely because automatic probing is skipped.
+            host = urlsplit(self._settings_model.network.proxy_url).hostname or ""
+            from mediadock.core.network_checker import is_loopback_host
+            if host and not is_loopback_host(host):
+                return True
+            return self._network_checker.is_proxy_available(self._settings_model.network.proxy_url)
         except (OSError, ValueError):
             return False
 
@@ -804,9 +822,9 @@ class AppBackend(QObject):
         if available == self._proxy_available:
             return
         self._proxy_available = available
-        self._network_status = "网络就绪" if available else "Bilibili 可直连"
+        self._network_status = "代理可用" if available else "代理不可用"
         self._queue.set_proxy_available(available)
-        self._status_message = "YouTube 代理已恢复" if available else "YouTube 代理不可用；相关任务将等待网络"
+        self._status_message = "代理已恢复" if available else "代理不可用；使用代理的任务将等待网络"
         self.stateChanged.emit()
 
     @Slot(str, result=str)
@@ -914,7 +932,7 @@ class AppBackend(QObject):
             self.stateChanged.emit()
             return
         try:
-            if self._settings_model.network.youtube_require_proxy and not self._proxy_available_now():
+            if self._settings_model.network.route_for(SiteType.YOUTUBE, hostname_from_url(request.url)) is ProxyMode.PROXY and not self._proxy_available_now():
                 self._playlist_analysis_busy = False
                 self._status_message = "代理不可用：播放列表分析未启动"
                 self.toastRequested.emit(
@@ -1266,15 +1284,14 @@ class AppBackend(QObject):
         try:
             site = detect_site(request.url)
             if (
-                site is SiteType.YOUTUBE
-                and self._settings_model.network.youtube_require_proxy
+                self._settings_model.network.route_for(site, hostname_from_url(request.url)) is ProxyMode.PROXY
                 and not self._proxy_available_now()
             ):
                 self._proxy_available = False
-                self._network_status = "Bilibili 可直连"
-                self._status_message = "代理不可用：YouTube 分析未启动"
+                self._network_status = "代理不可用"
+                self._status_message = "代理不可用：分析未启动"
                 self.stateChanged.emit()
-                self.toastRequested.emit("代理不可用，YouTube 任务已进入等待网络状态", "warning")
+                self.toastRequested.emit("代理不可用，请检查代理或改用直连", "warning")
                 return
             command = CommandBuilder(self._current_settings()).build_analysis_process_command(
                 request.url, site=site, download_scope=request.scope or None
@@ -1601,18 +1618,9 @@ class AppBackend(QObject):
                     {"playlist_id": playlist_id, "playlist_index": playlist_index}
                 )
                 hostname = hostname_from_url(entry_url)
-                proxy_mode = (
-                    ProxyMode.DIRECT
-                    if force_direct
-                    else (
-                        ProxyMode.PROXY
-                        if settings.network.youtube_require_proxy
-                        else ProxyMode.AUTO
-                    )
-                )
+                proxy_mode = self._task_route(entry_url, force_direct, generic_route)
                 raw_options = {
-                    "proxy_url": settings.network.youtube_proxy,
-                    "youtube_proxy_required": settings.network.youtube_require_proxy,
+                    "proxy_url": settings.network.proxy_url,
                     "archive_enabled": settings.advanced.archive_enabled,
                     "archive_path": settings.advanced.archive_path(SiteType.YOUTUBE),
                     "custom_format": str(custom_format or "").strip(),
@@ -1692,6 +1700,13 @@ class AppBackend(QObject):
         except ValueError as exc:
             return str(exc)
 
+    def _task_route(self, url: str, force_direct: bool, requested: str) -> ProxyMode:
+        from mediadock.core.network_routing import resolve_route
+
+        network = self._settings_model.network
+        route = "direct" if force_direct else requested if requested in {"proxy", "direct"} else network.default_route.value
+        return ProxyMode.PROXY if resolve_route(url, route, network.proxy_url) else ProxyMode.DIRECT
+
     @Slot(str, str, str, int, bool, bool, result=bool)
     def addFileDownloads(self, urls: str, directory: str, filename: str,
                          connections: int, use_proxy: bool, immediate: bool) -> bool:
@@ -1703,11 +1718,10 @@ class AppBackend(QObject):
                 raise ValueError("aria2 不可用，普通文件下载暂不可用；视频功能仍可使用")
             if immediate and self._tool_updates.updating:
                 raise ValueError("媒体工具正在更新，请稍后再启动任务")
-            proxy = self._settings_model.file_downloads.http_proxy if use_proxy else ""
-            if use_proxy and not proxy:
-                raise ValueError("尚未配置 HTTP 代理")
             staged = []
             for url in lines:
+                from mediadock.core.network_routing import resolve_route
+                proxy = resolve_route(url, "proxy" if use_proxy else "direct", self._settings_model.network.proxy_url)
                 name = filename if len(lines) == 1 else suggested_filename(url)
                 task = make_file_task(url, directory, name, connections=connections, proxy=proxy)
                 assert_target_available(task, self._queue.tasks + staged)
@@ -1747,21 +1761,7 @@ class AppBackend(QObject):
             output_directory = str(Path(directory.strip() or self.downloadDirectory).expanduser())
             settings = self._settings_model
             hostname = hostname_from_url(url)
-            if site is SiteType.YOUTUBE:
-                proxy_mode = ProxyMode.DIRECT if force_direct else (
-                    ProxyMode.PROXY if settings.network.youtube_require_proxy else ProxyMode.AUTO
-                )
-            elif site is SiteType.BILIBILI:
-                proxy_mode = (
-                    ProxyMode.DIRECT
-                    if settings.network.bilibili_force_direct
-                    else ProxyMode.AUTO
-                )
-            else:
-                proxy_mode = ProxyMode(generic_route) if generic_route in {"direct", "proxy"} else settings.network.route_for(site, hostname)
-                if generic_route in {"direct", "proxy"}:
-                    settings.network.domain_routes[hostname] = generic_route
-                    self._settings_service.save_model(settings)
+            proxy_mode = self._task_route(url, force_direct, generic_route)
 
             cookie_mode = settings.cookies.mode_for(site, hostname)
             effective_scope = ""
@@ -1822,8 +1822,7 @@ class AppBackend(QObject):
                 total_items=total_items,
                 output_path=output_directory,
                 raw_options={
-                    "proxy_url": settings.network.youtube_proxy,
-                    "youtube_proxy_required": settings.network.youtube_require_proxy,
+                    "proxy_url": settings.network.proxy_url,
                     "archive_enabled": settings.advanced.archive_enabled,
                     "archive_path": settings.advanced.archive_path(site),
                     "custom_format": custom_format.strip(),
@@ -2151,10 +2150,11 @@ class AppBackend(QObject):
             model.general.show_notifications = bool(changes.get("showNotifications", True))
             model.general.keep_awake = bool(changes.get("keepAwake", False))
             model.general.restore_incomplete_tasks = bool(changes.get("restoreTasks", True))
-            model.network.youtube_proxy = str(changes.get("youtubeProxy") or model.network.youtube_proxy)
-            model.network.youtube_require_proxy = bool(changes.get("youtubeProxyRequired", True))
-            model.network.bilibili_force_direct = bool(changes.get("bilibiliForceDirect", True))
-            model.network.generic_default_mode = ProxyMode(str(changes.get("genericRoute", "auto")))
+            model.network.proxy_url = validate_http_proxy(str(changes.get("proxyUrl", model.network.proxy_url)))
+            route = str(changes.get("defaultRoute", model.network.default_route.value))
+            if route not in {"proxy", "direct"} or (route == "proxy" and not model.network.proxy_url):
+                raise ValueError("请选择直连或配置 HTTP 代理")
+            model.network.default_route = ProxyMode(route)
             model.network.connection_timeout = max(5, int(changes.get("socketTimeout", 60)))
             model.network.retries = max(0, int(changes.get("retries", 5)))
             model.network.fragment_retries = max(0, int(changes.get("fragmentRetries", 10)))
@@ -2257,19 +2257,26 @@ class AppBackend(QObject):
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
-    @Slot()
-    def testYouTubeConnectivity(self) -> None:
-        self._start_analysis("https://www.youtube.com/watch?v=BaW_jenozKc", connectivity_test="YouTube")
+    @Slot(str)
+    def testProxyConnectivity(self, proxy_url: str) -> None:
+        try:
+            if not proxy_url.strip():
+                raise ValueError("请填写代理地址")
+            self._network_test.start(proxy_url)
+        except ValueError:
+            self.toastRequested.emit("请填写有效的无凭据 HTTP 代理地址", "warning")
 
     @Slot()
-    def testBilibiliConnectivity(self) -> None:
-        self._start_analysis("https://www.bilibili.com/video/BV1xx411c7mD", connectivity_test="Bilibili 直连")
+    def testDirectConnectivity(self) -> None:
+        self._network_test.start("")
 
     @Slot()
     def prepareExit(self) -> None:
         if self._exit_prepared:
             return
         self._exit_prepared = True
+        self._network_test.close()
+        self._startup_update_timer.stop()
         self._queue.set_scheduling_blocked(True)
         self._auto_analysis_timer.stop()
         self._startup_diagnostics_timer.stop()

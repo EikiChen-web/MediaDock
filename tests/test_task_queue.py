@@ -38,7 +38,7 @@ class AsynchronousProcessManager(FakeProcessManager):
         self.running.discard(task_id)
 
 
-def make_task(task_id: str, site: str, status: str = "pending") -> dict[str, object]:
+def make_task(task_id: str, site: str, status: str = "pending", *, route: str = "direct") -> dict[str, object]:
     host = "youtube.com" if site == "youtube" else "bilibili.com"
     return {
         "id": task_id,
@@ -46,6 +46,7 @@ def make_task(task_id: str, site: str, status: str = "pending") -> dict[str, obj
         "site": site,
         "status": status,
         "title": task_id,
+        "proxy_mode": route,
     }
 
 
@@ -167,7 +168,7 @@ def test_youtube_waits_for_proxy_without_blocking_bilibili(tmp_path) -> None:
         network_checker=lambda: False,
         max_concurrent=1,
     )
-    queue.enqueue(make_task("youtube", "youtube"))
+    queue.enqueue(make_task("youtube", "youtube", route="proxy"))
     queue.enqueue(make_task("bilibili", "bilibili"))
 
     assert queue.pump() == ["bilibili"]
@@ -183,7 +184,7 @@ def test_network_restore_starts_waiting_youtube(tmp_path) -> None:
         manager,
         network_checker=lambda: False,
     )
-    queue.enqueue(make_task("youtube", "youtube"))
+    queue.enqueue(make_task("youtube", "youtube", route="proxy"))
     queue.pump()
 
     assert queue.set_proxy_available(True) == ["youtube"]
@@ -236,7 +237,7 @@ def test_full_queue_still_marks_youtube_waiting_when_proxy_is_down(tmp_path) -> 
     )
     queue.enqueue(make_task("active-bili", "bilibili"))
     queue.pump()
-    queue.enqueue(make_task("queued-youtube", "youtube"))
+    queue.enqueue(make_task("queued-youtube", "youtube", route="proxy"))
 
     queue.pump()
 
@@ -274,6 +275,7 @@ def test_download_task_model_is_accepted_and_known_site_is_inferred(tmp_path) ->
     model = DownloadTask(
         id="model",
         url="https://music.youtube.com/watch?v=abc",
+        proxy_mode="proxy",
     )
 
     queued = queue.enqueue(model)

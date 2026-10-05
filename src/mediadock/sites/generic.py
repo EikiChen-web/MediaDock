@@ -31,7 +31,7 @@ class GenericAdapter(SiteAdapter):
             proxy_mode=settings.network.route_for(self.site_type, hostname),
             cookie_mode=settings.cookies.mode_for(self.site_type, hostname),
             proxy_required=False,
-            proxy_url=settings.network.youtube_proxy,
+            proxy_url=settings.network.proxy_url,
         )
 
     def policy_for_url(
