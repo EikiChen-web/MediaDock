@@ -437,6 +437,8 @@ class TaskDetailsService(QObject):
         lines = ["# MediaDock 任务诊断", "", "所有文件实测均为当前本地测量，不代表历史下载记录。"]
         for section, label in (("basic", "基本信息"), ("requested", "请求设置"),
                                ("selected", "本次 yt-dlp 选择"), ("measured", "本地文件实测")):
+            if section == "selected" and is_file_task(self._task):
+                continue
             lines.extend(["", "## " + label])
             for row in self._snapshot[section]:
                 if row["label"] in {"原始网页", "规范网页"}:

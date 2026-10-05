@@ -2,25 +2,30 @@
 from __future__ import annotations
 
 import json
+import http.client
+from concurrent.futures import Future
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import secrets
 import socket
 import subprocess
-from threading import RLock
+from threading import Event, Lock, RLock, Thread
 import time
-import urllib.error
-import urllib.request
+from mediadock.services.aria2_diagnostics import Aria2Diagnostics
 
 from mediadock.services.http_file_source import FileTransferError, HttpFileSource
 from mediadock.services.owned_process_job import OwnedProcessJob
 
 
 class RpcError(FileTransferError):
-    def __init__(self, *, rejected=False, method=""):
-        super().__init__("rpc", "RPC 失败：本机引擎未响应或拒绝请求")
+    def __init__(self, *, rejected=False, method="", code=None, gid_missing=False):
+        code = code or ("rpc_jsonrpc_error" if rejected else "unknown_rpc_error")
+        message = "引擎不可用：文件引擎已停止，请重新打开应用后继续" if code.startswith("engine_") else "RPC 失败：本机引擎未响应或拒绝请求"
+        super().__init__(code, message)
         self.rejected = rejected
         self.method = method
+        self.gid_missing = gid_missing
 
 
 class Aria2Process:
@@ -36,14 +41,177 @@ class Aria2Process:
         self.lock_file = None
         self.closed = False
         self.mutex = RLock()
+        self.diagnostics = Aria2Diagnostics(self.root, self.session)
+        self.failure_code = ""
+        self.failure_callback = None
+        self._health_lock = Lock()
+        self._health_future = None
+        self._health_requested = Event()
+        self._supervisor = None
+        self._readers = []
+        self._stop_reason = ""
+        self._active = set()
+        self._rpc_calls = 0
+        self._rpc_errors = 0
+        self._exit_observation = None
+
+    def _observe_exit(self):
+        with self._health_lock:
+            if self._exit_observation is None:
+                self._exit_observation = (datetime.now(timezone.utc).isoformat(), len(self._active))
+
+    def task_active(self, task_id, active=True):
+        with self._health_lock:
+            (self._active.add if active else self._active.discard)(task_id)
+
+    @property
+    def unavailable_code(self):
+        # The process handle is authoritative even before the supervisor's next
+        # observation. Reading it never terminates or restarts the shared daemon.
+        if self.failure_code:
+            return self.failure_code
+        if self.process is not None and self.process.poll() is not None:
+            return "engine_process_exited"
+        return ""
+
+    def _engine_failed(self, code):
+        with self._health_lock:
+            if not self.failure_code:
+                self.failure_code = code
+                self.diagnostics.record("engine_unavailable", code=code, active_tasks=len(self._active))
+
+    def _supervise(self):
+        while self.process.poll() is None:
+            if not self._health_requested.wait(.05):
+                continue
+            self._health_requested.clear()
+            with self._health_lock:
+                future = self._health_future
+            if future is None or future.done():
+                continue
+            healthy = False
+            for delay in (0, .1, .25):
+                if self.closed or self.process.poll() is not None:
+                    break
+                time.sleep(delay)
+                try:
+                    self.rpc("getSessionInfo")
+                    healthy = True
+                    break
+                except RpcError:
+                    continue
+            self.diagnostics.record("health_check", healthy=healthy, process_alive=self.process.poll() is None)
+            if not healthy and not self.closed:
+                code = "engine_process_exited" if self.process.poll() is not None else "engine_control_unavailable"
+                self._engine_failed(code)
+                if self.process.poll() is None:
+                    self._terminate()
+            if self.process.poll() is not None:
+                self._observe_exit()
+            future.set_result(healthy)
+        self._observe_exit()
+        if not self.closed and not self.failure_code:
+            self._engine_failed("engine_process_exited")
+        if self.failure_code and not self.closed and self.failure_callback:
+            try:
+                self.failure_callback(self.failure_code)
+            except RuntimeError:
+                pass  # Qt owner was destroyed during shutdown.
+        with self._health_lock:
+            future = self._health_future
+            observed_at, active = self._exit_observation
+            if future is not None and not future.done():
+                future.set_result(False)
+        for reader in self._readers:
+            reader.join(timeout=.5)
+        self.diagnostics.record("process_exit", pid=self.process.pid, exit_code=self.process.poll(),
+            stop_reason=self._stop_reason or "unexpected_exit", exit_observed_at=observed_at, active_tasks=active,
+            rpc_calls=self._rpc_calls, rpc_errors=self._rpc_errors, safe_tail=self.diagnostics.output_tail())
+
+    def check_health(self):
+        with self._health_lock:
+            if self.failure_code or self.closed:
+                return False
+            if self._health_future is None or self._health_future.done():
+                self._health_future = Future()
+                self._health_requested.set()
+            future = self._health_future
+        # Only the owner supervisor decides whether a shared shutdown is needed.
+        try:
+            return future.result(timeout=4)
+        except TimeoutError:
+            return False
+
+    def task_rpc(self, method, *args):
+        if method not in {"tellStatus", "forcePause"}:
+            raise ValueError("Only idempotent status/stop calls may be retried")
+        for attempt in range(3):
+            if self.failure_code:
+                raise RpcError(code=self.failure_code, method=method)
+            try:
+                return self.rpc(method, *args)
+            except FileTransferError as exc:
+                if not isinstance(exc, RpcError):
+                    exc = RpcError(method=method)
+                if exc.rejected:
+                    raise
+                healthy = self.check_health()
+                self.diagnostics.record("task_rpc_recovery", method=method, code=exc.category,
+                                        health_check=healthy, process_alive=self.process is not None and self.process.poll() is None)
+                if not healthy:
+                    raise RpcError(code=self.failure_code or exc.category, method=method) from None
+                if attempt == 2:
+                    raise exc
+                time.sleep(.05 * (attempt + 1))
+
+    def unpause_once(self, gid):
+        try:
+            return self.rpc("unpause", gid)
+        except RpcError as exc:
+            if exc.rejected:
+                raise
+            healthy = self.check_health()
+            self.diagnostics.record("task_rpc_recovery", method="unpause", code=exc.category,
+                                    health_check=healthy, process_alive=self.process is not None and self.process.poll() is None)
+            if not healthy:
+                raise RpcError(code=self.failure_code or exc.category, method="unpause") from None
+            # Never replay a possibly accepted unpause. Its resulting GID state
+            # distinguishes an accepted command from a still-paused transfer.
+            if self.status(gid)["status"] not in {"active", "waiting", "complete", "error"}:
+                raise
+
+    def confirm_stopped(self, gid):
+        if self.process is None:
+            return True
+        if self.process.poll() is not None:
+            self.check_health()
+            return True
+        try:
+            state = self.status(gid)["status"]
+            if state not in {"active", "waiting"}:
+                return True
+            try:
+                self.task_rpc("forcePause", gid)
+            except RpcError:
+                pass  # Completion or a lost pause reply is resolved by status.
+            for _ in range(3):
+                if self.status(gid)["status"] not in {"active", "waiting"}:
+                    return True
+                time.sleep(.1)
+        except RpcError as exc:
+            if exc.gid_missing:
+                return True
+        except (KeyError, TypeError):
+            pass
+        return self.process.poll() is not None
 
     def start(self, cap: int):
         with self.mutex:
             if self.closed:
                 raise FileTransferError("engine", "引擎不可用：会话已关闭")
             if self.process is not None:
-                if self.process.poll() is not None:
-                    raise FileTransferError("engine", "引擎不可用：aria2 已意外退出；请重新打开应用后继续")
+                if self.failure_code or self.process.poll() is not None:
+                    raise RpcError(code=self.failure_code or "engine_process_exited")
                 return
             if not self.executable or not Path(self.executable).is_file():
                 raise FileTransferError("engine", "引擎不可用：未找到应用管理的 aria2 1.37.0；视频下载不受影响")
@@ -82,8 +250,16 @@ class Aria2Process:
                         "TEMP": str(self.root), "TMP": str(self.root)})
             try:
                 self.process = subprocess.Popen(args, cwd=self.root, env=env,
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                for channel in ("stdout", "stderr"):
+                    reader = Thread(target=self.diagnostics.drain, args=(getattr(self.process, channel), channel),
+                                    daemon=True, name="aria2-output-" + channel)
+                    reader.start()
+                    self._readers.append(reader)
+                self.diagnostics.record("process_start", pid=self.process.pid, parent_pid=os.getpid(), active_tasks=len(self._active))
+                self._supervisor = Thread(target=self._supervise, daemon=True, name="aria2-owner")
+                self._supervisor.start()
                 self.job = OwnedProcessJob(self.process)
                 # aria2's own parent monitor also covers death during process creation.
                 # It shuts down and checkpoints if this Python process is killed.
@@ -106,32 +282,69 @@ class Aria2Process:
                 raise
 
     def rpc(self, method, *args):
+        begin, phase = time.monotonic(), "connect"
+        self._rpc_calls += 1
+        safe_method = method if method in {"getVersion", "getSessionInfo", "tellStatus", "tellActive", "tellWaiting",
+            "addUri", "unpause", "forcePause", "forceRemove", "removeDownloadResult", "forcePauseAll", "shutdown"} else "other"
         payload = json.dumps({"jsonrpc": "2.0", "id": secrets.token_hex(8),
                               "method": "aria2." + method,
                               "params": ["token:" + self.secret, *args]}).encode()
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        request = urllib.request.Request(f"http://127.0.0.1:{self.port}/jsonrpc", payload,
-                                         {"Content-Type": "application/json"})
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=.7)
         try:
-            try:
-                response = opener.open(request, timeout=.7)
-            except urllib.error.HTTPError as exc:
-                if exc.code != 400:
-                    exc.close()
-                    raise RpcError() from None
-                response = exc
-            with response:
-                result = json.loads(response.read(2_000_000))
+            connection.connect()
+            phase = "read"
+            connection.request("POST", "/jsonrpc", payload, {"Content-Type": "application/json"})
+            response = connection.getresponse()
+            if response.status not in {200, 400}:
+                raise RpcError(code="rpc_auth_error" if response.status in {401, 403} else "rpc_http_error", method=method)
+            raw = response.read(2_000_000)
+            phase = "json"
+            result = json.loads(raw)
+            if not isinstance(result, dict):
+                raise ValueError("Invalid envelope")
             if "error" in result:
-                raise RpcError(rejected=True, method=method)
+                error = result["error"]
+                message = str(error.get("message", "")) if isinstance(error, dict) else ""
+                auth = "unauthorized" in message.lower()
+                raise RpcError(rejected=True, method=method, code="rpc_auth_error" if auth else "rpc_jsonrpc_error",
+                               gid_missing=method == "tellStatus" and "not found" in message.lower())
+            if response.status != 200:
+                raise RpcError(code="rpc_http_error", method=method)
             return result["result"]
-        except RpcError:
+        except RpcError as exc:
+            self._record_rpc_failure(safe_method, exc, begin)
             raise
-        except (OSError, ValueError, KeyError):
-            raise RpcError() from None
+        except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
+            code = getattr(exc, "winerror", None) or getattr(exc, "errno", None)
+            if self.process is not None and self.process.poll() is not None:
+                category = "engine_process_exited"
+            elif code in {10061, 111}:
+                category = "rpc_connect_refused"
+            elif code in {10054, 104} or isinstance(exc, http.client.RemoteDisconnected):
+                category = "rpc_connection_reset"
+            elif isinstance(exc, TimeoutError):
+                category = "rpc_connect_timeout" if phase == "connect" else "rpc_read_timeout"
+            elif phase == "json":
+                category = "rpc_json_invalid"
+            else:
+                category = "unknown_rpc_error"
+            failure = RpcError(code=category, method=method)
+            self._record_rpc_failure(safe_method, failure, begin, type(exc).__name__, code)
+            raise failure from None
+        finally:
+            connection.close()
+
+    def _record_rpc_failure(self, method, exc, begin, exception_class="RpcError", os_code=None):
+        # Missing GIDs are normal before submission, not control-plane failures.
+        if exc.gid_missing:
+            return
+        self._rpc_errors += 1
+        self.diagnostics.record("rpc_failure", method=method, code=exc.category,
+            exception_class=exception_class, os_code=os_code, elapsed=round(time.monotonic()-begin, 6),
+            process_alive=self.process is not None and self.process.poll() is None)
 
     def status(self, gid):
-        return self.rpc("tellStatus", gid, ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "errorCode"])
+        return self.task_rpc("tellStatus", gid, ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "errorCode"])
 
     def add_once(self, gid, url, options):
         try:
@@ -151,13 +364,18 @@ class Aria2Process:
     def _terminate(self):
         with self.mutex:
             if self.process is not None and self.process.poll() is None:
+                self._stop_reason = "owner_force_terminate"
+                self.diagnostics.record("owner_force_terminate", pid=self.process.pid, active_tasks=len(self._active))
                 self.process.kill()
                 self.process.wait(timeout=3)
 
     def close(self):
         with self.mutex:
+            if self.closed:
+                return
             self.closed = True
             if self.process is not None and self.process.poll() is None:
+                self._stop_reason = "normal_shutdown"
                 try:
                     self.rpc("forcePauseAll")
                     self.rpc("shutdown")
@@ -171,3 +389,5 @@ class Aria2Process:
                 self.lock_file = None
             if self.job is not None:
                 self.job.close()
+        if self._supervisor is not None:
+            self._supervisor.join(timeout=2)

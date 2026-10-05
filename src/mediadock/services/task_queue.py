@@ -140,6 +140,7 @@ class TaskQueue:
         self._tasks: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._next_enqueue_seq = 0
         self._running: set[str] = set()
+        self._file_removals: set[str] = set()
         self._listeners: list[Callable[[str, dict[str, Any]], None]] = []
         self._lock = threading.RLock()
         self._scheduling_blocked = False
@@ -307,6 +308,7 @@ class TaskQueue:
         with self._lock:
             self._tasks.clear()
             self._running.clear()
+            self._file_removals.clear()
             self._next_enqueue_seq = 0
             for task in prepared_rows:
                 original_status = task["status"]
@@ -533,12 +535,27 @@ class TaskQueue:
 
     pause_task = pause
 
+    def hold_file_stop(self, task_id: str) -> None:
+        """Expose a paused task while retaining its unconfirmed writer's slot."""
+        with self._lock:
+            task = self._tasks[str(task_id)]
+            if not is_file_task(task):
+                raise ValueError("Only file tasks have shared-engine stop confirmation")
+            task["speed"] = task["eta"] = None
+            snapshot = self._set_status(task, "cancelled" if task["status"] == "cancelled" else "paused",
+                error_code="rpc_stop_uncertain",
+                error_message="停止状态尚未确认，工作文件和任务名额已保留；请稍后重试以确认停止")
+        self._emit("paused", snapshot)
+
     def resume(self, task_id: str, *, start: bool = True) -> dict[str, Any]:
         task_id = str(task_id)
         with self._lock:
             task = self._tasks.get(task_id)
             if task is None:
                 raise KeyError(task_id)
+            if is_file_task(task) and task_id in self._running:
+                self._stop_process(task_id)
+                return deepcopy(task)
             if task["status"] not in {"paused", "waiting_network", "failed"}:
                 raise InvalidTaskTransition(
                     f"Cannot resume task in {task['status']} state"
@@ -578,6 +595,9 @@ class TaskQueue:
             task = self._tasks.get(task_id)
             if task is None:
                 raise KeyError(task_id)
+            if is_file_task(task) and task_id in self._running:
+                self._stop_process(task_id)
+                return deepcopy(task)
             if task["status"] not in {
                 "failed",
                 "cancelled",
@@ -846,6 +866,16 @@ class TaskQueue:
 
     fail_task = fail
 
+    def finish_file_removal(self, task_id: str) -> bool:
+        """Called by the file engine only after the GID is confirmed inactive."""
+        with self._lock:
+            if task_id not in self._file_removals:
+                return False
+            self._file_removals.discard(task_id)
+            self._running.discard(task_id)
+        self.remove(task_id, cancel_running=False)
+        return True
+
     def remove(self, task_id: str, *, cancel_running: bool = True) -> bool:
         task_id = str(task_id)
         with self._lock:
@@ -855,6 +885,13 @@ class TaskQueue:
             is_running = task_id in self._running or task["status"] in ACTIVE_STATUSES
             if is_running and not cancel_running:
                 raise InvalidTaskTransition("Cannot remove a running task")
+            if is_running and is_file_task(task) and self._process_is_running(task_id):
+                # Retain a visible/reserved row if stop confirmation is uncertain.
+                self._file_removals.add(task_id)
+                snapshot = self._set_status(task, "paused")
+                self._stop_process(task_id)
+                self._emit("paused", snapshot)
+                return True
             if not is_running:
                 self._running.discard(task_id)
             removed = self._tasks.pop(task_id)

@@ -36,10 +36,12 @@ class Attempt:
     persisted: Event = field(default_factory=Event)
     permitted: Event = field(default_factory=Event)
     thread: Thread | None = None
+    uncertain: bool = False
 
 
 class Aria2Engine(QObject):
     eventReady = Signal(object, str, object)
+    engineUnavailable = Signal(str)
 
     def __init__(self, executable: str, data_root: Path, parent=None):
         super().__init__(parent)
@@ -49,6 +51,8 @@ class Aria2Engine(QObject):
         self._closed = Event()
         self.closed = False
         self.eventReady.connect(self._apply, Qt.ConnectionType.QueuedConnection)
+        self.engineUnavailable.connect(self._engine_unavailable, Qt.ConnectionType.QueuedConnection)
+        self.owner.failure_callback = self.engineUnavailable.emit
         closed, owner = self._closed, self.owner
         def release_owner(*_):
             closed.set()
@@ -69,6 +73,12 @@ class Aria2Engine(QObject):
     def set_queue(self, queue):
         self.queue = queue
 
+    @Slot(str)
+    def _engine_unavailable(self, code):
+        if not self.closed:
+            for task_id in tuple(self.attempts):
+                self.stop_task(task_id)
+
     def start_task(self, task):
         if self.closed or task["id"] in self.attempts:
             raise ValueError("文件引擎正在停止，暂不能启动")
@@ -81,6 +91,7 @@ class Aria2Engine(QObject):
         self.queue.update_file_transfer(task["id"], transfer)
         attempt = Attempt(task["id"], transfer["attempt"], self.owner.session, transfer, self.queue.max_concurrent)
         self.attempts[task["id"]] = attempt
+        self.owner.task_active(task["id"])
         attempt.thread = Thread(target=self._run, args=(attempt,), daemon=True, name="aria2-file-" + task["id"][:8])
         attempt.thread.start()
         return True
@@ -93,6 +104,10 @@ class Aria2Engine(QObject):
         attempt = self.attempts.get(task_id)
         if attempt:
             attempt.stopped.set()
+            if attempt.uncertain:
+                attempt.uncertain = False
+                attempt.thread = Thread(target=self._reconcile_stop, args=(attempt,), daemon=True, name="aria2-stop-reconcile")
+                attempt.thread.start()
 
     def is_running(self, task_id):
         return task_id in self.attempts
@@ -110,7 +125,11 @@ class Aria2Engine(QObject):
                 self.closed = True
                 for running in tuple(self.attempts.values()):
                     running.stopped.set()
-                self.owner.close()
+                Thread(target=self.owner.close, daemon=True, name="aria2-destroyed-owner").start()
+
+    def _reconcile_stop(self, attempt):
+        confirmed = self.owner.confirm_stopped(attempt.transfer["gid"])
+        self._emit(attempt, "stopped" if confirmed else "uncertain")
 
     def _run(self, attempt):
         transfer = attempt.transfer
@@ -178,7 +197,7 @@ class Aria2Engine(QObject):
                     return
             if self.closed or attempt.stopped.is_set():
                 return
-            self.owner.rpc("unpause", gid)
+            self.owner.unpause_once(gid)
             while not attempt.stopped.wait(.15):
                 if self.closed:
                     return
@@ -220,32 +239,13 @@ class Aria2Engine(QObject):
         except (OSError, ValueError, KeyError, TypeError):
             self._emit(attempt, "error_pending", ("disk", "文件任务错误：无法读取或保存工作数据"))
         finally:
-            # Release the Queue slot only after confirmed inactivity, even on RPC loss.
-            if registered:
-                try:
-                    status = self.owner.status(gid)
-                    if status["status"] in {"active", "waiting"}:
-                        try:
-                            self.owner.rpc("forcePause", gid)
-                        except RpcError:
-                            # Completion/error can win the race between tellStatus
-                            # and forcePause. A rejected pause is not an engine crash.
-                            if self.owner.status(gid)["status"] in {"active", "waiting"}:
-                                raise
-                        for _ in range(30):
-                            if self.owner.status(gid)["status"] not in {"active", "waiting"}:
-                                break
-                            time.sleep(.1)
-                        else:
-                            self.owner._terminate()
-                except FileTransferError:
-                    # An unresponsive owned process cannot be allowed to write after
-                    # the scheduler reuses its slot. Other files fail, videos survive.
-                    self.owner._terminate()
+            confirmed = not registered or self.owner.confirm_stopped(gid)
             relay_stopped.set()
             if relay_url and self.owner.relay:
                 self.owner.relay.unregister(relay_url)
-            self._emit(attempt, "stopped")
+            # Retain the slot and attempt until inactivity is confirmed. Only the
+            # shared process owner may decide to terminate an unhealthy daemon.
+            self._emit(attempt, "stopped" if confirmed else "uncertain")
 
     @Slot(object, str, object)
     def _apply(self, attempt, kind, payload):
@@ -253,6 +253,17 @@ class Aria2Engine(QObject):
             return
         task_id = attempt.task_id
         task = self.queue.get_task(task_id)
+        if kind == "uncertain":
+            # Owner death can be delivered before this older worker event.
+            # A dead process has no writer left; do not park its slot forever.
+            if self.owner.process is not None and self.owner.process.poll() is not None:
+                kind = "stopped"
+            else:
+                attempt.uncertain = True
+                attempt.stopped.set()
+                if task is not None:
+                    self.queue.hold_file_stop(task_id)
+                return
         if task is None:
             attempt.stopped.set()
         elif kind == "prepared" and not attempt.stopped.is_set():
@@ -273,11 +284,20 @@ class Aria2Engine(QObject):
         if kind != "stopped":
             return
         self.attempts.pop(task_id, None)
+        self.owner.task_active(task_id, False)
+        if self.queue.finish_file_removal(task_id):
+            return
         if task is None:
             self.queue.process_stopped(task_id)
             return
         self.queue.update_progress(task_id, speed=None, eta=None)
+        failure = self.owner.unavailable_code
+        if failure:
+            self.queue.fail(task_id, code=failure, message="引擎不可用：文件引擎已停止，请重新打开应用后继续")
+            return
         if attempt.stopped.is_set():
+            if task.get("error_code") == "rpc_stop_uncertain" and task["status"] == "paused":
+                self.queue.pause(task_id, schedule=False)
             self.queue.process_stopped(task_id)
             return
         completed = getattr(attempt, "completion", None)

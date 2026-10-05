@@ -1869,6 +1869,10 @@ class AppBackend(QObject):
             self.toastRequested.emit("媒体工具正在更新，请稍后恢复任务", "warning")
             return
         if self._engine_router.is_running(task_id):
+            task = self._queue.get_task(task_id)
+            if task and is_file_task(task) and task.get("error_code") == "rpc_stop_uncertain":
+                self._queue.resume(task_id)
+                return
             self.toastRequested.emit("原进程仍在结束，请稍后再恢复", "warning")
             return
         try:
