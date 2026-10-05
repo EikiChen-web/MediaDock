@@ -257,11 +257,29 @@ class AdvancedSettings:
 
 
 @dataclass
+class FileDownloadSettings:
+    default_connections: int = 4
+    proxy_mode: str = "direct"
+    http_proxy: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any] | None) -> "FileDownloadSettings":
+        data = data if isinstance(data, Mapping) else {}
+        connections = data.get("default_connections", 4)
+        return cls(
+            default_connections=connections if type(connections) is int and connections in {1, 4, 8} else 4,
+            proxy_mode="configured" if data.get("proxy_mode") == "configured" else "direct",
+            http_proxy=str(data.get("http_proxy") or ""),
+        )
+
+
+@dataclass
 class AppSettings:
     general: GeneralSettings = field(default_factory=GeneralSettings)
     network: NetworkSettings = field(default_factory=NetworkSettings)
     cookies: CookieSettings = field(default_factory=CookieSettings)
     advanced: AdvancedSettings = field(default_factory=AdvancedSettings)
+    file_downloads: FileDownloadSettings = field(default_factory=FileDownloadSettings)
     schema_version: int = 1
 
     def to_dict(self) -> dict[str, Any]:
@@ -275,6 +293,7 @@ class AppSettings:
             network=NetworkSettings.from_dict(data.get("network")),
             cookies=CookieSettings.from_dict(data.get("cookies")),
             advanced=AdvancedSettings.from_dict(data.get("advanced")),
+            file_downloads=FileDownloadSettings.from_dict(data.get("file_downloads")),
             schema_version=max(1, int(data.get("schema_version", 1))),
         )
 
@@ -297,6 +316,7 @@ __all__ = [
     "AppSettings",
     "CookieSettings",
     "GeneralSettings",
+    "FileDownloadSettings",
     "NetworkSettings",
     "Settings",
 ]

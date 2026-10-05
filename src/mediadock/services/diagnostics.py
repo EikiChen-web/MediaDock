@@ -179,10 +179,13 @@ class SystemDiagnostics(QObject):
             "ffmpeg": cls._probe(resolved["ffmpeg"], ["-version"]),
             "ffprobe": cls._probe(resolved["ffprobe"], ["-version"]),
             "deno": cls._probe(resolved["deno"], ["--version"]),
+            "aria2": cls._probe(resolver.resolve("aria2"), ["--version"]),
         }
+        if tools["aria2"]["available"] and tools["aria2"]["version"] != "aria2 version 1.37.0":
+            tools["aria2"].update(available=False, hint="需要 aria2 1.37.0")
         proxy_ok = cls._proxy_available(settings.get("youtubeProxy", "http://127.0.0.1:7897"))
         writable, disk_free = cls._directory_status(settings.get("downloadDirectory", r"G:\YouTube"))
-        missing = [name for name, probe in tools.items() if not probe["available"]]
+        missing = [name for name, probe in tools.items() if name != "aria2" and not probe["available"]]
         problems: list[str] = []
         if missing:
             problems.append("缺少 " + "、".join(missing))

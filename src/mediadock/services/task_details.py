@@ -266,10 +266,16 @@ class TaskDetailsService(QObject):
                 ("文件名", transfer.get("filename")), ("Task ID", task.get("id")),
                 ("状态", task.get("status")), ("直链", transfer.get("display_url")),
                 ("任务下载目录", task.get("output_path")), ("最终文件", task.get("final_filepath")),
+                ("工作文件", transfer.get("part") if not task.get("final_filepath") else None),
                 ("错误摘要", task.get("error_message")),
             ])
             self._snapshot["requested"] = rows([
                 ("引擎", "aria2 HTTP"), ("连接数", transfer.get("connections")),
+                ("文件大小 (bytes)", task.get("total_bytes")),
+                ("已下载 (bytes)", task.get("downloaded_bytes")),
+                ("速度 (bytes/s)", task.get("speed")), ("ETA (s)", task.get("eta")),
+                ("ETag", transfer.get("validator", {}).get("etag")),
+                ("Last-Modified", transfer.get("validator", {}).get("modified")),
                 ("网络", "配置代理" if transfer.get("network", {}).get("proxy") else "直连"),
                 ("GID", transfer.get("gid")), ("Attempt", transfer.get("attempt")),
                 ("完整性", transfer.get("integrity", "尚未完成")), ("SHA256", transfer.get("sha256")),
@@ -435,7 +441,7 @@ class TaskDetailsService(QObject):
             for row in self._snapshot[section]:
                 if row["label"] in {"原始网页", "规范网页"}:
                     continue
-                value = "[路径已隐藏]" if row["label"] in {"任务下载目录", "最终文件"} else redact_text(row["value"])
+                value = "[路径已隐藏]" if row["label"] in {"任务下载目录", "最终文件", "工作文件"} else redact_text(row["value"])
                 lines.append(f"- {redact_text(row['label'])}：{value}")
         proxy = {"direct": "直连", "proxy": "启用", "auto": "自动策略（历史实际路由未记录）"}.get(str(self._task.get("proxy_mode")), "未记录")
         cookie = {"none": "无", "file": "文件模式", "firefox": "Firefox", "chrome": "Chrome", "edge": "Edge"}.get(str(self._task.get("cookie_mode")), "未记录")

@@ -38,6 +38,8 @@ class _PreparedTool:
 
 
 _TOOL_SPECS = (
+    _ToolSpec("aria2", Path("aria2") / "aria2c.exe",
+              PurePosixPath("tools/aria2/aria2c.exe"), "aria2", "aria2"),
     _ToolSpec(
         "yt-dlp",
         Path("yt-dlp") / "yt-dlp.exe",
@@ -67,6 +69,8 @@ _TOOL_SPECS = (
         "deno",
     ),
 )
+
+ARIA2_NOTICES = ("AUTHORS", "COPYING", "ChangeLog", "LICENSE.OpenSSL", "NEWS", "README.html", "README.mingw")
 
 
 def sha256_file(path: Path) -> str:
@@ -194,6 +198,9 @@ def stage_release(
         raise ReleaseStagingError(f"Release directory already exists: {output_path}")
 
     prepared = _prepare_tools(tools_path, manifest_path)
+    for name in ARIA2_NOTICES:
+        if not (tools_path / "aria2" / name).is_file():
+            raise ReleaseStagingError(f"Required aria2 notice is missing: {name}")
     staging_path = output_path.parent / f".{output_path.name}.staging-{uuid4().hex}"
     try:
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -207,6 +214,13 @@ def stage_release(
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(tool.source_path, destination)
             entries.append(_bundled_manifest_entry(tool, destination))
+
+        for name in ARIA2_NOTICES:
+            source = tools_path / "aria2" / name
+            destination = staging_path / "tools" / "aria2" / name
+            shutil.copy2(source, destination)
+            if sha256_file(source) != sha256_file(destination):
+                raise ReleaseStagingError(f"Staged aria2 notice hash mismatch: {name}")
 
         bundled_manifest = {
             "schema_version": 1,

@@ -6,16 +6,15 @@ checks every upstream response (including redirects); it never assembles parts.
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import base64
 import re
 import secrets
 import ssl
 from threading import Lock, Thread
 import urllib.error
 import urllib.request
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
-from mediadock.core.file_transfer import validate_url
+from mediadock.core.file_transfer import validate_url, validate_http_proxy
 
 
 class FileTransferError(Exception):
@@ -37,18 +36,17 @@ class HttpOnlyRedirect(urllib.request.HTTPRedirectHandler):
 class ExplicitProxy(urllib.request.ProxyHandler):
     """Apply the chosen snapshot, ignoring ambient NO_PROXY/Windows bypass rules."""
     def proxy_open(self, req, proxy, protocol):
-        parsed = urlsplit(proxy)
-        host = parsed.netloc.rsplit("@", 1)[-1]
-        if parsed.username is not None:
-            credentials = unquote(parsed.username) + ":" + unquote(parsed.password or "")
-            value = base64.b64encode(credentials.encode()).decode("ascii")
-            req.add_header("Proxy-Authorization", "Basic " + value)
+        parsed = urlsplit(validate_http_proxy(proxy))
+        host = parsed.netloc
         req.set_proxy(host, "http")
         return None
 
 
 def open_source(transfer: dict, range_header: str = ""):
-    proxy = transfer["network"].get("proxy", "")
+    try:
+        proxy = validate_http_proxy(transfer["network"].get("proxy", ""))
+    except ValueError:
+        raise FileTransferError("proxy", "代理设置无效：普通文件仅支持无凭据 HTTP 代理") from None
     opener = urllib.request.build_opener(
         ExplicitProxy({"http": proxy, "https": proxy} if proxy else {}),
         urllib.request.HTTPSHandler(context=ssl.create_default_context()), HttpOnlyRedirect(),
@@ -81,7 +79,7 @@ def open_source(transfer: dict, range_header: str = ""):
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, ssl.SSLError):
             raise FileTransferError("tls", "TLS 错误：证书验证失败") from None
-        raise FileTransferError("http", "HTTP 错误：连接失败或超时") from None
+        raise FileTransferError("proxy" if proxy else "http", "HTTP 代理连接失败或超时" if proxy else "HTTP 错误：连接失败或超时") from None
     except (TimeoutError, ConnectionError):
         raise FileTransferError("http", "HTTP 错误：连接失败或超时") from None
 

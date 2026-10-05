@@ -20,6 +20,7 @@ from .settings import (
     AppSettings,
     CookieSettings,
     GeneralSettings,
+    FileDownloadSettings,
     NetworkSettings,
     Settings,
 )
@@ -36,6 +37,7 @@ __all__ = [
     "DownloadTask",
     "DownloadScope",
     "GeneralSettings",
+    "FileDownloadSettings",
     "LogLevel",
     "NetworkSettings",
     "ProxyMode",

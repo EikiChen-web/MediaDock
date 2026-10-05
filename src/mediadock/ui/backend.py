@@ -59,7 +59,7 @@ from mediadock.services.diagnostics import SystemDiagnostics
 from mediadock.services.download_coordinator import DownloadCoordinator
 from mediadock.services.download_engine_router import DownloadEngineRouter
 from mediadock.services.aria2_engine import Aria2Engine
-from mediadock.core.file_transfer import NAMESPACE, is_file_task, make_file_task, suggested_filename, assert_target_available
+from mediadock.core.file_transfer import NAMESPACE, is_file_task, make_file_task, suggested_filename, assert_target_available, validate_http_proxy
 from mediadock.services.log_service import LogBuffer
 from mediadock.services.notification_service import NotificationService
 from mediadock.services.playlist_analysis_service import PlaylistAnalysisService
@@ -225,10 +225,9 @@ class AppBackend(QObject):
         self._data_dir.mkdir(parents=True, exist_ok=True)
         for relative in ("archives", "cache", "downloads"):
             (self._data_dir / relative).mkdir(parents=True, exist_ok=True)
-        application_dir = (
-            Path(QCoreApplication.applicationDirPath())
-            if QCoreApplication.instance() is not None
-            else None
+        from mediadock.core.tool_resolver import application_tool_root
+        application_dir = application_tool_root(
+            QCoreApplication.applicationDirPath() if QCoreApplication.instance() is not None else None
         )
         self._tool_resolver = tool_resolver or ToolResolver(
             application_dir=application_dir,
@@ -271,6 +270,9 @@ class AppBackend(QObject):
         if aria2_tool is not None and aria2_tool.source is ToolSource.SYSTEM_PATH:
             aria2_tool = None
         self._file_engine = Aria2Engine(aria2_tool.path if aria2_tool else "", self._data_dir, self)
+        self._file_tool_status = {"available": aria2_tool is not None, "version": "等待检测",
+                                  "source": aria2_tool.source.value if aria2_tool else "",
+                                  "path": aria2_tool.path if aria2_tool else ""}
         self._engine_router = DownloadEngineRouter(self._coordinator, self._file_engine)
         self._queue = TaskQueue(
             self._database,
@@ -606,6 +608,34 @@ class AppBackend(QObject):
     def settings(self) -> dict[str, Any]:
         return self._qml_settings()
 
+    @Property("QVariantMap", notify=stateChanged)
+    def fileToolStatus(self) -> dict[str, Any]:
+        return dict(self._file_tool_status)
+
+    @Property("QVariantMap", notify=stateChanged)
+    def fileDownloadSettings(self) -> dict[str, Any]:
+        return self._settings_model.to_dict()["file_downloads"]
+
+    @Slot(int, bool, str, result=bool)
+    def saveFileDownloadSettings(self, connections: int, configured: bool, proxy: str) -> bool:
+        try:
+            if connections not in {1, 4, 8}:
+                raise ValueError("每文件连接数只能为 1、4 或 8")
+            proxy = validate_http_proxy(proxy)
+            if configured and not proxy:
+                raise ValueError("请填写普通文件专用 HTTP 代理地址")
+            model = AppSettings.from_dict(self._settings_model.to_dict())
+            model.file_downloads.default_connections = connections
+            model.file_downloads.proxy_mode = "configured" if configured else "direct"
+            model.file_downloads.http_proxy = proxy
+            self._settings_service.save_model(model)
+            self._settings_model = self._settings_service.load_model()
+            self.stateChanged.emit()
+            return True
+        except (ValueError, OSError):
+            self.toastRequested.emit("普通文件设置未保存：请检查连接数、无凭据 HTTP 代理地址和设置目录", "error")
+            return False
+
     @Property(str, notify=stateChanged)
     def defaultQuality(self) -> str:
         return _QUALITY_TO_LABEL.get(self._settings_model.general.quality.value, "原始最高")
@@ -732,7 +762,7 @@ class AppBackend(QObject):
     @Slot()
     def runDiagnostics(self) -> None:
         self._startup_diagnostics_timer.stop()
-        self._diagnostics_summary = "正在检查 yt-dlp、FFmpeg、ffprobe、Deno、代理与下载目录…"
+        self._diagnostics_summary = "正在检查 yt-dlp、FFmpeg、ffprobe、Deno、aria2、代理与下载目录…"
         self._status_message = "正在运行环境检测"
         self.stateChanged.emit()
         self._diagnostics.run(self._qml_settings())
@@ -746,13 +776,16 @@ class AppBackend(QObject):
         # the main-page capacity indicator follows the live current path.
         self._refresh_current_disk_free()
         tools = result.get("tools") or {}
+        if "aria2" in tools:
+            self._file_tool_status = dict(tools["aria2"])
+            self._file_engine.owner.executable = str(self._file_tool_status.get("path") or "")
         lines: list[str] = []
-        for name in ("yt-dlp", "ffmpeg", "ffprobe", "deno"):
+        for name in ("yt-dlp", "ffmpeg", "ffprobe", "deno", "aria2"):
             probe = tools.get(name) or {}
             marker = "✓" if probe.get("available") else "✕"
             detail = probe.get("version") or probe.get("hint") or "未找到"
-            path = probe.get("path") or "自动搜索 PATH"
-            lines.append(f"{marker} {name}: {detail}\n  {path}")
+            path = probe.get("path") or ("未找到应用管理的工具" if name == "aria2" else "自动搜索 PATH")
+            lines.append(f"{marker} {name}: {detail} [{probe.get('source') or 'unavailable'}]\n  {path}")
         self._tool_status_text = "\n".join(lines)
         self._network_status = "网络就绪" if self._proxy_available else "Bilibili 可直连"
         self._status_message = self._diagnostics_summary
@@ -1666,9 +1699,11 @@ class AppBackend(QObject):
             lines = [line.strip() for line in urls.splitlines() if line.strip()]
             if not 1 <= len(lines) <= 20:
                 raise ValueError("请输入 1 至 20 个 HTTP/HTTPS 直链")
+            if not self._file_tool_status.get("available"):
+                raise ValueError("aria2 不可用，普通文件下载暂不可用；视频功能仍可使用")
             if immediate and self._tool_updates.updating:
                 raise ValueError("媒体工具正在更新，请稍后再启动任务")
-            proxy = self._settings_model.network.youtube_proxy if use_proxy else ""
+            proxy = self._settings_model.file_downloads.http_proxy if use_proxy else ""
             if use_proxy and not proxy:
                 raise ValueError("尚未配置 HTTP 代理")
             staged = []

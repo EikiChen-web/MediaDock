@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication
 from mediadock.core.command_builder import CommandBuilder
 from mediadock.core.tool_resolver import ToolResolver, ToolSource
 from mediadock.models.task import DownloadTask
-from mediadock.release_staging import stage_release
+from mediadock.release_staging import ARIA2_NOTICES, stage_release
 from mediadock.services.diagnostics import SystemDiagnostics
 from mediadock.ui.backend import AppBackend
 
@@ -33,6 +33,7 @@ def _write_tool(root: Path, relative: str, content: bytes | None = None) -> Path
 
 def _bundled_tools(root: Path) -> dict[str, Path]:
     return {
+        "aria2": _write_tool(root, "tools/aria2/aria2c.exe"),
         "yt-dlp": _write_tool(root, "tools/yt-dlp/yt-dlp.exe"),
         "ffmpeg": _write_tool(root, "tools/ffmpeg/ffmpeg.exe"),
         "ffprobe": _write_tool(root, "tools/ffmpeg/ffprobe.exe"),
@@ -61,6 +62,7 @@ def test_packaged_root_resolves_all_tools_as_bundled_without_environment(
     resolved = resolver.resolve_many(
         {"yt-dlp": "yt-dlp", "ffmpeg": "", "ffprobe": "", "deno": "deno"}
     )
+    resolved["aria2"] = resolver.resolve("aria2")
 
     for key, expected_path in expected.items():
         assert resolved[key] is not None
@@ -227,16 +229,21 @@ def test_staged_release_is_directly_recognized_as_bundled(tmp_path: Path) -> Non
     executable = _write_tool(tmp_path, "artifact/MediaDock.exe", b"fake-exe")
     project_tools = tmp_path / "project" / "tools"
     source_files = {
+        "aria2": _write_tool(project_tools, "aria2/aria2c.exe"),
         "yt-dlp": _write_tool(project_tools, "yt-dlp/yt-dlp.exe"),
         "ffmpeg": _write_tool(project_tools, "ffmpeg/ffmpeg.exe"),
         "ffprobe": _write_tool(project_tools, "ffmpeg/ffprobe.exe"),
         "deno": _write_tool(project_tools, "deno/deno.exe"),
     }
     source_manifest = project_tools / "manifest.json"
+    for name in ARIA2_NOTICES:
+        _write_tool(project_tools, "aria2/" + name)
     source_manifest.write_text(
         json.dumps(
             {
                 "tools": [
+                    {"key": "aria2", "version": "1.37.0", "binary_sha256": _hash(source_files["aria2"]),
+                     "license": "GPL-2.0-or-later", "source": "https://example.test/aria2.zip"},
                     {
                         "key": "yt-dlp",
                         "version": "fixture",
@@ -285,3 +292,4 @@ def test_staged_release_is_directly_recognized_as_bundled(tmp_path: Path) -> Non
     assert Path(resolved["ffprobe"].path) == release_root / "tools" / "ffmpeg" / "ffprobe.exe"
     assert Path(resolved["deno"].path) == release_root / "tools" / "deno" / "deno.exe"
     assert resolver.project_root is None
+    assert resolver.resolve("aria2").source is ToolSource.BUNDLED

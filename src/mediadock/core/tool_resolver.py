@@ -7,10 +7,18 @@ from enum import Enum
 import os
 from pathlib import Path
 import shutil
+import sys
 from typing import Callable, Mapping
 
 
 PROJECT_ROOT_ENV = "MEDIADOCK_PROJECT_ROOT"
+
+
+def application_tool_root(qt_application_dir: str | None) -> Path | None:
+    """Sidecars live beside the launched EXE, outside Nuitka's onefile payload."""
+    if "__compiled__" in globals():
+        return Path(sys.argv[0]).resolve().parent
+    return Path(qt_application_dir) if qt_application_dir else None
 
 _LOCAL_TOOL_PATHS = {
     "aria2": Path("tools") / "aria2" / "aria2c.exe",
@@ -149,6 +157,8 @@ class ToolResolver:
             if project_root is not None
             else development_project_root(environ)
         )
+        if "__compiled__" in globals():
+            selected_project_root = None
         self.project_root = self._root(selected_project_root)
         self._path_resolver = path_resolver or shutil.which
 
@@ -291,10 +301,12 @@ class ToolResolver:
             ),
         )
         for candidate, source in candidates:
+            if key == "aria2" and source is ToolSource.USER_EXPLICIT:
+                continue
             resolved = self._resolved(key, candidate, source)
             if resolved is not None:
                 return resolved
-        return self._system_candidate(key, configured)
+        return None if key == "aria2" else self._system_candidate(key, configured)
 
     def resolve_many(
         self, configured: Mapping[str, str]
@@ -344,6 +356,7 @@ def is_project_local_tool_path(tool_key: str, executable_path: str) -> bool:
 
 __all__ = [
     "PROJECT_ROOT_ENV",
+    "application_tool_root",
     "ResolvedTool",
     "ToolResolver",
     "ToolSource",

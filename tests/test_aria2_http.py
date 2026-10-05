@@ -133,10 +133,12 @@ def test_explicit_proxy_ignores_environment_bypass(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "*")
     handler = ExplicitProxy({})
     request = urllib.request.Request("https://example.org/file")
-    handler.proxy_open(request, "http://user:password@127.0.0.1:7897", "https")
-    assert request.host == "127.0.0.1:7897"
+    handler.proxy_open(request, "http://127.0.0.1:23456", "https")
+    assert request.host == "127.0.0.1:23456"
     assert request._tunnel_host == "example.org"
-    assert request.get_header("Proxy-authorization").startswith("Basic ")
+    assert request.get_header("Proxy-authorization") is None
+    with pytest.raises(ValueError):
+        handler.proxy_open(request, "http://user:password@127.0.0.1:23456", "https")
 
 
 def test_target_case_and_existing_conflict(tmp_path):
@@ -368,7 +370,8 @@ def test_rpc_reconciliation_and_privacy(tmp_path):
     owner.rpc = rpc
     assert owner.add_once("a"*16, "http://localhost/a", {})["gid"] == "a"*16
     assert calls.count("addUri") == 1
-    task = make_file_task("https://example.org/token/path?signature=PRIVATE", str(tmp_path), "safe.bin", proxy="http://user:PRIVATE@127.0.0.1:1234")
+    task = make_file_task("https://example.org/token/path?signature=PRIVATE", str(tmp_path), "safe.bin")
+    task["raw_options"][NAMESPACE]["network"]["proxy"] = "http://user:PRIVATE@127.0.0.1:1234"
     service = TaskDetailsService()
     try:
         service.open(task, "")

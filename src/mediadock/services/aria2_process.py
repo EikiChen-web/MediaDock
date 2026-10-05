@@ -46,7 +46,7 @@ class Aria2Process:
                     raise FileTransferError("engine", "引擎不可用：aria2 已意外退出；请重新打开应用后继续")
                 return
             if not self.executable or not Path(self.executable).is_file():
-                raise FileTransferError("engine", "引擎不可用：未找到项目 aria2 1.37.0；视频下载不受影响")
+                raise FileTransferError("engine", "引擎不可用：未找到应用管理的 aria2 1.37.0；视频下载不受影响")
             self.root.mkdir(parents=True, exist_ok=True)
             self.lock_file = (self.root / "owner.lock").open("a+b")
             try:

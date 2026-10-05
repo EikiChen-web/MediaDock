@@ -22,6 +22,22 @@
   },
   "tools": [
     {
+      "key": "aria2",
+      "version": "1.37.0",
+      "path": "tools/aria2/aria2c.exe",
+      "relative_path": "tools/aria2/aria2c.exe",
+      "scope": "PROJECT_LOCAL",
+      "asset": "aria2-1.37.0-win-64bit-build1.zip",
+      "source": "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip",
+      "sha256": "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288",
+      "binary_sha256": "be2099c214f63a3cb4954b09a0becd6e2e34660b886d4c898d260febfe9d70c2",
+      "size_bytes": 2475379,
+      "binary_size_bytes": 5649408,
+      "license": "GPL-2.0-or-later; OpenSSL and third-party notices in tools/aria2",
+      "upstream_asset_digest": null,
+      "verification": "Project-pinned acquisition identity from official HTTPS release; not an upstream signature or published digest."
+    },
+    {
       "key": "yt-dlp",
       "version": "2026.08.19",
       "path": "tools/yt-dlp/yt-dlp.exe",

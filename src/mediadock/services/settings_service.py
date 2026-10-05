@@ -71,6 +71,7 @@ def _model_defaults_as_flat() -> dict[str, Any]:
         site_cookie_modes["bilibili"] = cookies["bilibili_mode"]
     flat["site_cookie_modes"] = site_cookie_modes
     flat["schema_version"] = nested.get("schema_version", 1)
+    flat["file_downloads"] = nested["file_downloads"]
     # AppSettings currently has no dedicated fields for these UI/runtime hints.
     # Keeping them as extensions preserves forwards/backwards compatibility.
     flat["ffprobe_path"] = ""
@@ -172,6 +173,7 @@ def _flat_payload_to_nested(payload: Mapping[str, Any]) -> dict[str, Any]:
         site_modes.get("generic", "none")
     )
     nested["schema_version"] = int(payload.get("schema_version", 1))
+    nested["file_downloads"] = deepcopy(payload.get("file_downloads", nested["file_downloads"]))
     return nested
 
 

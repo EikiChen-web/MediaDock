@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from mediadock.release_staging import ReleaseStagingError, stage_release
+from mediadock.release_staging import ARIA2_NOTICES, ReleaseStagingError, stage_release
 
 
 def _sha256(path: Path) -> str:
@@ -20,6 +20,7 @@ def _make_release_inputs(tmp_path: Path) -> tuple[Path, Path, Path]:
 
     tool_root = tmp_path / "project" / "tools"
     tool_files = {
+        "aria2": tool_root / "aria2" / "aria2c.exe",
         "yt-dlp": tool_root / "yt-dlp" / "yt-dlp.exe",
         "ffmpeg": tool_root / "ffmpeg" / "ffmpeg.exe",
         "ffprobe": tool_root / "ffmpeg" / "ffprobe.exe",
@@ -28,6 +29,8 @@ def _make_release_inputs(tmp_path: Path) -> tuple[Path, Path, Path]:
     for name, path in tool_files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(f"fake-{name}".encode())
+    for name in ARIA2_NOTICES:
+        (tool_root / "aria2" / name).write_text("fixture notice " + name)
 
     runtime_python = tmp_path / "project" / ".runtime" / "python" / "python.exe"
     runtime_python.parent.mkdir(parents=True)
@@ -43,6 +46,9 @@ def _make_release_inputs(tmp_path: Path) -> tuple[Path, Path, Path]:
                     "sha256": _sha256(runtime_python),
                 },
                 "tools": [
+                    {"key": "aria2", "version": "1.37.0",
+                     "binary_sha256": _sha256(tool_files["aria2"]),
+                     "license": "GPL-2.0-or-later", "source": "https://example.test/aria2.zip"},
                     {
                         "key": "yt-dlp",
                         "version": "2026.01.01",
@@ -96,6 +102,7 @@ def test_release_staging_creates_sidecar_tools_and_sanitized_bundled_manifest(
     )
 
     expected_files = {
+        "aria2": release_dir / "tools" / "aria2" / "aria2c.exe",
         "yt-dlp": release_dir / "tools" / "yt-dlp" / "yt-dlp.exe",
         "ffmpeg": release_dir / "tools" / "ffmpeg" / "ffmpeg.exe",
         "ffprobe": release_dir / "tools" / "ffmpeg" / "ffprobe.exe",
@@ -111,6 +118,7 @@ def test_release_staging_creates_sidecar_tools_and_sanitized_bundled_manifest(
     assert bundled_manifest["scope"] == "BUNDLED"
     assert "python_runtime" not in bundled_manifest
     assert [item["name"] for item in bundled_manifest["tools"]] == [
+        "aria2",
         "yt-dlp",
         "ffmpeg",
         "ffprobe",
@@ -137,6 +145,8 @@ def test_release_staging_creates_sidecar_tools_and_sanitized_bundled_manifest(
     assert "token" not in serialized.casefold()
     assert not (release_dir / ".runtime").exists()
     assert not list(release_dir.rglob("python.exe"))
+    for name in ARIA2_NOTICES:
+        assert (release_dir / "tools" / "aria2" / name).read_bytes() == (tool_root / "aria2" / name).read_bytes()
 
 
 def test_release_staging_fails_before_publish_when_required_tool_is_missing(

@@ -63,6 +63,23 @@ def target_identity(path: str) -> str:
     return ntpath.normcase(ntpath.normpath(str(Path(path).resolve())))
 
 
+def validate_http_proxy(proxy: str) -> str:
+    proxy = str(proxy).strip()
+    if not proxy:
+        return ""
+    try:
+        parsed = urlsplit(proxy)
+        if (parsed.scheme != "http" or not parsed.hostname or parsed.path
+                or parsed.query or parsed.fragment or parsed.username is not None
+                or parsed.password is not None or parsed.port == 0
+                or any(ord(c) < 33 or c == "\\" for c in proxy)):
+            raise ValueError
+        proxy.encode("ascii")
+    except (ValueError, UnicodeError):
+        raise ValueError("代理设置无效：仅支持无账号密码、路径或 query 的 HTTP 代理地址") from None
+    return proxy
+
+
 def make_file_task(url: str, directory: str, filename: str, *, connections: int = 4,
                    proxy: str = "", expected_sha256: str = "") -> dict:
     url = validate_url(url)
@@ -73,16 +90,7 @@ def make_file_task(url: str, directory: str, filename: str, *, connections: int 
     if not root.is_absolute():
         raise ValueError("保存目录必须是绝对路径")
     root = root.resolve()
-    if proxy:
-        try:
-            parsed = urlsplit(proxy)
-            if parsed.scheme != "http" or not parsed.hostname or parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
-                raise ValueError
-            parsed.port
-            if any(ord(c) < 33 for c in proxy):
-                raise ValueError
-        except ValueError:
-            raise ValueError("代理设置无效：本轮仅支持配置的 HTTP 代理") from None
+    proxy = validate_http_proxy(proxy)
     if expected_sha256 and not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256):
         raise ValueError("预期 SHA256 必须为 64 位十六进制")
     task_id = str(uuid4())

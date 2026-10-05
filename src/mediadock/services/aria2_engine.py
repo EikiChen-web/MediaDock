@@ -1,5 +1,6 @@
 """Qt-owned file task lifecycle; blocking HTTP/RPC/hash work stays in workers."""
 from __future__ import annotations
+from mediadock.services.file_commit import commit_download
 
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -284,23 +285,17 @@ class Aria2Engine(QObject):
             try:
                 transfer = deepcopy(attempt.transfer)
                 part, target = Path(transfer["part"]), Path(transfer["target"])
-                # Hard-link creation is atomic and fails when the name exists.
-                # Both paths are on the destination volume. Never replace().
-                os.link(part, target)
+                commit_download(part, target)
                 transfer.update(completed)
                 transfer["final_filepath"] = str(target)
                 transfer["integrity"] = "预期 SHA256 匹配" if transfer.get("expected_sha256") else "下载完成（未验证内容真实性）"
                 self.queue.update_file_transfer(task_id, transfer)
                 self.queue.complete(task_id, final_filepath=str(target))
-                try:
-                    part.unlink()
-                except OSError:
-                    pass
                 return
             except FileExistsError:
                 attempt.error = ("target", "目标冲突：最终文件已存在，工作文件已保留")
             except OSError:
-                attempt.error = ("disk", "磁盘错误：无法无覆盖提交文件，工作文件已保留（需要支持硬链接的本地磁盘）")
+                attempt.error = ("disk", "当前目标文件系统不支持安全完成或文件被占用；工作文件已保留")
         error = getattr(attempt, "error", ("engine", "引擎传输已停止，未报告完成"))
         self.queue.fail(task_id, message=error[1], code=error[0])
 
