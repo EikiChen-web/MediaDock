@@ -11,6 +11,7 @@ Rectangle {
     property string author: ""
     required property string site
     required property string status
+    property string statusText: ""
     required property real progress
     required property string speed
     required property string sizeText
@@ -118,8 +119,9 @@ Rectangle {
                                               : theme.muted
                     Text {
                         id: stateText
+                        objectName: "taskStatusBadge"
                         anchors.centerIn: parent
-                        text: root.resolution === "BT / 磁力" && root.status === "completed" ? "所选内容已完成" : ({pending:"等待", analyzing:"分析中", waiting_network:"等待网络", downloading:"下载中", checking:"校验中", sharing:"分享中", merging:"合并中", paused:"已暂停", completed:"已完成", failed:"失败", cancelled:"已取消", skipped:"已跳过"})[root.status] || root.status
+                        text: root.statusText || (root.resolution === "BT / 磁力" && root.status === "completed" ? "所选内容已完成" : ({pending:"等待", analyzing:"分析中", waiting_network:"等待网络", downloading:"下载中", checking:"校验中", sharing:"分享中", merging:"合并中", paused:"已暂停", completed:"已完成", failed:"失败", cancelled:"已取消", skipped:"已跳过"})[root.status] || root.status)
                         color: parent.statusColor
                         font.pixelSize: 11
                         font.weight: Font.DemiBold

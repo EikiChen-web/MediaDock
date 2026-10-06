@@ -41,6 +41,33 @@ _QUALITY_LABELS = {
     "custom": "自定义格式",
 }
 
+_STATUS_LABELS = {
+    "pending": "等待", "analyzing": "分析中", "waiting_network": "等待网络",
+    "downloading": "下载中", "checking": "校验中", "sharing": "分享中",
+    "merging": "合并中", "paused": "已暂停", "completed": "已完成",
+    "failed": "失败", "cancelled": "已取消", "skipped": "已跳过",
+}
+_BT_PHASE_LABELS = {
+    "metadata": "获取元数据", "preview_metadata": "获取元数据",
+    "waiting_selection": "等待选择", "pending": "等待", "checking": "校验中",
+    "waiting_peers": "等待节点", "downloading": "下载中", "sharing": "分享中",
+    "paused": "已暂停", "failed": "失败",
+}
+
+
+def _status_text(task: Mapping[str, Any]) -> str:
+    status = str(task.get("status", "pending"))
+    if is_bt_task(task):
+        if status == "completed":
+            return "所选内容已完成"
+        # Queue lifecycle remains authoritative for stopped/terminal rows.
+        # Native phase describes active work, even when payload is unchanged.
+        if status in {"analyzing", "checking", "downloading", "sharing"}:
+            phase = task["raw_options"]["bt"].get("phase")
+            if phase in _BT_PHASE_LABELS:
+                return _BT_PHASE_LABELS[phase]
+    return _STATUS_LABELS.get(status, status)
+
 
 def _creation_key(task: Mapping[str, Any]) -> tuple[str, int, str]:
     try:
@@ -83,6 +110,7 @@ class TaskListModel(QAbstractListModel):
     AuthorRole = Qt.UserRole + 18
     FileExistsRole = Qt.UserRole + 19
     RecoveryTextRole = Qt.UserRole + 20
+    StatusTextRole = Qt.UserRole + 21
 
     _ROLE_NAMES = {
         TaskIdRole: b"taskId",
@@ -105,6 +133,7 @@ class TaskListModel(QAbstractListModel):
         AuthorRole: b"author",
         FileExistsRole: b"fileExists",
         RecoveryTextRole: b"recoveryText",
+        StatusTextRole: b"statusText",
     }
 
     def __init__(self, tasks: list[Mapping[str, Any]] | None = None, parent=None) -> None:
@@ -137,6 +166,8 @@ class TaskListModel(QAbstractListModel):
             return str(task.get("site", "generic"))
         if role == self.StatusRole:
             return str(task.get("status", "pending"))
+        if role == self.StatusTextRole:
+            return _status_text(task)
         if role == self.ProgressRole:
             status = str(task.get("status", "pending"))
             if status in {"analyzing", "downloading", "merging"} and task.get(
@@ -185,8 +216,7 @@ class TaskListModel(QAbstractListModel):
         if role == self.RecoveryTextRole:
             if is_bt_task(task):
                 bt = task["raw_options"]["bt"]
-                phase = {"metadata": "获取元数据", "checking": "校验中", "sharing": "分享中",
-                         "downloading": "下载中", "selected_complete": "所选内容已完成", "paused": "已暂停"}.get(bt.get("phase"), "排队")
+                phase = _status_text(task)
                 seeds = bt.get('connected_seeds', 0)
                 leechers = max(0, bt.get('connected_peers', 0) - seeds)
                 if bt.get('phase') == 'sharing' and not bt.get('upload_rate', 0) and not leechers:

@@ -50,6 +50,34 @@ def test_incompatible_handshake_stops_before_any_network_command(tmp_path, field
     assert owner.handshake is None and owner.pending == {}
 
 
+@pytest.mark.parametrize("packaged,advertised,expected,accepted", [
+    (False, "0.3.0-beta2", None, True),
+    (True, "0.3.0-beta2", "0.3.0-beta2", True),
+    (True, "0.3.0-beta2", HOST_VERSION, False),
+])
+def test_handshake_uses_protocol_and_pinned_component_identity(tmp_path, packaged, advertised, expected, accepted):
+    import json
+    owner = BtProcess([], tmp_path, component_directory=tmp_path if packaged else None)
+    owner.process = SimpleNamespace(pid=123)
+    owner.start = lambda: None
+    owner._component_host_version = expected
+    closed = []
+    owner.close = lambda: closed.append(True)
+    hello = {"protocol": PROTOCOL, "version": "2.1.1.0", "host_version": advertised, "pid": 123}
+    def put(encoded, timeout):
+        payload = json.loads(encoded)
+        future, _, _ = owner.pending[payload["request"]]
+        future.set_result({"ok": True, "value": hello})
+    owner.outgoing = SimpleNamespace(put=put)
+    if accepted:
+        assert owner.request("hello") == hello
+        assert not closed
+    else:
+        with pytest.raises(RuntimeError, match="不兼容"):
+            owner.request("hello")
+        assert closed
+
+
 def test_uncertain_add_queries_same_identity_without_second_add(tmp_path):
     owner = BtProcess([], tmp_path)
     calls = []

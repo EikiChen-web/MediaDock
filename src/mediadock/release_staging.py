@@ -235,6 +235,9 @@ def stage_release(
             "scope": "BUNDLED",
             "tools": entries,
         }
+        from mediadock.version import APP_VERSION, PACKAGE_VERSION, RELEASE_LABEL, WINDOWS_VERSION
+        bundled_manifest["application"] = {"version": APP_VERSION, "package_version": PACKAGE_VERSION,
+            "release_label": RELEASE_LABEL, "file_version": WINDOWS_VERSION}
         if component_manifest is not None:
             component_destination = staging_path / "tools" / "bt_host"
             shutil.copytree(Path(bt_component), component_destination)

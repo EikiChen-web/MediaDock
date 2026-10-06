@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from mediadock.core.bt_transfer import no_reparse
 from mediadock.core.bt_component import verify_component
-from mediadock.core.bt_network import PROTOCOL, HOST_VERSION
+from mediadock.core.bt_network import PROTOCOL, HOST_VERSION, valid_host_version
 from mediadock.services.owned_process_job import OwnedProcessJob
 
 MAX_FRAME = 4 * 1024 * 1024
@@ -27,6 +27,7 @@ class BtProcess:
         self.source_root = source_root
         self.component_directory = component_directory
         self.handshake = None
+        self._component_host_version = None
         self.generation = str(uuid4())
         self.process = None
         self.job = None
@@ -53,7 +54,7 @@ class BtProcess:
             if not self.command or not Path(self.command[0]).is_file():
                 raise RuntimeError("BT 宿主未安装；其他下载功能仍可使用")
             if self.component_directory is not None:
-                verify_component(self.component_directory)
+                self._component_host_version = verify_component(self.component_directory)["host_version"]
                 expected = Path(self.component_directory).absolute() / "BtEngineHost.exe"
                 if len(self.command) != 1 or Path(self.command[0]).absolute() != expected:
                     raise RuntimeError("BT bundled 宿主路径不匹配")
@@ -162,7 +163,9 @@ class BtProcess:
             value = response["value"]
             if operation == "hello":
                 if (not isinstance(value, dict) or value.get("protocol") != PROTOCOL
-                        or value.get("host_version") != HOST_VERSION or value.get("version") != "2.1.1.0"
+                        or not valid_host_version(value.get("host_version"))
+                        or (self.component_directory is not None and value.get("host_version") != self._component_host_version)
+                        or value.get("version") != "2.1.1.0"
                         or not self._matches_host_pid(value.get("pid"))):
                     self.close()
                     raise RuntimeError("BT 宿主 IPC / 原生版本不兼容；HTTP / 视频仍可使用")

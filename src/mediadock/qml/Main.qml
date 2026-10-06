@@ -12,7 +12,7 @@ ApplicationWindow {
     minimumWidth: 680
     minimumHeight: 420
     visible: true
-    title: "MediaDock"
+    title: "MediaDock " + backend.appVersion
     color: theme.background
 
     Theme { id: theme; dark: window.backend.darkTheme }
@@ -433,6 +433,7 @@ ApplicationWindow {
                                 author: model.author
                                 site: model.site
                                 status: model.status
+                                statusText: model.statusText
                                 progress: model.progress
                                 speed: model.speed
                                 sizeText: model.sizeText

@@ -520,6 +520,11 @@ class AppBackend(QObject):
         self.refreshTaskFileStates()
         self._task_details.refresh_file()
 
+    @Property(str, constant=True)
+    def appVersion(self) -> str:
+        from mediadock.version import APP_VERSION
+        return APP_VERSION
+
     @Property(QObject, constant=True)
     def taskModel(self) -> QObject:
         return self._task_model

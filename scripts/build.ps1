@@ -12,6 +12,10 @@ if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
 }
 
 $SourceRoot = Join-Path $ProjectRoot "src"
+$VersionSource = Get-Content -LiteralPath (Join-Path $SourceRoot "mediadock\version.py") -Raw
+$VersionMatch = [regex]::Match($VersionSource, '(?m)^WINDOWS_VERSION = "(\d+\.\d+\.\d+\.\d+)"\r?$')
+if (-not $VersionMatch.Success) { throw "Windows release version is missing." }
+$WindowsVersion = $VersionMatch.Groups[1].Value
 $Main = Join-Path $SourceRoot "mediadock\main.py"
 $Qml = Join-Path $SourceRoot "mediadock\qml"
 $Resources = Join-Path $SourceRoot "mediadock\resources"
@@ -50,8 +54,8 @@ $Arguments = @(
     "--company-name=MediaDock",
     "--product-name=MediaDock",
     "--file-description=MediaDock video downloader",
-    "--file-version=0.1.0.0",
-    "--product-version=0.1.0.0",
+    "--file-version=$WindowsVersion",
+    "--product-version=$WindowsVersion",
     "--output-dir=$BuildOutput",
     "--output-filename=$OutputFilename",
     "--include-data-dir=$Qml=mediadock/qml",

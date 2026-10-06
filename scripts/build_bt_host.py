@@ -10,6 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from mediadock.services.owned_process_job import OwnedProcessJob
+from mediadock.version import WINDOWS_VERSION
 
 
 def sha(path):
@@ -41,6 +42,7 @@ def main():
                NUITKA_CACHE_DIR=str(ROOT / ".cache/nuitka"))
     command = [str(ROOT / ".venv/Scripts/python.exe"), "-B", "-m", "nuitka", "--mode=standalone",
                "--mingw64", "--assume-yes-for-downloads", "--windows-console-mode=force",
+               f"--file-version={WINDOWS_VERSION}", f"--product-version={WINDOWS_VERSION}",
                f"--output-dir={build}", "--output-filename=BtEngineHost.exe",
                "--include-package=libtorrent", "--nofollow-import-to=pytest,PySide6",
                f"--report={build / 'compilation-report.xml'}", "--remove-output", str(source)]

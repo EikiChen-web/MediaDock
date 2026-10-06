@@ -14,6 +14,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication
 
 from mediadock.ui.backend import AppBackend
+from mediadock.version import APP_VERSION
 
 
 def dispose_qml_engine(engine: QQmlApplicationEngine) -> None:
@@ -71,7 +72,7 @@ def run_application(
     QCoreApplication.setOrganizationName("MediaDock")
     QCoreApplication.setOrganizationDomain("mediadock.local")
     QCoreApplication.setApplicationName("MediaDock")
-    QCoreApplication.setApplicationVersion("0.1.0")
+    QCoreApplication.setApplicationVersion(APP_VERSION)
     app.setApplicationDisplayName("MediaDock")
     _configure_ui_font(app)
 

@@ -6,7 +6,7 @@ import multiprocessing
 import sys
 from typing import Sequence
 
-from mediadock import __version__
+from mediadock.version import APP_VERSION
 from mediadock.app import run_application
 
 
@@ -14,7 +14,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     multiprocessing.freeze_support()
     args = list(argv if argv is not None else sys.argv)
     if "--version" in args:
-        print(f"MediaDock {__version__}")
+        print(f"MediaDock {APP_VERSION}")
         return 0
     smoke_test = "--smoke-test" in args
     screenshot_path = ""

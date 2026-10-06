@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from mediadock.core.bt_component import RUNTIME_FILES, verify_component
 from mediadock.core.bt_network import HOST_VERSION, PROTOCOL
+from mediadock.version import APP_VERSION, RELEASE_LABEL, WINDOWS_VERSION
 from mediadock.release_staging import _prepare_tools, stage_release, sha256_file
 from mediadock.services.owned_process_job import OwnedProcessJob
 from verify_bt_public import finish_job
@@ -88,7 +89,7 @@ def main():
     if not re.fullmatch("[a-z0-9]{4,20}", args.id):
         raise ValueError("Fresh 4-20 character alphanumeric ID required")
     evidence = ROOT / ".cache/bt2b" / ("build" + args.id)
-    candidate = ROOT / "dist/candidates" / ("MediaDock-BT-P2B-RC1-" + args.id)
+    candidate = ROOT / "dist/candidates" / ("MediaDock-BT-P2B-RC2-" + args.id)
     if evidence.exists() or candidate.exists():
         raise FileExistsError("Fresh build/evidence/candidate paths required")
     if run(["git", "branch", "--show-current"]) != "feature/libtorrent-bt":
@@ -138,6 +139,8 @@ def main():
         "gui_source_snapshot_sha256": before["sha256"], "host_source_snapshot_sha256": before["sha256"],
         "started_utc": datetime.now(timezone.utc).isoformat(), "candidate": str(candidate), "toolchain": toolchain,
         "native_extension_sha256": lock["native_extension_sha256"], "native_extension_bytes": lock["native_extension_bytes"]}
+    state.update(app_version=APP_VERSION, release_label=RELEASE_LABEL, windows_version=WINDOWS_VERSION,
+                 host_version=HOST_VERSION, ipc_protocol=PROTOCOL)
     save("result.json", state)
     child = dict(os.environ)
     for key in ("PYTHONHOME", "PYTHONPATH", "PYTHONPYCACHEPREFIX", "QT_QPA_PLATFORM", "MEDIADOCK_BT_HOST", "MEDIADOCK_BT_PYTHON"):
@@ -147,6 +150,7 @@ def main():
     host_env = dict(child, PYTHONPATH=os.pathsep.join([str(ROOT / "src"), str(NATIVE.parents[1])]))
     host_command = [str(PYTHON), "-B", "-m", "nuitka", "--mode=standalone", "--mingw64",
         "--assume-yes-for-downloads", "--windows-console-mode=force", f"--output-dir={host_output}",
+        f"--file-version={WINDOWS_VERSION}", f"--product-version={WINDOWS_VERSION}",
         "--output-filename=BtEngineHost.exe", "--include-package=libtorrent", "--nofollow-import-to=pytest,PySide6",
         f"--report={evidence / 'host-compilation.xml'}", "--remove-output", str(ROOT / "src/mediadock/bt_host.py")]
     gui_env = dict(child, PYTHONPATH=str(ROOT / "src"))
@@ -154,7 +158,7 @@ def main():
         "--enable-plugin=pyside6", "--include-qt-plugins=qml", "--windows-console-mode=disable",
         f"--windows-icon-from-ico={ROOT / 'src/mediadock/resources/icons/mediadock.ico'}",
         "--company-name=MediaDock", "--product-name=MediaDock", "--file-description=MediaDock downloader",
-        "--file-version=0.2.0.0", "--product-version=0.2.0.0", f"--output-dir={gui_output}",
+        f"--file-version={WINDOWS_VERSION}", f"--product-version={WINDOWS_VERSION}", f"--output-dir={gui_output}",
         "--output-filename=MediaDock.exe", f"--include-data-dir={ROOT / 'src/mediadock/qml'}=mediadock/qml",
         f"--include-data-dir={ROOT / 'src/mediadock/resources'}=mediadock/resources",
         "--nofollow-import-to=pytest,coverage,libtorrent", f"--report={evidence / 'gui-compilation.xml'}",
@@ -199,6 +203,10 @@ def main():
         fresh = gui_output / "MediaDock.exe"
         stage_release(executable=fresh, tool_root=ROOT / "tools", source_manifest=source_manifest,
                       release_dir=candidate, bt_component=component)
+        release_notes = ROOT / ("release-notes-" + RELEASE_LABEL + ".md")
+        shutil.copy2(release_notes, candidate / release_notes.name)
+        if sha256_file(release_notes) != sha256_file(candidate / release_notes.name):
+            raise RuntimeError("Release notes staging identity mismatch")
         verify_component(candidate / "tools/bt_host")
         manifest = json.loads((candidate / "tools/manifest.json").read_text(encoding="utf-8"))
         versions = []
@@ -223,6 +231,7 @@ def main():
             host_bytes=host.stat().st_size, host_sha256=sha256_file(host),
             manifest_sha256=sha256_file(candidate / "tools/manifest.json"),
             inventory_sha256=sha256_file(candidate / "tools/bt_host/inventory.json"), tools=versions)
+        state.update(release_notes=release_notes.name, release_notes_sha256=sha256_file(release_notes))
         save("result.json", state)
         print(json.dumps(state), flush=True)
     except BaseException as error:

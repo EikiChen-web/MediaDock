@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 
-from .bt_network import HOST_VERSION, PROTOCOL
+from .bt_network import PROTOCOL, valid_host_version
 from .bt_transfer import no_reparse, safe_relative
 
 RUNTIME_FILES = frozenset({
@@ -27,7 +27,7 @@ def verify_component(directory):
             raise ValueError()
         value = json.loads(manifest.read_text(encoding="utf-8"))
         if (value.get("schema") != 1 or value.get("component") != "bt_host"
-                or value.get("protocol") != PROTOCOL or value.get("host_version") != HOST_VERSION
+                or value.get("protocol") != PROTOCOL or not valid_host_version(value.get("host_version"))
                 or value.get("libtorrent") != "2.1.1.0" or value.get("python") != "3.12.14"
                 or not re.fullmatch("[0-9a-f]{64}", value.get("source_snapshot_sha256", ""))):
             raise ValueError()

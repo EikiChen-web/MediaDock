@@ -200,7 +200,9 @@ class SystemDiagnostics(QObject):
             problems.append("代理端口不可用")
         if not writable:
             problems.append("下载目录不存在或不可写")
+        from mediadock.version import APP_VERSION
         return {
+            "app_version": APP_VERSION,
             "ok": not missing and writable,
             "summary": "；".join(problems) if problems else "本机工具与下载目录检测正常",
             "tools": tools,

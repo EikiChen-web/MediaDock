@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ROOT / ".venv/Scripts/python.exe"
 sys.path.insert(0, str(ROOT / "src"))
 from mediadock.release_staging import _prepare_tools, stage_release, sha256_file
+from mediadock.version import WINDOWS_VERSION
 
 
 def run(arguments, *, env=None, timeout=30):
@@ -84,7 +85,7 @@ def main():
                "--mingw64", "--enable-plugin=pyside6", "--include-qt-plugins=qml", "--windows-console-mode=disable",
                f"--windows-icon-from-ico={ROOT / 'src/mediadock/resources/icons/mediadock.ico'}",
                "--company-name=MediaDock", "--product-name=MediaDock", "--file-description=MediaDock downloader",
-               "--file-version=0.1.0.0", "--product-version=0.1.0.0", f"--output-dir={output}",
+               f"--file-version={WINDOWS_VERSION}", f"--product-version={WINDOWS_VERSION}", f"--output-dir={output}",
                "--output-filename=MediaDock.exe", f"--include-data-dir={ROOT / 'src/mediadock/qml'}=mediadock/qml",
                f"--include-data-dir={ROOT / 'src/mediadock/resources'}=mediadock/resources",
                "--nofollow-import-to=pytest,coverage", "--remove-output", str(ROOT / "src/mediadock/main.py")]

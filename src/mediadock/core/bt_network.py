@@ -8,11 +8,16 @@ from urllib.parse import parse_qsl, urlsplit
 from uuid import uuid4
 
 from .bt_errors import BtInputError
+from mediadock.version import APP_VERSION
 
 MODES = {"loopback", "direct", "socks5"}
 BOOTSTRAP = "dht.libtorrent.org:25401"
 PROTOCOL = 2
-HOST_VERSION = "0.2.0-p2b"
+HOST_VERSION = APP_VERSION
+
+
+def valid_host_version(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?", value))
 
 
 def default_profile():
