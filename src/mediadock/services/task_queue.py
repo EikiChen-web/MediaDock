@@ -26,6 +26,7 @@ from mediadock.core.media_metadata import (
 
 from .database import Database
 from mediadock.core.file_transfer import NAMESPACE, assert_target_available, is_file_task
+from mediadock.core.bt_transfer import is_bt_task, assert_unique
 
 
 TASK_STATUSES = frozenset(
@@ -35,6 +36,8 @@ TASK_STATUSES = frozenset(
         "waiting_network",
         "downloading",
         "merging",
+        "checking",
+        "sharing",
         "paused",
         "completed",
         "failed",
@@ -42,7 +45,7 @@ TASK_STATUSES = frozenset(
         "skipped",
     }
 )
-ACTIVE_STATUSES = frozenset({"analyzing", "downloading", "merging"})
+ACTIVE_STATUSES = frozenset({"analyzing", "downloading", "merging", "checking", "sharing"})
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "skipped"})
 
 
@@ -270,6 +273,8 @@ class TaskQueue:
             if record["id"] in self._tasks:
                 raise ValueError(f"task already exists: {record['id']}")
             assert_target_available(record, list(self._tasks.values()))
+            if is_bt_task(record):
+                assert_unique(record["raw_options"]["bt"]["hashes"], self._tasks.values(), record["id"])
             if self.database is not None:
                 record.update(self._persist(record))
                 self._next_enqueue_seq = max(
@@ -312,7 +317,12 @@ class TaskQueue:
             self._next_enqueue_seq = 0
             for task in prepared_rows:
                 original_status = task["status"]
-                if is_file_task(task) and original_status in ACTIVE_STATUSES | {"pending", "waiting_network"}:
+                if is_bt_task(task):
+                    task["raw_options"]["bt"]["share"] = False
+                    if original_status not in {"completed", "cancelled", "failed"}:
+                        task["status"] = "paused"
+                    self._persist(task)
+                elif is_file_task(task) and original_status in ACTIVE_STATUSES | {"pending", "waiting_network"}:
                     task["status"] = "paused"
                 elif original_status in ACTIVE_STATUSES:
                     task["status"] = "pending" if auto_resume else "paused"
@@ -371,7 +381,7 @@ class TaskQueue:
 
     @staticmethod
     def _requires_proxy(task: Mapping[str, Any]) -> bool:
-        if is_file_task(task):
+        if is_file_task(task) or is_bt_task(task):
             return False
         proxy_mode = str(task.get("proxy_mode", "auto")).lower()
         if proxy_mode in {"direct", "none", "off", "force_direct"}:
@@ -549,7 +559,7 @@ class TaskQueue:
             task = self._tasks.get(task_id)
             if task is None:
                 raise KeyError(task_id)
-            if is_file_task(task) and task_id in self._running:
+            if (is_file_task(task) or is_bt_task(task)) and task_id in self._running:
                 self._stop_process(task_id)
                 return deepcopy(task)
             if task["status"] not in {"paused", "waiting_network", "failed"}:
@@ -591,7 +601,7 @@ class TaskQueue:
             task = self._tasks.get(task_id)
             if task is None:
                 raise KeyError(task_id)
-            if is_file_task(task) and task_id in self._running:
+            if (is_file_task(task) or is_bt_task(task)) and task_id in self._running:
                 self._stop_process(task_id)
                 return deepcopy(task)
             if task["status"] not in {
@@ -616,6 +626,32 @@ class TaskQueue:
         return self.get_task(task_id) or snapshot
 
     retry_task = retry
+
+    def update_bt(self, task_id, bt, *, phase=None):
+        with self._lock:
+            task = self._tasks[str(task_id)]
+            if not is_bt_task(task):
+                raise ValueError("Not a BT task")
+            assert_unique(bt["hashes"], self._tasks.values(), str(task_id))
+            task["raw_options"]["bt"] = deepcopy(bt)
+            task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
+            if phase in {"checking", "sharing", "downloading"} and task["status"] in ACTIVE_STATUSES:
+                task["status"] = phase
+            task["updated_at"] = _now()
+            self._persist(task)
+            snapshot = deepcopy(task)
+        self._emit("bt_state", snapshot)
+
+    def share_bt(self, task_id):
+        with self._lock:
+            task = self._tasks[str(task_id)]
+            if not is_bt_task(task) or task_id in self._running or not task["raw_options"]["bt"].get("selected_complete"):
+                raise ValueError("仅已完成且停止的 BT 任务可以分享")
+            task["raw_options"]["bt"]["share"] = True
+            task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
+            task["status"] = "pending"
+            self._persist(task)
+        self.pump()
 
     def update_metadata(
         self,
@@ -881,7 +917,7 @@ class TaskQueue:
             is_running = task_id in self._running or task["status"] in ACTIVE_STATUSES
             if is_running and not cancel_running:
                 raise InvalidTaskTransition("Cannot remove a running task")
-            if is_running and is_file_task(task) and self._process_is_running(task_id):
+            if is_running and (is_file_task(task) or is_bt_task(task)) and self._process_is_running(task_id):
                 # Retain a visible/reserved row if stop confirmation is uncertain.
                 self._file_removals.add(task_id)
                 snapshot = self._set_status(task, "paused")
@@ -942,7 +978,7 @@ class TaskQueue:
             "waiting": counts["pending"] + counts["waiting_network"],
             "active": counts["analyzing"]
             + counts["downloading"]
-            + counts["merging"],
+            + counts["merging"] + counts["checking"] + counts["sharing"],
             "total_speed": total_speed,
         }
 

@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "build": "productionbuild6",
+  "files": [
+    {
+      "path": "_bz2.pyd",
+      "bytes": 73216,
+      "sha256": "59152b3490e9d282dc03ac41497591518970037c87038c7fb3d7489f12c14cc5"
+    },
+    {
+      "path": "_ctypes.pyd",
+      "bytes": 116224,
+      "sha256": "a1c89b1af6ed32e60a3c7ed2f5232a80b1b266706b9216a7d4a7c2eccf653a76"
+    },
+    {
+      "path": "_decimal.pyd",
+      "bytes": 246784,
+      "sha256": "8600a374d3ab5005dba48854aaa87b1a611aba7eef036866915ca92ddf01e5b7"
+    },
+    {
+      "path": "_hashlib.pyd",
+      "bytes": 54784,
+      "sha256": "f22aff71a4d28e46504b4b126a7a20a03c64c9a354a82d0bf479055c6aaba381"
+    },
+    {
+      "path": "_lzma.pyd",
+      "bytes": 152576,
+      "sha256": "e2fb3ec57fe144160c1d5b65520d7b4a1319903cf16270afdcf9196cb5cdb837"
+    },
+    {
+      "path": "_queue.pyd",
+      "bytes": 20480,
+      "sha256": "fb9f2655a6c3f3120948e0dfd668a0c65ac2a7607e8964c380c403ffacc2a98f"
+    },
+    {
+      "path": "_socket.pyd",
+      "bytes": 71680,
+      "sha256": "b68132424889751bb56e8934e5c4bc8e8dfe8bb3a8e8105aaca71fd1e19fdc5f"
+    },
+    {
+      "path": "_uuid.pyd",
+      "bytes": 13824,
+      "sha256": "b1149db939bc3201f968d689c8084328d7d8ee111e591702492f445103831be7"
+    },
+    {
+      "path": "_wmi.pyd",
+      "bytes": 25600,
+      "sha256": "0276698edaea7af4e92843b2b356bc557e17cedce3b0e053607bb816228a5f6f"
+    },
+    {
+      "path": "BtEngineHost.exe",
+      "bytes": 7678976,
+      "sha256": "e38201f8ecc4e9a2322ebd4ff3c267bdb1355bc3fa773bdbf3ccd66543a83eb6"
+    },
+    {
+      "path": "libcrypto-3-x64.dll",
+      "bytes": 7981568,
+      "sha256": "b162e07bbf99671c8cdcdc199b5dffec48b92dcf475a0da791c280e986aa3c67"
+    },
+    {
+      "path": "libffi-8.dll",
+      "bytes": 28160,
+      "sha256": "de7699d099b13e4688f8320d6548378b5bfd7a5f790dbc6671c92cc339167385"
+    },
+    {
+      "path": "libtorrent/__init__.pyd",
+      "bytes": 13163008,
+      "sha256": "8eed45e1e99cac609f84d04539754daef97ea6963e4f8f38aa41b437f379a293"
+    },
+    {
+      "path": "msvcp140.dll",
+      "bytes": 557728,
+      "sha256": "0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9"
+    },
+    {
+      "path": "python312.dll",
+      "bytes": 6970368,
+      "sha256": "199e1a637f33bf9f0f5d053e77c234a32071e2ee1b48457948894e8e3b59c0ed"
+    },
+    {
+      "path": "select.pyd",
+      "bytes": 18944,
+      "sha256": "01a0c0af47d73fe08bef7518c016db7c25e7a72abe4a1b48fa0b9a7087dcab82"
+    },
+    {
+      "path": "unicodedata.pyd",
+      "bytes": 1127936,
+      "sha256": "b203f81bd85cb54ff6c9149f2be6d1097694af4a4ca30840e6dc97a37ffec77d"
+    },
+    {
+      "path": "vcruntime140.dll",
+      "bytes": 124544,
+      "sha256": "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066"
+    },
+    {
+      "path": "vcruntime140_1.dll",
+      "bytes": 49792,
+      "sha256": "1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f"
+    }
+  ]
+}

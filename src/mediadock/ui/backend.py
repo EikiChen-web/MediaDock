@@ -10,6 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 import ipaddress
+import json
 import os
 import shlex
 import subprocess
@@ -59,6 +60,9 @@ from mediadock.services.diagnostics import SystemDiagnostics
 from mediadock.services.download_coordinator import DownloadCoordinator
 from mediadock.services.download_engine_router import DownloadEngineRouter
 from mediadock.services.aria2_engine import Aria2Engine
+from mediadock.services.bt_engine import BtEngine
+from mediadock.core.bt_transfer import is_bt_task
+from mediadock.ui.bt_file_model import BtFileModel
 from mediadock.core.file_transfer import NAMESPACE, is_file_task, make_file_task, suggested_filename, assert_target_available, validate_http_proxy
 from mediadock.services.log_service import LogBuffer
 from mediadock.services.notification_service import NotificationService
@@ -214,6 +218,7 @@ class AppBackend(QObject):
     pasteReady = Signal(str)
     queueEvent = Signal(str, dict)
     playlistInspectorRequested = Signal()
+    btDetailsRequested = Signal()
 
     def __init__(
         self,
@@ -274,7 +279,19 @@ class AppBackend(QObject):
         self._file_tool_status = {"available": aria2_tool is not None, "version": "等待检测",
                                   "source": aria2_tool.source.value if aria2_tool else "",
                                   "path": aria2_tool.path if aria2_tool else ""}
-        self._engine_router = DownloadEngineRouter(self._coordinator, self._file_engine)
+        bt_host = os.environ.get("MEDIADOCK_BT_HOST", "")
+        bt_python = os.environ.get("MEDIADOCK_BT_PYTHON", "") if "__compiled__" not in globals() else ""
+        bt_command = [bt_host or str(Path(QCoreApplication.applicationDirPath()) / "tools/bt/BtEngineHost.exe")]
+        bt_source = None
+        if bt_python:
+            bt_command = [bt_python, "-B", "-m", "mediadock.bt_host"]
+            bt_source = Path(__file__).resolve().parents[2]
+        self._bt_engine = BtEngine(bt_command, self._data_dir, self, source_root=bt_source)
+        self._bt_engine.blocked = lambda: self._exit_prepared or (hasattr(self, "_tool_updates") and self._tool_updates.updating)
+        self._bt_engine.toastRequested.connect(lambda message: self.toastRequested.emit(message, "info"))
+        self._bt_details_id = ""
+        self._bt_detail_files = BtFileModel(self)
+        self._engine_router = DownloadEngineRouter(self._coordinator, self._file_engine, self._bt_engine)
         self._queue = TaskQueue(
             self._database,
             self._engine_router,
@@ -447,6 +464,8 @@ class AppBackend(QObject):
         if not raw_path or "\x00" in raw_path:
             return False
         try:
+            if is_bt_task(task):
+                return Path(raw_path).is_dir()
             return Path(raw_path).expanduser().is_file()
         except (OSError, RuntimeError, TypeError, ValueError):
             return False
@@ -572,12 +591,48 @@ class AppBackend(QObject):
     def taskDetails(self) -> dict[str, Any]:
         return self._task_details.snapshot
 
+    @Property(QObject, constant=True)
+    def btController(self):
+        return self._bt_engine
+
+    @Property(QObject, constant=True)
+    def btDetailFiles(self):
+        return self._bt_detail_files
+
+    @Property("QVariantMap", notify=stateChanged)
+    def btDetails(self):
+        task = self._queue.get_task(self._bt_details_id)
+        if not task or not is_bt_task(task):
+            return {}
+        bt = task["raw_options"]["bt"]
+        return {"task_id": task["id"], "name": task["title"], "hashes": bt["hashes"],
+                "phase": bt.get("phase", "paused"), "version": "2.1.1.0",
+                "uploaded": bt.get("uploaded", 0), "resume": bt.get("resume_state", "未运行"),
+                "tracker_error": bt.get("tracker_error", 0), "network": bt["network"],
+                "full_seed": bt.get("full_seed", False)}
+
+    @Slot()
+    def copyBtDiagnostics(self):
+        details = self.btDetails
+        safe = {key: details.get(key) for key in ("phase", "version", "resume", "tracker_error", "network", "full_seed")}
+        safe["host"] = self._bt_engine.owner.diagnostics()
+        QGuiApplication.clipboard().setText(json.dumps(safe, ensure_ascii=False, indent=2))
+
     @Slot(str)
     def openTaskDetails(self, task_id: str) -> None:
         task = self._queue.get_task(task_id)
         if task is None:
             self.closeTaskDetails()
             self.toastRequested.emit("任务已不存在", "info")
+            return
+        if is_bt_task(task):
+            self._bt_details_id = task_id
+            bt = task["raw_options"]["bt"]
+            self._bt_detail_files.reset(bt["files"])
+            self._bt_detail_files.choices = list(bt["priorities"])
+            self._bt_detail_files.update_progress(bt.get("file_progress", []))
+            self.stateChanged.emit()
+            self.btDetailsRequested.emit()
             return
         resolved = self._resolve_current_tools()
         probe = resolved.get("ffprobe")
@@ -2054,6 +2109,8 @@ class AppBackend(QObject):
             self._playlist_model.mark_records_pending()
             self._record_refresh_timer.start()
         self._task_model.apply_event(event, self._task_with_file_state(task))
+        if is_bt_task(task) and task["id"] == self._bt_details_id:
+            self._bt_detail_files.update_progress(task["raw_options"]["bt"].get("file_progress", []))
         if event == "removed":
             task_id = str(task.get("id") or "")
             for waiting in self._thumbnail_task_ids.values():
@@ -2078,8 +2135,8 @@ class AppBackend(QObject):
                 QTimer.singleShot(0, lambda task_id=str(task.get("id")): self.openTaskFolder(task_id))
             elif completion_action == "exit":
                 summary = self._queue.summary()
-                if int(summary["active"]) == 0 and int(summary["waiting"]) == 0:
-                    QTimer.singleShot(300, QGuiApplication.quit)
+                if int(summary["active"]) == 0 and int(summary["waiting"]) == 0 and not self._engine_router.has_active_processes:
+                    QTimer.singleShot(300, self._quit_if_idle)
         elif event == "failed":
             self._status_message = str(task.get("error_message") or "下载失败")
             self.toastRequested.emit(self._status_message, "error")
@@ -2092,6 +2149,11 @@ class AppBackend(QObject):
             and int(self._queue.summary()["active"]) > 0
         )
         self.stateChanged.emit()
+
+    def _quit_if_idle(self):
+        summary = self._queue.summary()
+        if not summary["active"] and not summary["waiting"] and not self._engine_router.has_active_processes:
+            QGuiApplication.quit()
 
     @Slot()
     def refreshTaskFileStates(self) -> None:

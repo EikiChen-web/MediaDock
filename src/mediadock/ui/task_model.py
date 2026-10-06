@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from mediadock.core.file_transfer import NAMESPACE, is_file_task
+from mediadock.core.bt_transfer import is_bt_task
 
 from typing import Any, Mapping
 
@@ -156,6 +157,8 @@ class TaskListModel(QAbstractListModel):
         if role == self.EtaRole:
             return format_eta(task.get("eta"))
         if role == self.ResolutionRole:
+            if is_bt_task(task):
+                return "BT / 磁力"
             if is_file_task(task):
                 return "普通文件"
             return str(task.get("resolution") or _QUALITY_LABELS.get(str(task.get("quality")), "原始最高"))
@@ -180,6 +183,15 @@ class TaskListModel(QAbstractListModel):
         if role == self.FileExistsRole:
             return bool(task.get("file_exists", True))
         if role == self.RecoveryTextRole:
+            if is_bt_task(task):
+                bt = task["raw_options"]["bt"]
+                phase = {"metadata": "获取元数据", "checking": "校验中", "sharing": "分享中",
+                         "downloading": "下载中", "selected_complete": "所选内容已完成", "paused": "已暂停"}.get(bt.get("phase"), "排队")
+                seeds = bt.get('connected_seeds', 0)
+                leechers = max(0, bt.get('connected_peers', 0) - seeds)
+                if bt.get('phase') == 'sharing' and not bt.get('upload_rate', 0) and not leechers:
+                    phase += " · 等待下载方"
+                return f"{phase} · 上传 {format_bytes(bt.get('upload_rate', 0))}/s · 已连接下载方 {leechers} · 已连接做种方 {seeds} · 全网 seed 未知"
             if is_file_task(task) and task.get("status") == "downloading":
                 transfer = task["raw_options"][NAMESPACE]
                 if transfer.get("reconnecting"):

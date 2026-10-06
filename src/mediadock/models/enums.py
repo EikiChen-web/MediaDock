@@ -36,6 +36,8 @@ class TaskStatus(StringEnum):
     WAITING_NETWORK = "waiting_network"
     DOWNLOADING = "downloading"
     MERGING = "merging"
+    CHECKING = "checking"
+    SHARING = "sharing"
     PAUSED = "paused"
     COMPLETED = "completed"
     FAILED = "failed"

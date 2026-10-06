@@ -1,0 +1,2 @@
+# Install only into the isolated BT host environment, never the GUI process.
+libtorrent==2.1.1 --hash=sha256:493954405d15f14b9d9f9b1762ae78e7fecc5a44699f74cb433a9800fa3a7b45

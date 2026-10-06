@@ -17,6 +17,12 @@ HTTP_RETRY_POLICY = {"max_tries": 8, "retry_wait": 1, "timeout": 60,
 
 def engine_id(task: dict) -> str:
     options = task.get("raw_options") or {}
+    if "bt" in options:
+        bt = options["bt"]
+        if (not isinstance(bt, dict) or bt.get("schema") != 1
+                or NAMESPACE in options or bt.get("engine") != "libtorrent_bt"):
+            raise ValueError("不支持的 BT 引擎数据版本")
+        return "libtorrent_bt"
     transfer = options.get(NAMESPACE)
     if transfer is None:
         return "yt_dlp"

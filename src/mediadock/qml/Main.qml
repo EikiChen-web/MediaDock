@@ -64,6 +64,9 @@ ApplicationWindow {
         }
     }
 
+    BtDownloadDialog { id: btDownloadDialog; parent: Overlay.overlay; theme: window.appTheme; backend: window.backend }
+    BtDetailsDialog { id: btDetailsDialog; parent: Overlay.overlay; theme: window.appTheme; backend: window.backend }
+    Connections { target: backend; function onBtDetailsRequested() { btDetailsDialog.open() } }
     FileDownloadDialog {
         id: fileDownloadDialog
         parent: Overlay.overlay
@@ -205,6 +208,7 @@ ApplicationWindow {
                     onClicked: backend.toggleTheme()
                 }
                 PrimaryButton { objectName: "fileDownloadEntry"; theme: window.appTheme; compact: true; text: "普通文件下载"; onClicked: fileDownloadDialog.open() }
+                PrimaryButton { objectName: "btDownloadEntry"; theme: window.appTheme; compact: true; text: "BT / 磁力"; onClicked: btDownloadDialog.open() }
                 PrimaryButton { theme: window.appTheme; compact: true; text: "设置"; onClicked: settingsDialog.open() }
             }
         }
@@ -452,6 +456,7 @@ ApplicationWindow {
                                 onRedownloadRequested: function(id) { backend.redownloadTask(id) }
                                 onOpenFolderRequested: function(id) { backend.openTaskFolder(id) }
                                 onDetailsRequested: function(id) { backend.openTaskDetails(id) }
+                                onShareRequested: function(id) { backend.btController.share(id) }
                             }
 
                             footer: Item { width: taskList.width; height: 6 }

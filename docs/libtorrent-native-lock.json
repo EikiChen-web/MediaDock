@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "python": "CPython 3.12.14 x64",
+  "abi": "cp312-cp312-win_amd64",
+  "nuitka": "4.1.3",
+  "distribution": "libtorrent",
+  "version": "2.1.1",
+  "runtime_version": "2.1.1.0",
+  "wheel": "libtorrent-2.1.1-cp312-cp312-win_amd64.whl",
+  "bytes": 5018631,
+  "url": "https://files.pythonhosted.org/packages/5a/8f/a262d268098f58f17a221c8b8c632eaf187bc810b4cf2a633937b3c6bd3e/libtorrent-2.1.1-cp312-cp312-win_amd64.whl",
+  "pypi_metadata": "https://pypi.org/pypi/libtorrent/2.1.1/json",
+  "pypi_sha256": "493954405d15f14b9d9f9b1762ae78e7fecc5a44699f74cb433a9800fa3a7b45",
+  "hash_semantics": "Matched the SHA256 published by PyPI over verified HTTPS; not a publisher signature.",
+  "pypi_maintainers": ["arvidn", "AllSeeingEyeTolledEweSew"],
+  "author": "Arvid Norberg",
+  "homepage": "https://libtorrent.org/",
+  "license": "BSD-3-Clause",
+  "license_source": "https://raw.githubusercontent.com/arvidn/libtorrent/v2.1.1/COPYING",
+  "native_wheel_members": ["libtorrent/__init__.cp312-win_amd64.pyd"],
+  "native_extension_bytes": 13163008,
+  "native_extension_sha256": "8eed45e1e99cac609f84d04539754daef97ea6963e4f8f38aa41b437f379a293",
+  "native_distribution_dependencies": "Validated by productionbuild6 standalone execution; complete file identity in libtorrent-host-files.json. Python/extensions/libcrypto/libffi/vcruntime from existing project Python runtime; msvcp140 from installed Visual Studio 2022 BuildTools MSVC 14.44.35112 x64 redist. No system installation or third-party DLL download.",
+  "production_host": {
+    "build": "productionbuild6",
+    "path": ".cache/bt2a/productionbuild6/bt_host.dist/BtEngineHost.exe",
+    "bytes": 7678976,
+    "sha256": "e38201f8ecc4e9a2322ebd4ff3c267bdb1355bc3fa773bdbf3ccd66543a83eb6",
+    "build_inputs_sha256": "93bd02ef187fd3bfbb5f30d5148081f52f2864e9cd17df0d499dd81be8b8882e",
+    "compiler_report_sha256": "d985e11d95f828c158de817fc6fee1f8ef417e8543ad7fa02509510f5cb2e854"
+  }
+}

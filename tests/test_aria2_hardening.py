@@ -45,6 +45,9 @@ def test_stop_rpc_failure_is_local_and_retains_uncertain_slot(harness, qapp, tmp
         assert calls and not kills and not closes
         assert owner.process.pid == pid and owner.process.poll() is None and owner.job.handle == job
         if failures > 2:
+            # uncertain is worker-side; Queue.error_code needs queued Qt delivery
+            # to converge on the owner thread before asserting its state.
+            until(qapp, lambda: harness.state(a)["error_code"] == "rpc_stop_uncertain")
             assert a in harness.queue.running_ids
             assert harness.state(a)["error_code"] == "rpc_stop_uncertain"
             attempt = harness.engine.attempts[a]
