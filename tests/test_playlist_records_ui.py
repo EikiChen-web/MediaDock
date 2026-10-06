@@ -137,7 +137,8 @@ def test_duplicate_playlist_batch_starts_only_one_command_per_video(backend, tmp
         return True
 
     monkeypatch.setattr(backend._coordinator, "start_task", start)
-    backend._queue.set_max_concurrent(2)
+    from mediadock.core.queue_policy import legacy_policy
+    backend._queue.configure_policy(legacy_policy(), shared_limit=2)
     notices = []
     backend.toastRequested.connect(lambda message, kind: notices.append(message))
     backend._playlist_result = payload()

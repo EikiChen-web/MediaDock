@@ -53,7 +53,7 @@ def test_incompatible_handshake_stops_before_any_network_command(tmp_path, field
 @pytest.mark.parametrize("packaged,advertised,expected,accepted", [
     (False, "0.3.0-beta2", None, True),
     (True, "0.3.0-beta2", "0.3.0-beta2", True),
-    (True, "0.3.0-beta2", HOST_VERSION, False),
+    (True, "0.3.0-beta3", HOST_VERSION, False),
 ])
 def test_handshake_uses_protocol_and_pinned_component_identity(tmp_path, packaged, advertised, expected, accepted):
     import json

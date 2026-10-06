@@ -76,14 +76,14 @@ def test_task_records_the_confirmed_profile_without_mutable_aliases(tmp_path):
         task_profile({"network": "direct"})
 
 
-def test_profile_mismatch_releases_slot_without_starting_a_host(backend, tmp_path):
+def test_profile_mismatch_waits_for_confirmation_without_taking_a_slot(backend, tmp_path):
     meta = metadata()
     meta["profile"] = new_profile("direct", consent=True)
     task = backend._queue.enqueue(make_bt_task(meta, str(tmp_path), [4, 0], "direct"), start=True)
     assert task["id"] not in backend._queue.running_ids
     actual = backend._queue.get_task(task["id"])
-    assert actual["status"] == "failed"
-    assert "profile" in actual["error_message"]
+    assert actual["status"] == "pending"
+    assert actual["wait_reason"] == "需要确认网络配置"
     assert backend.btController.owner.process is None
 
 

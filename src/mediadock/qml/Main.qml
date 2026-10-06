@@ -66,6 +66,7 @@ ApplicationWindow {
 
     BtDownloadDialog { id: btDownloadDialog; parent: Overlay.overlay; theme: window.appTheme; backend: window.backend }
     BtDetailsDialog { id: btDetailsDialog; parent: Overlay.overlay; theme: window.appTheme; backend: window.backend }
+    ConcurrencyDialog { id: concurrencyDialog; objectName: "concurrencyDialog"; parent: Overlay.overlay; theme: window.appTheme; backend: window.backend }
     Connections { target: backend; function onBtDetailsRequested() { btDetailsDialog.open() } }
     FileDownloadDialog {
         id: fileDownloadDialog
@@ -209,11 +210,13 @@ ApplicationWindow {
                 }
                 PrimaryButton { objectName: "fileDownloadEntry"; theme: window.appTheme; compact: true; text: "普通文件下载"; onClicked: fileDownloadDialog.open() }
                 PrimaryButton { objectName: "btDownloadEntry"; theme: window.appTheme; compact: true; text: "BT / 磁力"; onClicked: btDownloadDialog.open() }
+                PrimaryButton { objectName: "concurrencyEntry"; theme: window.appTheme; compact: true; text: "并发设置"; onClicked: concurrencyDialog.open() }
                 PrimaryButton { theme: window.appTheme; compact: true; text: "设置"; onClicked: settingsDialog.open() }
             }
         }
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+        Text { text: backend.concurrencyUsage; color: theme.muted; Layout.fillWidth: true; Layout.leftMargin: 24; wrapMode: Text.Wrap }
 
         Rectangle {
             Layout.fillWidth: true

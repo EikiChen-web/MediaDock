@@ -20,6 +20,10 @@ from mediadock.services.owned_process_job import OwnedProcessJob
 MAX_FRAME = 4 * 1024 * 1024
 
 
+class BtStopUncertain(RuntimeError):
+    """A live shared host may still own this writer; keep the Queue slot."""
+
+
 class BtProcess:
     def __init__(self, command, root, *, source_root=None, component_directory=None):
         self.command = list(command)
@@ -256,8 +260,10 @@ class BtProcess:
                     if errors >= 3:
                         break
                 time.sleep(.1)
+            if self.process is not None and self.process.poll() is None:
+                raise BtStopUncertain("BT 停止无法确认；共享宿主及任务名额保留") from None
             self.close()
-            raise RuntimeError("BT 停止无法确认；宿主已停止，任务待恢复") from None
+            raise RuntimeError("BT 宿主已退出；任务待恢复") from None
 
     def close(self):
         with self.close_lock:

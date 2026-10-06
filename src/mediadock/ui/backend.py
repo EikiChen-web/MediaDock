@@ -61,6 +61,7 @@ from mediadock.services.download_coordinator import DownloadCoordinator
 from mediadock.services.download_engine_router import DownloadEngineRouter
 from mediadock.services.aria2_engine import Aria2Engine
 from mediadock.services.bt_engine import BtEngine
+from mediadock.services.bt_import_service import BtImportService
 from mediadock.core.bt_transfer import is_bt_task
 from mediadock.core.bt_network import default_profile, validate_profile, HOST_VERSION
 from mediadock.ui.bt_file_model import BtFileModel
@@ -310,6 +311,14 @@ class AppBackend(QObject):
             auto_resume=False,
         )
         self._engine_router.set_queue(self._queue)
+        self._bt_imports = BtImportService(self._bt_engine, self._settings_service, self._data_dir, self)
+        self._bt_imports.stateChanged.connect(self.stateChanged.emit)
+        self._bt_engine.prepare_metadata = self._bt_imports.apply_templates
+        self._queue.configure_policy(self._settings_model.queue, schedule=False)
+        self._queue_timer = QTimer(self)
+        self._queue_timer.setInterval(1000)
+        self._queue_timer.timeout.connect(self._queue.rotate_waiting_bt)
+        self._queue_timer.start()
         self._coordinator.logLine.connect(self._download_log)
         self._queue.subscribe(lambda event, task: self.queueEvent.emit(event, task))
         self.queueEvent.connect(self._apply_queue_event)
@@ -610,6 +619,54 @@ class AppBackend(QObject):
         return self._bt_engine
 
     @Property(QObject, constant=True)
+    def btImports(self):
+        return self._bt_imports
+
+    @Property("QVariantList", notify=stateChanged)
+    def publicBtTasks(self):
+        return [{"id": task["id"], "name": task["title"]} for task in self._queue.tasks
+                if is_bt_task(task) and task["raw_options"]["bt"].get("private") is False]
+
+    @Property("QVariantMap", notify=stateChanged)
+    def concurrencySettings(self):
+        return {**self._settings_model.queue, "shared": self._settings_model.advanced.concurrent_downloads}
+
+    @Property(str, notify=stateChanged)
+    def concurrencyUsage(self):
+        counts, policy = self._queue.category_usage(), self._queue.policy
+        if policy["mode"] == "shared":
+            return "共享 %d/%d" % (sum(counts.values()), self._queue.max_concurrent)
+        value = "BT %d/%d · 普通 %d/%d · 视频 %d/%d" % (counts["bt"], policy["bt"], counts["file"], policy["file"], counts["video"], policy["video"])
+        if any(counts[key] > policy[key] for key in counts):
+            value += " · 等待活动数降低"
+        return value
+
+    @Slot("QVariantMap", bool, result=bool)
+    def saveConcurrency(self, value, consent):
+        from mediadock.core.queue_policy import validate_policy
+        try:
+            policy = validate_policy({key: value[key] for key in self._settings_model.queue})
+            shared = value.get("shared", self._settings_model.advanced.concurrent_downloads)
+            if type(shared) is not int or not 1 <= shared <= 8:
+                raise ValueError("共享并发需为 1–8")
+            if policy["mode"] == "independent" and not self._settings_model.queue["independent_confirmed"]:
+                if not consent:
+                    raise ValueError("首次启用独立额度需要确认原共享值及新额度")
+                policy["independent_confirmed"] = True
+            model = AppSettings.from_dict(self._settings_model.to_dict())
+            model.queue = policy
+            model.advanced.concurrent_downloads = shared
+            self._settings_service.save_model(model)
+            self._settings_model = self._settings_service.load_model()
+            self._queue.configure_policy(policy, shared_limit=shared)
+            self.stateChanged.emit()
+            return True
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            self._status_message = str(error)
+            self.stateChanged.emit()
+            return False
+
+    @Property(QObject, constant=True)
     def btDetailFiles(self):
         return self._bt_detail_files
 
@@ -631,6 +688,10 @@ class AppBackend(QObject):
                 "connected_seeds": bt.get("connected_seeds", 0), "network_status": bt.get("network_status", {}),
                 "can_adopt": not self._bt_engine.is_running(task["id"]) and not self._bt_engine.switching,
                 "profile_matches": bt.get("profile", {}) == self._bt_engine.networkProfile}
+
+    @Property("QVariantMap", notify=stateChanged)
+    def btTrackers(self):
+        return self._bt_engine.tracker_snapshot(self._bt_details_id)
 
     @Slot()
     def copyBtDiagnostics(self):
@@ -2277,7 +2338,7 @@ class AppBackend(QObject):
                 self._settings_model.general.keep_awake
                 and int(self._queue.summary()["active"]) > 0
             )
-            self._queue.set_max_concurrent(self._settings_model.advanced.concurrent_downloads)
+            self._queue.configure_policy(self._settings_model.queue, shared_limit=self._settings_model.advanced.concurrent_downloads)
             self._analyzer.yt_dlp_path = self._current_settings().advanced.yt_dlp_path
             self._playlist_analyzer.yt_dlp_path = self._current_settings().advanced.yt_dlp_path
             self._record_service.invalidate()
@@ -2374,6 +2435,8 @@ class AppBackend(QObject):
         self._task_details.shutdown()
         self._tool_updates.close()
         self._queue.shutdown()
+        self._queue_timer.stop()
+        self._bt_imports.close()
         self._engine_router.close()
         self._database.pause_active_tasks()
         self._keep_awake.close()

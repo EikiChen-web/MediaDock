@@ -21,7 +21,7 @@ from mediadock.release_staging import _prepare_tools, stage_release, sha256_file
 from mediadock.services.owned_process_job import OwnedProcessJob
 from verify_bt_public import finish_job
 
-BASELINE = "3c5ea65fd7a50802fafb889debcdab7f5612fb3c"
+BASELINE = "ece3ab0b0a57d09c66d084e109a761f3c6384e66"
 PYTHON = ROOT / ".venv/Scripts/python.exe"
 NATIVE = ROOT / ".cache/bt2a/venv/Lib/site-packages/libtorrent/__init__.cp312-win_amd64.pyd"
 
@@ -88,15 +88,15 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch("[a-z0-9]{4,20}", args.id):
         raise ValueError("Fresh 4-20 character alphanumeric ID required")
-    evidence = ROOT / ".cache/bt2b" / ("build" + args.id)
-    candidate = ROOT / "dist/candidates" / ("MediaDock-BT-P2B-RC2-" + args.id)
+    evidence = ROOT / ".cache/btux" / ("build" + args.id)
+    candidate = ROOT / "dist/candidates" / ("MediaDock-BT-UX-Beta2-RC1-" + args.id)
     if evidence.exists() or candidate.exists():
         raise FileExistsError("Fresh build/evidence/candidate paths required")
-    if run(["git", "branch", "--show-current"]) != "feature/libtorrent-bt":
+    if run(["git", "branch", "--show-current"]) != "feature/bt-download-ux":
         raise RuntimeError("Unexpected branch")
     run(["git", "diff", "--check"])
     if run(["git", "status", "--porcelain"]):
-        raise RuntimeError("A clean committed Phase 2B tree is required")
+        raise RuntimeError("A clean committed Beta2 tree is required")
     head = run(["git", "rev-parse", "HEAD"])
     run(["git", "merge-base", "--is-ancestor", BASELINE, head])
     source_manifest = ROOT / "tools/manifest.json"
@@ -135,7 +135,7 @@ def main():
             raise RuntimeError("Frozen native runtime input changed")
     save("source-before.json", before)
     save("runtime-inputs.json", runtime_inputs)
-    state = {"status": "BUILDING", "phase2a_commit": BASELINE, "commit": head,
+    state = {"status": "BUILDING", "baseline_commit": BASELINE, "commit": head,
         "gui_source_snapshot_sha256": before["sha256"], "host_source_snapshot_sha256": before["sha256"],
         "started_utc": datetime.now(timezone.utc).isoformat(), "candidate": str(candidate), "toolchain": toolchain,
         "native_extension_sha256": lock["native_extension_sha256"], "native_extension_bytes": lock["native_extension_bytes"]}

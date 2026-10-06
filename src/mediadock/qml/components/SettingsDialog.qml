@@ -15,6 +15,7 @@ Dialog {
     padding: 0
 
     property var draft: ({})
+    ConcurrencyDialog { id: queueDialog; parent: root.parent; theme: root.theme; backend: root.backend; onClosed: concurrency.value = backend.concurrencySettings.shared }
 
     onOpened: {
         var s = backend.settings || {}
@@ -87,7 +88,7 @@ Dialog {
                 Layout.fillHeight: true
                 clip: true
                 currentIndex: 0
-                model: ["常规", "网络", "Cookie", "高级", "工具与更新"]
+                model: ["常规", "网络", "Cookie", "高级", "工具与更新", "下载 / 队列"]
                 Rectangle { anchors.fill: parent; z: -1; color: root.theme.background }
                 delegate: ItemDelegate {
                     id: navDelegate
@@ -226,7 +227,7 @@ Dialog {
                         LabeledField { id: archivePath; theme: root.theme; label: "Archive 目录"; Layout.fillWidth: true }
                         GridLayout {
                             Layout.fillWidth: true; columns: 2; columnSpacing: 18
-                            Text { text: "并发下载任务数"; color: theme.muted } SpinBox { id: concurrency; from: 1; to: 8; value: 1 }
+                            Text { text: "共享模式任务上限"; color: theme.muted } SpinBox { id: concurrency; from: 1; to: 8; value: 1; enabled: backend.concurrencySettings.mode === "shared" }
                             Text { text: "分片并发数"; color: theme.muted } SpinBox { id: fragmentConcurrency; from: 1; to: 32; value: 1 }
                         }
                         LabeledField { id: customArgs; theme: root.theme; label: "自定义 yt-dlp 参数（与软件生成参数分开保存）"; Layout.fillWidth: true }
@@ -247,6 +248,14 @@ Dialog {
                     Layout.fillHeight: true
                     Layout.minimumWidth: 0
                     Layout.minimumHeight: 0
+                }
+                ColumnLayout {
+                    Layout.margins: 24
+                    Text { text: "下载 / 队列"; color: root.theme.text; font.pixelSize: 17 }
+                    Text { text: root.backend.concurrencyUsage; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    PrimaryButton { theme: root.theme; text: "并发设置"; onClicked: queueDialog.open() }
+                    Text { text: "与主工具栏使用同一份设置；任务并发不等于单文件连接数。"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    Item { Layout.fillHeight: true }
                 }
             }
         }

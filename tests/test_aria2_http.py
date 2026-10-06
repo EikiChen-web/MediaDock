@@ -328,6 +328,72 @@ def test_batch_queue_cap_and_update_gate(harness, tmp_path, qapp):
         assert len({harness.state(i)["raw_options"][NAMESPACE]["gid"] for i in ids}) == 4
 
 
+@pytest.mark.parametrize("initial", ["shared", "independent"])
+def test_live_file_quotas_use_queue_and_same_daemon(tmp_path, qapp, initial):
+    from mediadock.core.queue_policy import RECOMMENDED, legacy_policy
+    h = Harness(tmp_path / "data", cap=1)
+    try:
+        h.queue.configure_policy(legacy_policy() if initial == "shared" else {**RECOMMENDED, "file": 1}, schedule=False)
+        with FileFixture(delay=.06) as fixture:
+            ids = [h.add(fixture.url+"/range.bin", tmp_path / "out", name=f"{i}.bin", connections=1) for i in range(3)]
+            until(qapp, lambda: h.state(ids[0])["downloaded_bytes"] > 131072)
+            assert h.queue.running_ids == frozenset([ids[0]])
+            pid = h.engine.owner.process.pid
+            h.queue.configure_policy({**RECOMMENDED, "file": 2})
+            until(qapp, lambda: all(h.state(i)["downloaded_bytes"] > 262144 for i in ids[:2]))
+            before = [h.state(i)["downloaded_bytes"] for i in ids[:2]]
+            until(qapp, lambda: all(h.state(i)["downloaded_bytes"] > old+262144 for i, old in zip(ids[:2], before)))
+            assert h.state(ids[2])["status"] == "pending"
+            assert h.engine.owner.process.pid == pid
+            assert len(h.engine.owner.rpc("tellActive")) == 2
+            h.queue.configure_policy({**RECOMMENDED, "file": 1})
+            assert h.queue.running_ids == frozenset(ids[:2])
+            until(qapp, lambda: any(h.state(i)["status"] == "completed" for i in ids[:2]))
+            assert h.state(ids[2])["status"] == "pending"
+            for identity in ids: completed(qapp, h, identity)
+            assert h.engine.owner.process.pid == pid
+    finally:
+        h.close()
+
+
+def test_daemon_ceiling_grows_only_and_confirms_lost_reply(tmp_path):
+    from types import SimpleNamespace
+    owner = Aria2Process("", tmp_path)
+    owner.process = SimpleNamespace(poll=lambda: None)
+    owner._capacity = 8
+    actual, calls = [8], []
+    def rpc(method, *args):
+        calls.append(method)
+        if method == "changeGlobalOption":
+            actual[0] = int(args[0]["max-concurrent-downloads"])
+            raise RpcError()
+        return {"max-concurrent-downloads": str(actual[0])}
+    owner.rpc = rpc
+    owner.start(12)
+    assert owner._capacity == 12 and actual[0] == 12
+    owner.start(1)
+    assert calls == ["changeGlobalOption", "getGlobalOption"]
+    owner.rpc = lambda *args: {"max-concurrent-downloads": "12"}
+    with pytest.raises(RpcError): owner.start(20)
+    assert owner._capacity == 12 and owner.process.poll() is None
+
+
+def test_real_daemon_retains_legacy_capacity_above_eight(tmp_path):
+    owner = Aria2Process(str(ARIA2), tmp_path)
+    try:
+        owner.start(1)
+        pid = owner.process.pid
+        assert int(owner.rpc("getGlobalOption")["max-concurrent-downloads"]) == 8
+        owner.start(12)
+        assert owner.process.pid == pid and owner._capacity == 12
+        assert int(owner.rpc("getGlobalOption")["max-concurrent-downloads"]) == 12
+        owner.start(2)
+        assert owner.process.pid == pid and owner._capacity == 12
+    finally:
+        owner.close()
+    assert owner.process.returncode == 0 and owner._stop_reason == "normal_shutdown"
+
+
 def test_atomic_target_race_and_hash_failure(harness, tmp_path, qapp):
     with FileFixture(delay=.02) as fixture:
         task_id = harness.add(fixture.url + "/range.bin", tmp_path / "output")

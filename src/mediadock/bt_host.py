@@ -19,6 +19,7 @@ import time
 from uuid import uuid4
 
 from mediadock.core.bt_errors import BtInputError
+from mediadock.core.bt_trackers import configuration, edit, initial, native_rows, parse_list, rows, status_rows
 
 from mediadock.core.bt_transfer import (
     MAX_METADATA, hashes, local_directory, no_reparse, overlaps, priorities,
@@ -157,22 +158,37 @@ class Host:
             raise BtInputError("原型禁用 web seeds")
         identities = self.identity(info)
         return {"name": info.name()[:512], "hashes": identities, "files": rows,
-                "private": bool(info.priv()), "version": self.lt.__version__}
+                "private": bool(info.priv()), "version": self.lt.__version__,
+                "trackers": [{"url": t.url, "tier": t.tier} for t in info.trackers()]}
 
     def load_info(self, data):
         if len(data) > MAX_METADATA:
             raise BtInputError("BT 元数据超限")
-        raw_paths(self.lt, data)
-        info = self.lt.torrent_info(data)
+        try:
+            raw_paths(self.lt, data)
+            info = self.lt.torrent_info(data)
+        except BtInputError:
+            raise
+        except Exception:
+            raise BtInputError("不是有效种子文件") from None
         self.describe(info)
         return info
 
     def metadata(self, entry):
+        if entry.get("metadata_error"):
+            return None
         if entry.get("metadata"):
             return entry["metadata"]
         if not entry["handle"].status().has_metadata:
             return None
         info = entry["handle"].torrent_file()
+        config = entry["tracker_config"]
+        if info.priv() and config["effective"] != config["original"]:
+            # Explicit disclosure before metadata cannot be undone. Once private
+            # is known, no supplementary tracker remains eligible for announce.
+            config["effective"] = [dict(row) for row in config["original"]]
+            config["revision"] += 1
+            entry["handle"].replace_trackers(native_rows(config, self.profile))
         result = self.describe(info)
         for other in self.entries.values():
             if other is not entry and other.get("metadata") and overlaps(result["hashes"], other["metadata"]["hashes"]):
@@ -180,9 +196,9 @@ class Host:
         # Never persist an arbitrary magnet or pass it to another downloader.
         params = self.lt.add_torrent_params()
         params.ti = info
-        params.trackers = entry["trackers"]
-        params.tracker_tiers = entry.get("tracker_tiers", [0] * len(params.trackers))
-        blob = self.lt.bencode(self.lt.write_torrent_file(params, self.lt.write_flags.allow_missing_piece_layer))
+        params.trackers = [item["url"] for item in entry["tracker_config"]["original"]]
+        params.tracker_tiers = [item["tier"] for item in entry["tracker_config"]["original"]]
+        blob = entry.get("original_blob") or self.lt.bencode(self.lt.write_torrent_file(params, self.lt.write_flags.allow_missing_piece_layer))
         self.load_info(blob)
         key = hashlib.sha256(blob).hexdigest()
         path = self.root / "metadata" / (key + ".torrent")
@@ -193,16 +209,19 @@ class Host:
         elif hashlib.sha256(path.read_bytes()).hexdigest() != key:
             raise BtInputError("BT 缓存身份错误")
         result.update(metadata_key=key, peers=[] if info.priv() else entry["peers"], profile=self.profile)
+        if not entry.get("original_blob"):
+            result["trackers"] = [{"url": item["url"], "tier": item["tier"]} for item in entry["tracker_config"]["original"]]
+        result["tracker_config"] = config
         entry["metadata"] = result
         entry["hashes"] = result["hashes"]
         return result
 
-    def restricted(self, params, profile, info=None, peers=()):
+    def restricted(self, params, profile, info=None, peers=(), discovery_extra=()):
         lt = self.lt
         trackers = [t.url for t in info.trackers()] if info else list(params.trackers)
         tiers = [t.tier for t in info.trackers()] if info else list(params.tracker_tiers)
-        _, allowed = validate_sources(profile, trackers=trackers, explicit_peers=bool(peers) and not (info and info.priv()))
-        params.trackers = allowed
+        _, allowed = validate_sources(profile, trackers=[*trackers, *discovery_extra], explicit_peers=bool(peers) and not (info and info.priv()))
+        params.trackers = [url for url in trackers if url in allowed]
         params.tracker_tiers = [tiers[i] if i < len(tiers) else 0 for i,t in enumerate(trackers) if t in allowed]
         params.url_seeds = []
         params.http_seeds = []
@@ -250,7 +269,16 @@ class Host:
             if op == "preview":
                 if any(e["preview"] for e in self.entries.values()):
                     raise BtInputError("已有元数据读取请求")
-                peers, _ = validate_sources(profile, data.get("magnet", ""))
+                supplement = data.get("supplement", "")
+                supplement_urls = []
+                if supplement:
+                    if not data.get("magnet") or data.get("public_consent") is not True or data.get("disclosure_consent") is not True:
+                        raise BtInputError("未知 Magnet 补充 Tracker 需要公开声明及披露确认")
+                    parsed = parse_list(supplement, profile)
+                    if not parsed["valid"] or parsed["invalid"]:
+                        raise BtInputError("Tracker 补充含无效条目或为空")
+                    supplement_urls = parsed["urls"]
+                peers, _ = validate_sources(profile, data.get("magnet", ""), trackers=supplement_urls)
                 if data.get("magnet"):
                     params = lt.parse_magnet_uri(data["magnet"])
                     info = None
@@ -258,10 +286,22 @@ class Host:
                     source = no_reparse(data["path"])
                     if source.stat().st_size > MAX_METADATA:
                         raise BtInputError("BT 元数据超限")
-                    info = self.load_info(source.read_bytes())
+                    blob = source.read_bytes()
+                    info = self.load_info(blob)
                     params = lt.add_torrent_params()
                     params.ti = info
-                params = self.restricted(params, profile, info, peers)
+                original_trackers = self.describe(info)["trackers"] if info else [
+                    {"url": url, "tier": params.tracker_tiers[i] if i < len(params.tracker_tiers) else 0}
+                    for i, url in enumerate(params.trackers)]
+                config = initial(original_trackers)
+                params = self.restricted(params, profile, info, peers, discovery_extra=supplement_urls)
+                if supplement:
+                    config = edit({"private": None, "public_tracker_consent": True,
+                                   "profile": profile, "trackers": config}, "add", text=supplement)
+                    effective = native_rows(config, profile)
+                    validate_sources(profile, trackers=[item["url"] for item in effective], explicit_peers=bool(peers))
+                    params.trackers = [item["url"] for item in effective]
+                    params.tracker_tiers = [item["tier"] for item in effective]
                 if info and info.priv():
                     peers = []
                 preview_root = self.root / "preview" / task
@@ -320,8 +360,13 @@ class Host:
                 params.renamed_files = {}
                 params.peers = []
                 params.banned_peers = []
-                params = self.restricted(params, profile, info, peers)
+                config = self.checked_tracker_config(bt, meta)
+                effective = native_rows(config, profile)
+                params = self.restricted(params, profile, info, peers,
+                                         discovery_extra=[item["url"] for item in effective])
                 params.file_priorities = bt["priorities"]
+                params.trackers = [item["url"] for item in effective]
+                params.tracker_tiers = [item["tier"] for item in effective]
             identity = self.identity(info) if info else hashes({
                 **({"v1": str(params.info_hashes.v1)} if params.info_hashes.has_v1() else {}),
                 **({"v2": str(params.info_hashes.v2)} if params.info_hashes.has_v2() else {})})
@@ -334,6 +379,9 @@ class Host:
                      "peers": peers, "bt": bt, "metadata": None, "checked": False,
                      "recheck_requested": False,
                      "hashes": identity, "trackers": list(params.trackers), "tracker_tiers": list(params.tracker_tiers),
+                     "original_blob": blob if info else None,
+                     "tracker_config": config,
+                     "announce_requested": None,
                      "priority_confirmed": False, "phase": "metadata" if op == "preview" else "checking",
                      "resume_state": "none" if op == "preview" else resume_state,
                      "error": "", "saved": False, "tracker_error": 0, "tracker_state": "idle", "pause_confirmed": False,
@@ -360,6 +408,33 @@ class Host:
         if entry is None or entry["attempt"] != request["attempt"]:
             raise BtInputError("BT 任务或尝试已过期")
         handle = entry["handle"]
+        if op == "trackers":
+            if task in self.pending or entry["preview"]:
+                raise BtInputError("BT 正在停止或读取元数据")
+            config = self.checked_tracker_config({**entry["bt"], "trackers": data.get("config")}, self.describe(handle.torrent_file()))
+            previous = entry["tracker_config"]
+            if config["revision"] < previous["revision"] or (config["revision"] == previous["revision"] and
+                    config["effective"] != previous["effective"]):
+                raise BtInputError("Tracker 配置版本过期")
+            desired = native_rows(config, self.profile)
+            if config["revision"] > previous["revision"]:
+                handle.replace_trackers(desired)
+                # trackers() synchronizes with the native session; do not claim
+                # application based solely on the asynchronous setter returning.
+                actual = [{"url": item["url"], "tier": item["tier"]} for item in handle.trackers()]
+                if sorted(actual, key=lambda item: (item["tier"], item["url"])) != sorted(desired, key=lambda item: (item["tier"], item["url"])):
+                    raise BtInputError("Tracker 宿主配置未确认")
+                entry["tracker_config"] = config
+            return {"revision": config["revision"], "applied": True}
+        if op == "announce":
+            if (task in self.pending or entry["preview"] or handle.status().paused
+                    or data.get("revision") != entry["tracker_config"]["revision"]):
+                raise BtInputError("BT 未活动或 Tracker 配置尚未确认")
+            now = time.monotonic()
+            if entry["announce_requested"] is None or now - entry["announce_requested"] >= 30:
+                handle.force_reannounce()
+                entry["announce_requested"] = now
+            return {"revision": data["revision"], "requested": True, "message": "已请求重新通告；遵守最短间隔，尚不代表收到响应"}
         if op == "status":
             status = handle.status()
             meta = self.metadata(entry)
@@ -389,11 +464,15 @@ class Host:
             return {"metadata": meta if entry["preview"] else None, "phase": phase, "downloaded": done, "total": total,
                     "download_rate": status.download_payload_rate, "upload_rate": status.upload_payload_rate,
                     "uploaded": status.all_time_upload, "payload": status.total_payload_download,
+                    "payload_upload": status.total_payload_upload,
                     "protocol_download": max(0, status.total_download - status.total_payload_download),
                     "peers": status.num_peers, "connected_seeds": status.num_seeds,
                     "all_seeds": None, "complete": complete, "full_seed": bool(status.is_seeding),
                     "file_progress": progress, "error": entry["error"], "tracker_error": entry["tracker_error"],
                     "tracker_state": entry.get("tracker_state", "idle"),
+                    "trackers": status_rows(entry["tracker_config"], handle.trackers(), self.profile),
+                    "tracker_revision": entry["tracker_config"]["revision"],
+                    "tracker_config": entry["tracker_config"],
                     "resume_state": entry["resume_state"], "paused": bool(status.paused),
                     "network_status": network, "peer_sources": peer_sources,
                     "discovery": dict(entry["discovery"]) if entry["preview"] else {}}
@@ -408,6 +487,17 @@ class Host:
                 handle.pause()
             return None
         raise BtInputError("不支持的 BT 操作")
+
+    def checked_tracker_config(self, bt, metadata):
+        original = initial(metadata["trackers"])
+        config = configuration(bt, metadata["trackers"])
+        def identity(items):
+            return [(row["url"], row["tier"]) for row in items]
+        if identity(config["original"]) != identity(original["original"]):
+            raise BtInputError("原始 Tracker 身份不匹配")
+        if metadata["private"] and identity(config["effective"]) != identity(original["original"]):
+            raise BtInputError("Private torrent 的授权 Tracker 只读")
+        return config
 
     def after_pause(self, task, entry):
         pending = self.pending[task]
@@ -448,6 +538,18 @@ class Host:
                     discovery["peer_connected_ms"] = round((time.monotonic() - entry["discovery_started"]) * 1000)
                 elif isinstance(alert, lt.metadata_received_alert):
                     discovery["metadata_received_ms"] = round((time.monotonic() - entry["discovery_started"]) * 1000)
+                    try:
+                        self.metadata(entry)
+                    except Exception:
+                        # A malformed/oversized Magnet or unwritable cache is a
+                        # preview failure, never authority to close other writers.
+                        entry["metadata_error"] = True
+                        entry["error"] = "BT 元数据验证或缓存失败；本次预览已停止"
+                        try:
+                            handle.replace_trackers([])
+                            handle.pause()
+                        except Exception:
+                            pass  # Stop convergence remains the owner's authority.
                 elif isinstance(alert, (lt.peer_error_alert, lt.peer_disconnected_alert)):
                     if alert.error.value():
                         discovery["peer_error_code"] = alert.error.value()

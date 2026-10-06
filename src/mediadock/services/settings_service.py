@@ -67,6 +67,7 @@ def _model_defaults_as_flat() -> dict[str, Any]:
     flat["site_cookie_modes"] = site_cookie_modes
     flat["schema_version"] = nested.get("schema_version", 1)
     flat["file_downloads"] = nested["file_downloads"]
+    flat["queue"] = nested["queue"]
     flat["network"] = {key: nested["network"][key] for key in ("proxy_url", "default_route")}
     # AppSettings currently has no dedicated fields for these UI/runtime hints.
     # Keeping them as extensions preserves forwards/backwards compatibility.
@@ -172,6 +173,7 @@ def _flat_payload_to_nested(payload: Mapping[str, Any]) -> dict[str, Any]:
     )
     nested["schema_version"] = int(payload.get("schema_version", 1))
     nested["file_downloads"] = deepcopy(payload.get("file_downloads", nested["file_downloads"]))
+    nested["queue"] = deepcopy(payload.get("queue", nested["queue"]))
     return nested
 
 
@@ -249,6 +251,9 @@ class SettingsService:
                     payload = json.load(handle)
                 if not isinstance(payload, Mapping):
                     raise ValueError("settings root must be a JSON object")
+                if "queue" not in payload:
+                    from mediadock.core.queue_policy import legacy_policy
+                    payload = {**payload, "queue": legacy_policy()}
                 self._settings = _normalise_payload(payload, self.defaults)
             except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
                 # Keep the invalid file intact for diagnosis/recovery.

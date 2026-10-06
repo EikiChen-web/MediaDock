@@ -55,6 +55,7 @@ class Aria2Process:
         self._rpc_calls = 0
         self._rpc_errors = 0
         self._exit_observation = None
+        self._capacity = 0
 
     def _observe_exit(self):
         with self._health_lock:
@@ -208,11 +209,27 @@ class Aria2Process:
 
     def start(self, cap: int):
         with self.mutex:
+            # Queue alone admits tasks. Leave room for live independent limits;
+            # never lower the daemon ceiling or interrupt admitted writers.
+            cap = max(8, int(cap))
             if self.closed:
                 raise FileTransferError("engine", "引擎不可用：会话已关闭")
             if self.process is not None:
                 if self.failure_code or self.process.poll() is not None:
                     raise RpcError(code=self.failure_code or "engine_process_exited")
+                if cap > self._capacity:
+                    try:
+                        self.rpc("changeGlobalOption", {"max-concurrent-downloads": str(cap)})
+                    except RpcError:
+                        pass  # A lost reply is resolved by the actual option.
+                    actual = self.rpc("getGlobalOption")
+                    try:
+                        applied = int(actual["max-concurrent-downloads"])
+                    except (KeyError, TypeError, ValueError):
+                        raise RpcError(code="rpc_capacity_unconfirmed") from None
+                    if applied < cap:
+                        raise RpcError(code="rpc_capacity_unconfirmed")
+                    self._capacity = applied
                 return
             if not self.executable or not Path(self.executable).is_file():
                 raise FileTransferError("engine", "引擎不可用：未找到应用管理的 aria2 1.37.0；视频下载不受影响")
@@ -274,6 +291,7 @@ class Aria2Process:
                         if result.get("version") != "1.37.0":
                             raise FileTransferError("engine", "引擎不可用：需要固定版本 aria2 1.37.0")
                         self.relay = HttpFileSource()
+                        self._capacity = cap
                         return
                     except RpcError:
                         time.sleep(.05)
@@ -288,7 +306,8 @@ class Aria2Process:
         begin, phase = time.monotonic(), "connect"
         self._rpc_calls += 1
         safe_method = method if method in {"getVersion", "getSessionInfo", "tellStatus", "tellActive", "tellWaiting",
-            "addUri", "unpause", "forcePause", "forceRemove", "removeDownloadResult", "forcePauseAll", "shutdown"} else "other"
+            "addUri", "unpause", "forcePause", "forceRemove", "removeDownloadResult", "forcePauseAll", "shutdown",
+            "changeGlobalOption", "getGlobalOption"} else "other"
         payload = json.dumps({"jsonrpc": "2.0", "id": secrets.token_hex(8),
                               "method": "aria2." + method,
                               "params": ["token:" + self.secret, *args]}).encode()
@@ -382,7 +401,9 @@ class Aria2Process:
                 try:
                     self.rpc("forcePauseAll")
                     self.rpc("shutdown")
-                    self.process.wait(timeout=3)
+                    # aria2 1.37 schedules RPC shutdown after three seconds;
+                    # allow the shutdown command and disk cleanup to run.
+                    self.process.wait(timeout=8)
                 except (FileTransferError, subprocess.TimeoutExpired):
                     self._terminate()
             if self.relay is not None:

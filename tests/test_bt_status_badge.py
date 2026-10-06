@@ -1,4 +1,4 @@
-"""Native phase changes update card text without changing queue scheduling."""
+"""Native phase changes update card text and release the checking permit."""
 from copy import deepcopy
 from threading import Thread
 
@@ -64,7 +64,7 @@ def test_queued_native_phase_updates_badge_without_payload(backend, qapp, tmp_pa
             assert not thread.is_alive()
         phase("waiting_peers")
         until(qapp, lambda: badge.property("text") == "等待节点")
-        assert backend._queue.get_task(task_id)["status"] == "checking"
+        assert backend._queue.get_task(task_id)["status"] == "downloading"
         assert any(model.StatusTextRole in roles for roles, _ in emissions)
         assert all(thread == model.thread() for _, thread in emissions)
         phase("downloading")

@@ -17,8 +17,8 @@ def test_metadata_visible_before_queued_alert_still_returns_observed_alert_time(
         def __init__(self, handle):
             self.handle = handle
     status = SimpleNamespace(download_payload_rate=0,upload_payload_rate=0,all_time_upload=0,
-        total_payload_download=0,total_download=100,num_peers=1,num_seeds=1,is_seeding=False,paused=False)
-    handle = SimpleNamespace(status=lambda:status, file_progress=lambda flag:[], get_peer_info=lambda:[])
+        total_payload_download=0,total_payload_upload=0,total_download=100,num_peers=1,num_seeds=1,is_seeding=False,paused=False)
+    handle = SimpleNamespace(status=lambda:status, file_progress=lambda flag:[], get_peer_info=lambda:[], trackers=lambda:[])
     queued = [Metadata(handle)]
     def alerts():
         result = queued[:]
@@ -39,12 +39,40 @@ def test_metadata_visible_before_queued_alert_still_returns_observed_alert_time(
                               file_progress_flags_t=SimpleNamespace(piece_granularity=0))
     host.entries = {'abc':{'handle':handle,'attempt':1,'preview':True,'bt':None,'phase':'metadata',
         'checked':False,'priority_confirmed':False,'error':'','tracker_error':0,'resume_state':'none',
+        'tracker_config': {'schema':1,'original':[],'effective':[],'revision':0,'applied_revision':None},
         'discovery_started':time.monotonic(), 'discovery':{'metadata_received_ms':None,'peer_connected_ms':None}}}
     host.metadata = lambda entry:{'files':[]}
     result = host.dispatch({'request':'abc','task':'abc','attempt':1,'generation':'session','op':'status','data':{}})
     assert result['metadata'] == {'files':[]}
     assert result['discovery']['metadata_received_ms'] is not None
     assert not queued and result['payload'] == 0
+
+
+def test_metadata_event_failure_does_not_close_other_writers():
+    class Other: pass
+    class Metadata:
+        def __init__(self, handle): self.handle = handle
+    calls = []
+    handle = SimpleNamespace(replace_trackers=lambda rows: calls.append(("trackers", rows)),
+                             pause=lambda: calls.append(("pause",)))
+    healthy = SimpleNamespace()
+    host = Host.__new__(Host)
+    names = ['peer_connect_alert','peer_error_alert','peer_disconnected_alert','torrent_checked_alert',
+        'file_prio_alert','torrent_paused_alert','torrent_resumed_alert','save_resume_data_alert',
+        'save_resume_data_failed_alert','torrent_removed_alert','file_error_alert','torrent_error_alert',
+        'tracker_error_alert','tracker_announce_alert','tracker_reply_alert']
+    host.lt = SimpleNamespace(**{name: Other for name in names}, metadata_received_alert=Metadata)
+    host.session = SimpleNamespace(pop_alerts=lambda: [Metadata(handle)], pause=lambda: pytest.fail("shared session paused"))
+    host.pending = {}
+    host.entries = {"preview": {"handle": handle, "preview": True, "discovery_started": time.monotonic(), "discovery": {}},
+                    "healthy": {"handle": healthy, "preview": False, "error": ""}}
+    def failed(_): raise ValueError("malformed/private path must not leak")
+    host.metadata = failed
+    host.poll()
+    assert host.entries["preview"]["metadata_error"]
+    assert host.entries["healthy"]["error"] == "" and len(host.entries) == 2
+    assert calls == [("trackers", []), ("pause",)]
+    assert "path" not in host.entries["preview"]["error"]
 
 
 @pytest.mark.parametrize('snapshot,code', [

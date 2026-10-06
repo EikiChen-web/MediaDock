@@ -15,6 +15,7 @@ from .enums import (
     SiteType,
     Theme,
 )
+from mediadock.core.queue_policy import RECOMMENDED, legacy_policy, validate_policy
 
 
 def _default_data_directory() -> str:
@@ -256,6 +257,7 @@ class AppSettings:
     advanced: AdvancedSettings = field(default_factory=AdvancedSettings)
     file_downloads: FileDownloadSettings = field(default_factory=FileDownloadSettings)
     schema_version: int = 1
+    queue: dict[str, Any] = field(default_factory=lambda: dict(RECOMMENDED))
 
     def to_dict(self) -> dict[str, Any]:
         return _enum_value(asdict(self))
@@ -270,6 +272,7 @@ class AppSettings:
             advanced=AdvancedSettings.from_dict(data.get("advanced")),
             file_downloads=FileDownloadSettings.from_dict(data.get("file_downloads")),
             schema_version=max(1, int(data.get("schema_version", 1))),
+            queue=validate_policy(dict(data["queue"])) if "queue" in data else legacy_policy() if data else dict(RECOMMENDED),
         )
 
     @property

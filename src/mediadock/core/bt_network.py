@@ -12,7 +12,7 @@ from mediadock.version import APP_VERSION
 
 MODES = {"loopback", "direct", "socks5"}
 BOOTSTRAP = "dht.libtorrent.org:25401"
-PROTOCOL = 2
+PROTOCOL = 3
 HOST_VERSION = APP_VERSION
 
 

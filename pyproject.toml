@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mediadock"
-version = "0.3.0b1"
+version = "0.3.0b2"
 description = "A modern Windows desktop front-end for yt-dlp"
 readme = "README.md"
 requires-python = ">=3.11"

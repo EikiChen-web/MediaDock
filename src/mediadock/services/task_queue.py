@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from enum import Enum
 import json
 import threading
+import time
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -27,6 +28,7 @@ from mediadock.core.media_metadata import (
 from .database import Database
 from mediadock.core.file_transfer import NAMESPACE, assert_target_available, is_file_task
 from mediadock.core.bt_transfer import is_bt_task, assert_unique
+from mediadock.core.queue_policy import category, validate_policy, legacy_policy
 
 
 TASK_STATUSES = frozenset(
@@ -148,6 +150,10 @@ class TaskQueue:
         self._lock = threading.RLock()
         self._scheduling_blocked = False
         self._proxy_available_override: bool | None = None
+        self.policy = legacy_policy()
+        self._peer_wait = {}
+        self._yielding = set()
+        self._yield_cooldown = {}
         if restore and self.database is not None:
             self.restore_tasks(auto_resume=auto_resume)
 
@@ -314,6 +320,9 @@ class TaskQueue:
             self._tasks.clear()
             self._running.clear()
             self._file_removals.clear()
+            self._peer_wait.clear()
+            self._yielding.clear()
+            self._yield_cooldown.clear()
             self._next_enqueue_seq = 0
             for task in prepared_rows:
                 original_status = task["status"]
@@ -421,10 +430,22 @@ class TaskQueue:
         proxy_available: bool | None = None
         with self._lock:
             if self._scheduling_blocked:
+                for task in self._tasks.values():
+                    if task["status"] == "pending" and task.get("wait_reason") != "等待更新结束":
+                        task["wait_reason"] = "等待更新结束"
+                        self._emit("waiting", task)
                 return []
             slots = self.max_concurrent - len(self._running)
             for task in self._tasks.values():
                 if task["status"] not in {"pending", "waiting_network"}:
+                    continue
+                if task["id"] in self._running:
+                    continue
+                reason = self._admission_reason(task)
+                if reason:
+                    if task.get("wait_reason") != reason:
+                        task["wait_reason"] = reason
+                        changed.append(("waiting", deepcopy(task)))
                     continue
                 if self._requires_proxy(task):
                     if proxy_available is None:
@@ -442,12 +463,17 @@ class TaskQueue:
                             )
                             changed.append(("waiting_network", snapshot))
                         continue
-                if slots <= 0:
+                if self.policy["mode"] == "shared" and slots <= 0:
                     # Still scan the rest of the queue so every YouTube task
                     # reflects a lost required proxy even while slots are full.
                     continue
-                snapshot = self._set_status(task, "downloading")
+                task["wait_reason"] = ""
+                if is_bt_task(task):
+                    task["raw_options"]["bt"]["phase"] = "checking"
+                    task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
+                snapshot = self._set_status(task, "checking" if is_bt_task(task) else "downloading")
                 self._running.add(task["id"])
+                self._yield_cooldown.pop(task["id"], None)
                 to_start.append(snapshot)
                 changed.append(("started", snapshot))
                 slots -= 1
@@ -516,14 +542,31 @@ class TaskQueue:
 
         with self._lock:
             self._running.discard(str(task_id))
+            self._peer_wait.pop(str(task_id), None)
+            if task_id in self._yielding:
+                self._yielding.discard(task_id)
+                task = self._tasks.get(task_id)
+                if task and task["status"] == "paused":
+                    task["wait_reason"] = "等待节点已让位"
+                    task["raw_options"]["bt"]["scheduler_pause"] = False
+                    task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
+                    self._set_status(task, "pending")
+                    self._tasks.move_to_end(task_id)
+                    self._emit("yielded", task)
         return self.pump() if schedule else []
 
-    def pause(self, task_id: str, *, schedule: bool = True) -> dict[str, Any]:
+    def pause(self, task_id: str, *, schedule: bool = True, scheduler: bool = False) -> dict[str, Any]:
         task_id = str(task_id)
         with self._lock:
             task = self._tasks.get(task_id)
             if task is None:
                 raise KeyError(task_id)
+            if not scheduler:
+                self._yielding.discard(task_id)
+                self._yield_cooldown.pop(task_id, None)
+                if is_bt_task(task):
+                    task["raw_options"]["bt"]["scheduler_pause"] = False
+                    task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
             if task["status"] in TERMINAL_STATUSES:
                 raise InvalidTaskTransition(
                     f"Cannot pause task in {task['status']} state"
@@ -553,6 +596,13 @@ class TaskQueue:
                 error_message="停止状态尚未确认，工作文件和任务名额已保留；请稍后重试以确认停止")
         self._emit("paused", snapshot)
 
+    def hold_bt_stop(self, task_id):
+        with self._lock:
+            task = self._tasks[task_id]
+            snapshot = self._set_status(task, "cancelled" if task["status"] == "cancelled" else "paused",
+                error_code="bt_stop_uncertain", error_message="停止未确认；保留 BT 名额与共享宿主，请重试暂停确认")
+        self._emit("paused", snapshot)
+
     def resume(self, task_id: str, *, start: bool = True) -> dict[str, Any]:
         task_id = str(task_id)
         with self._lock:
@@ -580,6 +630,8 @@ class TaskQueue:
             task = self._tasks.get(task_id)
             if task is None:
                 raise KeyError(task_id)
+            self._yielding.discard(task_id)
+            self._yield_cooldown.pop(task_id, None)
             if task["status"] == "completed":
                 raise InvalidTaskTransition("Cannot cancel a completed task")
             was_running = task_id in self._running or task["status"] in ACTIVE_STATUSES
@@ -598,6 +650,8 @@ class TaskQueue:
     def retry(self, task_id: str, *, start: bool = True) -> dict[str, Any]:
         task_id = str(task_id)
         with self._lock:
+            self._yielding.discard(task_id)
+            self._yield_cooldown.pop(task_id, None)
             task = self._tasks.get(task_id)
             if task is None:
                 raise KeyError(task_id)
@@ -635,12 +689,99 @@ class TaskQueue:
             assert_unique(bt["hashes"], self._tasks.values(), str(task_id))
             task["raw_options"]["bt"] = deepcopy(bt)
             task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
-            if phase in {"checking", "sharing", "downloading"} and task["status"] in ACTIVE_STATUSES:
-                task["status"] = phase
+            old_phase = task["status"]
+            if phase in {"checking", "sharing", "downloading", "waiting_peers"} and task["status"] in ACTIVE_STATUSES:
+                task["status"] = "downloading" if phase == "waiting_peers" else phase
             task["updated_at"] = _now()
             self._persist(task)
             snapshot = deepcopy(task)
         self._emit("bt_state", snapshot)
+        if old_phase == "checking" and phase in {"sharing", "downloading", "waiting_peers"}:
+            self.pump()
+
+    def configure_policy(self, value, *, shared_limit=None, schedule=True):
+        value = validate_policy(value)
+        with self._lock:
+            self.policy = value
+            if shared_limit is not None:
+                self.max_concurrent = max(1, int(shared_limit))
+        if schedule:
+            self.pump()
+
+    def category_usage(self):
+        with self._lock:
+            counts = {"bt": 0, "file": 0, "video": 0}
+            for identity in self._running:
+                if identity in self._tasks:
+                    counts[category(self._tasks[identity])] += 1
+            return counts
+
+    def _admission_reason(self, task):
+        kind = category(task)
+        if kind == "bt":
+            admission = getattr(self.process_manager, "admission_reason", None)
+            if admission:
+                reason = admission(task)
+                if reason:
+                    return reason
+            if self._yield_cooldown.get(task["id"], 0) > time.monotonic():
+                return "等待节点已让位"
+        if self.policy["mode"] == "independent":
+            if self.category_usage()[kind] >= self.policy[kind]:
+                return {"bt": "等待 BT 额度", "file": "等待普通下载额度", "video": "等待视频额度"}[kind]
+        if kind == "bt" and any(is_bt_task(self._tasks[identity]) and
+                self._tasks[identity]["raw_options"]["bt"].get("phase") == "checking" for identity in self._running):
+            return "等待 BT 校验额度"
+        return ""
+
+    def observe_bt(self, task_id, attempt, profile, sample, *, now=None):
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            task = self._tasks.get(task_id)
+            valid = task and task_id in self._running and task["status"] in ACTIVE_STATUSES
+            valid = valid and sample.get("phase") == "waiting_peers" and sample.get("peers") == 0
+            counters = (sample.get("payload"), sample.get("payload_upload"))
+            valid = valid and all(type(n) is int and n >= 0 for n in counters)
+            if not valid:
+                self._peer_wait.pop(task_id, None)
+                return
+            identity = (attempt, profile)
+            previous = self._peer_wait.get(task_id)
+            start = previous["start"] if previous and previous["identity"] == identity and previous["counters"] == counters and 0 <= now-previous["last"] <= 2 else now
+            self._peer_wait[task_id] = {"start": start, "last": now, "counters": counters, "identity": identity}
+
+    def rotate_waiting_bt(self, *, now=None):
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            if self._scheduling_blocked or self.policy["mode"] != "independent" or not self.policy["rotation"]:
+                return []
+            for identity, sample in list(self._peer_wait.items()):
+                task = self._tasks.get(identity)
+                if (not task or identity not in self._running or task["status"] not in ACTIVE_STATUSES
+                        or task["raw_options"]["bt"].get("phase") != "waiting_peers"
+                        or sample["identity"] != (task["raw_options"]["bt"].get("attempt"), task["raw_options"]["bt"].get("profile", {}).get("generation"))
+                        or not 0 <= now-sample["last"] <= 2 or now-sample["start"] < self.policy["rotation_seconds"]):
+                    continue
+                later = [item for item in self._tasks.values() if item["id"] != identity and is_bt_task(item)
+                         and item["status"] == "pending" and item["id"] not in self._running
+                         and self._yield_cooldown.get(item["id"], 0) <= now]
+                remaining = [self._tasks[other] for other in self._running if other != identity]
+                if (sum(is_bt_task(item) for item in remaining) >= self.policy["bt"]
+                        or any(is_bt_task(item) and item["raw_options"]["bt"].get("phase") == "checking"
+                               for item in remaining)):
+                    continue
+                admission = getattr(self.process_manager, "admission_reason", lambda _: "")
+                if admission(task) or not any(not admission(item) for item in later):
+                    continue
+                self._yielding.add(identity)
+                self._yield_cooldown[identity] = now + self.policy["rotation_seconds"]
+                task["raw_options"]["bt"]["scheduler_pause"] = True
+                task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
+                self.pause(identity, scheduler=True)
+                return [identity]
+        if self._yield_cooldown:
+            self.pump()
+        return []
 
     def share_bt(self, task_id):
         with self._lock:
@@ -841,6 +982,8 @@ class TaskQueue:
             task["speed"] = None
             task["eta"] = 0
             self._running.discard(task_id)
+            self._peer_wait.pop(task_id, None)
+            self._yield_cooldown.pop(task_id, None)
             snapshot = self._set_status(task, "completed")
             if self.database is not None:
                 self.database.add_history(snapshot)
@@ -888,6 +1031,9 @@ class TaskQueue:
             self._running.discard(task_id)
             task["speed"] = None
             task["eta"] = None
+            self._yielding.discard(task_id)
+            self._yield_cooldown.pop(task_id, None)
+            self._peer_wait.pop(task_id, None)
             snapshot = self._set_status(
                 task, "failed", error_code=code, error_message=message
             )
@@ -927,6 +1073,9 @@ class TaskQueue:
             if not is_running:
                 self._running.discard(task_id)
             removed = self._tasks.pop(task_id)
+            self._peer_wait.pop(task_id, None)
+            self._yielding.discard(task_id)
+            self._yield_cooldown.pop(task_id, None)
             if self.database is not None:
                 self.database.delete_task(task_id)
         if is_running:
@@ -986,6 +1135,7 @@ class TaskQueue:
         """Terminate child processes and persist active tasks as paused."""
 
         with self._lock:
+            self._scheduling_blocked = True
             active_ids = [
                 task_id
                 for task_id, task in self._tasks.items()

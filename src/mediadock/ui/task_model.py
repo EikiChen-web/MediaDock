@@ -57,6 +57,8 @@ _BT_PHASE_LABELS = {
 
 def _status_text(task: Mapping[str, Any]) -> str:
     status = str(task.get("status", "pending"))
+    if status in {"pending", "waiting_network"} and task.get("wait_reason"):
+        return "排队：" + task["wait_reason"]
     if is_bt_task(task):
         if status == "completed":
             return "所选内容已完成"

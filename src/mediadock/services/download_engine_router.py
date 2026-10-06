@@ -26,6 +26,11 @@ class DownloadEngineRouter:
             return self.bt.start_task(task)
         raise ValueError("不支持的下载引擎：任务未启动")
 
+    def admission_reason(self, task):
+        if engine_id(task) == "libtorrent_bt" and self.bt:
+            return self.bt.admission_reason(task)
+        return ""
+
     def prepare_stop(self, task_id, mode):
         self.video.prepare_stop(task_id, mode)
         self.files.prepare_stop(task_id, mode)

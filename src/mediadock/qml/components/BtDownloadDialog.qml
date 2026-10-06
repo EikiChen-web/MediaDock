@@ -14,14 +14,15 @@ Dialog {
     anchors.centerIn: parent
     closePolicy: Popup.CloseOnEscape
     background: Rectangle { color: root.theme.surface; border.color: root.theme.border; radius: 12 }
-    onClosed: controller.cancelPreview()
+    onClosed: { backend.btImports.cancelBatch(); controller.cancelPreview() }
     onOpened: { if (!directory.text) directory.text = backend.currentDownloadDirectory }
     BtNetworkDialog { id: networkDialog; parent: root.parent; theme: root.theme; controller: root.controller }
+    TrackerSourcesDialog { id: trackerSources; parent: root.parent; theme: root.theme; backend: root.backend }
     contentItem: ColumnLayout {
         spacing: 8
         Text { text: "BT 下载期间也可能上传分片；默认所选内容完成后停止分享。"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
         RowLayout {
-            TextField { id: source; objectName: "btSource"; placeholderText: "本地 .torrent 路径或 magnet:?…"; Layout.fillWidth: true; enabled: !root.controller.busy; onTextChanged: { if (root.controller && root.controller.ready) root.controller.cancelPreview() } }
+            TextField { id: source; objectName: "btSource"; placeholderText: "本地 .torrent、种子 URL 或 magnet:?…"; Layout.fillWidth: true; enabled: !root.controller.busy; onTextChanged: { if (root.controller && root.controller.ready) root.controller.cancelPreview() } }
             PrimaryButton { theme: root.theme; compact: true; text: "打开 torrent"; enabled: !root.controller.busy; onClicked: { var path = root.controller.chooseTorrent(); if (path) source.text = path } }
         }
         RowLayout {
@@ -29,9 +30,42 @@ Dialog {
             PrimaryButton { objectName: "btNetworkSettings"; theme: root.theme; text: "BT 网络设置"; enabled: !root.controller.busy; onClicked: networkDialog.open() }
         }
         RowLayout {
-            PrimaryButton { objectName: "btReadMetadata"; theme: root.theme; text: "读取文件清单"; enabled: source.text.length > 0 && !root.controller.busy; onClicked: root.controller.readSource(source.text, root.controller.networkProfile.mode) }
-            PrimaryButton { theme: root.theme; text: "取消读取"; enabled: root.controller.busy; onClicked: root.controller.cancelPreview() }
+            PrimaryButton { objectName: "btReadMetadata"; theme: root.theme; text: "读取文件清单"; enabled: source.text.length > 0 && !root.controller.busy && !root.backend.btImports.busy; onClicked: { if (/^https?:/.test(source.text)) root.backend.btImports.importText(source.text, true); else if (/^magnet:/.test(source.text)) root.controller.readMagnet(source.text, root.controller.networkProfile.mode, supplements.text, publicMagnet.checked, discloseMagnet.checked); else root.controller.readSource(source.text, root.controller.networkProfile.mode) } }
+            PrimaryButton { theme: root.theme; text: "取消读取"; enabled: root.controller.busy || root.backend.btImports.busy; onClicked: { root.backend.btImports.cancelBatch(); root.controller.cancelPreview() } }
             BusyIndicator { running: root.controller.busy; visible: running; Layout.preferredHeight: 28; Layout.preferredWidth: 28 }
+            PrimaryButton { theme: root.theme; compact: true; text: "批量导入"; onClicked: batch.visible = !batch.visible }
+            PrimaryButton { theme: root.theme; compact: true; text: "Tracker 来源"; onClicked: trackerSources.open() }
+        }
+        ColumnLayout {
+            visible: /^magnet:/.test(source.text); Layout.fillWidth: true
+            TextArea { id: supplements; Layout.fillWidth: true; Layout.preferredHeight: 48; placeholderText: "可选：本次 Magnet 补充 Tracker（一行一个）"; wrapMode: Text.Wrap; enabled: !root.controller.busy }
+            RowLayout {
+                CheckBox { id: publicMagnet; text: "我声明此 Magnet 为公开资源"; enabled: !root.controller.busy }
+                CheckBox { id: discloseMagnet; text: "确认将内容身份发送给补充 Tracker"; enabled: !root.controller.busy }
+            }
+            Text { text: "未知 Magnet 不自动套用模板；发现 private 后停止后续补充，已发生的披露无法撤销。"; textFormat: Text.PlainText; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+        }
+        ColumnLayout {
+            id: batch; visible: root.backend.btImports.entries.length > 0; Layout.fillWidth: true
+            TextArea { id: batchInput; Layout.fillWidth: true; Layout.preferredHeight: 60; placeholderText: "多行文本中的 Magnet / 种子 URL"; wrapMode: Text.Wrap }
+            RowLayout {
+                CheckBox { id: explicitUrls; text: "按种子 URL 导入（含无后缀链接）" }
+                PrimaryButton { theme: root.theme; compact: true; text: "提取并读取"; enabled: !root.controller.busy; onClicked: root.backend.btImports.importText(batchInput.text, explicitUrls.checked) }
+                PrimaryButton { theme: root.theme; compact: true; text: "取消批次"; onClicked: root.backend.btImports.cancelBatch() }
+            }
+            ListView {
+                id: imports; Layout.fillWidth: true; Layout.preferredHeight: 80; clip: true; reuseItems: true
+                model: root.backend.btImports.entries
+                ScrollBar.vertical: ScrollBar {}
+                delegate: ItemDelegate {
+                    required property var modelData
+                    width: imports.width; height: 30
+                    enabled: modelData.state === "ready" && !root.backend.btImports.busy
+                    onClicked: root.backend.btImports.selectEntry(modelData.id)
+                    contentItem: Text { text: modelData.label + " · " + (modelData.name || modelData.state) + " " + modelData.error; textFormat: Text.PlainText; color: root.theme.text; elide: Text.ElideMiddle }
+                }
+            }
+            Text { text: root.backend.btImports.message; textFormat: Text.PlainText; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
         }
         Text { text: root.controller.message; textFormat: Text.PlainText; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
         Text { text: root.controller.previewDiagnostics.error_code || ""; visible: text.length > 0; textFormat: Text.PlainText; color: root.theme.muted; Layout.fillWidth: true }

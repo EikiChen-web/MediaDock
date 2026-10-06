@@ -11,10 +11,10 @@ from test_bt_component import component
 def test_release_version_sources_are_consistent():
     root = Path(__file__).resolve().parents[1]
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert project["project"]["version"] == __version__ == PACKAGE_VERSION == "0.3.0b1"
-    assert APP_VERSION == HOST_VERSION == "0.3.0-beta1"
-    assert RELEASE_LABEL == "v0.3.0-beta1"
-    assert WINDOWS_VERSION == "0.3.0.0" and PROTOCOL == 2
+    assert project["project"]["version"] == __version__ == PACKAGE_VERSION == "0.3.0b2"
+    assert APP_VERSION == HOST_VERSION == "0.3.0-beta2"
+    assert RELEASE_LABEL == "v0.3.0-beta2"
+    assert WINDOWS_VERSION == "0.3.0.0" and PROTOCOL == 3
 
 
 def test_inventory_compatibility_does_not_require_marketing_version_equality(tmp_path):
@@ -29,7 +29,7 @@ def test_inventory_compatibility_does_not_require_marketing_version_equality(tmp
 def test_cli_displays_user_version(capsys):
     from mediadock.main import main
     assert main(["--version"]) == 0
-    assert capsys.readouterr().out == "MediaDock 0.3.0-beta1\n"
+    assert capsys.readouterr().out == "MediaDock 0.3.0-beta2\n"
 
 
 def test_staging_records_release_label(tmp_path):

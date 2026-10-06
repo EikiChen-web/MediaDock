@@ -187,6 +187,13 @@ def make_bt_task(metadata, parent, selected, mode, down_limit=0, up_limit=0):
           "phase": "queued", "attempt": 0, "resume_generation": 0,
           "uploaded": 0, "selected_complete": False}
     bt.update(profile=profile, private=bool(metadata.get("private", False)), network_history=[])
+    from .bt_trackers import initial
+    bt["trackers"] = initial(metadata.get("trackers", []))
+    if metadata.get("tracker_config"):
+        from .bt_trackers import configuration
+        bt["trackers"] = configuration({"trackers": metadata["tracker_config"]})
+    if metadata.get("original_source"):
+        bt["import_source"] = metadata["original_source"]
     verify_root(root, task_id, identities, files)
     return {"id": task_id, "url": "bt:" + next(iter(identities.values())), "site": "bt",
             "title": metadata["name"], "output_path": root, "status": "pending",

@@ -14,7 +14,8 @@ from PySide6.QtWidgets import QFileDialog
 from mediadock.core.bt_transfer import assert_unique, make_bt_task, priorities
 from mediadock.core.bt_network import default_profile, new_profile, task_profile, validate_profile, HOST_VERSION
 from mediadock.core.bt_component import verify_component
-from mediadock.services.bt_process import BtProcess
+from mediadock.core.bt_trackers import configuration, edit as edit_trackers, status_rows
+from mediadock.services.bt_process import BtProcess, BtStopUncertain
 from mediadock.services.task_queue import TERMINAL_STATUSES
 from mediadock.ui.bt_file_model import BtFileModel
 
@@ -48,12 +49,16 @@ class BtAttempt:
     bt: dict
     stop: Event = field(default_factory=Event)
     thread: Thread | None = None
+    tracker_config: dict | None = None
+    announce_revision: int | None = None
+    retry_stop: Event = field(default_factory=Event)
 
 
 class BtEngine(QObject):
     stateChanged = Signal()
     eventReady = Signal(object, str, object)
     toastRequested = Signal(str)
+    metadataFinished = Signal(object, str)
 
     def __init__(self, command, root, parent=None, *, source_root=None, profile=None, save_profile=None, component_directory=None):
         super().__init__(parent)
@@ -75,6 +80,7 @@ class BtEngine(QObject):
         self.attempts = {}
         self.closed = Event()
         self.preview_cancel = Event()
+        self.preview_retry_stop = Event()
         self.preview_thread = None
         self.preview_generation = 0
         self.preview_active = False
@@ -86,6 +92,7 @@ class BtEngine(QObject):
         self.files = BtFileModel(self)
         self.files.selectionChanged.connect(self.stateChanged.emit)
         self.blocked = lambda: False
+        self.prepare_metadata = lambda metadata: metadata
         self.eventReady.connect(self._apply, Qt.ConnectionType.QueuedConnection)
         self._switch_timer = QTimer(self)
         self._switch_timer.setInterval(50)
@@ -223,6 +230,66 @@ class BtEngine(QObject):
     def is_running(self, task_id):
         return str(task_id) in self.attempts
 
+    def admission_reason(self, task):
+        if self.closed.is_set() or self.blocked():
+            return "等待更新结束"
+        if self._switching:
+            return "需要确认网络配置"
+        try:
+            if task_profile(task["raw_options"]["bt"]) != self._profile:
+                return "需要确认网络配置"
+        except ValueError:
+            return "需要确认网络配置"
+        return ""
+
+    def tracker_snapshot(self, task_id):
+        task = self.queue.get_task(task_id)
+        if not task or "bt" not in task["raw_options"]:
+            return {}
+        bt = task["raw_options"]["bt"]
+        config = configuration(bt)
+        active = self.attempts.get(task_id)
+        matched = active and config["applied_revision"] == config["revision"]
+        states = bt.get("tracker_status", []) if matched else status_rows(config, [], bt["profile"])
+        return {"task_id": task_id, "rows": states, "revision": config["revision"],
+                "applied_revision": config["applied_revision"], "private": bool(bt.get("private")),
+                "can_announce": bool(matched and not active.stop.is_set() and not self.blocked() and not self._switching),
+                "application": "宿主已确认" if matched else "已保存；活动宿主待确认" if active else "已保存；恢复时应用"}
+
+    @Slot(str, str, str, str, result=bool)
+    def editTracker(self, task_id, action, identity, text):
+        if self.closed.is_set() or self._switching:
+            return False
+        try:
+            task = self.queue.get_task(task_id)
+            if not task or "bt" not in task["raw_options"]:
+                return False
+            bt = deepcopy(task["raw_options"]["bt"])
+            if "trackers" not in bt:
+                raise ValueError("旧任务需要先恢复一次以读取原始 Tracker")
+            bt["trackers"] = edit_trackers(bt, action, identity=identity, url=text, text=text)
+            self.queue.update_bt(task_id, bt)
+            attempt = self.attempts.get(task_id)
+            if attempt and not attempt.stop.is_set():
+                attempt.tracker_config = deepcopy(bt["trackers"])
+            self._message = "Tracker 配置已保存"
+            self.stateChanged.emit()
+            return True
+        except Exception as error:
+            self._message = str(error)
+            self.stateChanged.emit()
+            return False
+
+    @Slot(str, result=bool)
+    def announceTrackers(self, task_id):
+        snapshot = self.tracker_snapshot(task_id)
+        if not snapshot.get("can_announce"):
+            return False
+        self.attempts[task_id].announce_revision = snapshot["revision"]
+        self._message = "已请求重新通告；遵守最短间隔，尚不代表收到响应"
+        self.stateChanged.emit()
+        return True
+
     def emit_event(self, token, kind, value):
         if not self.closed.is_set():
             self.eventReady.emit(token, kind, value)
@@ -234,18 +301,42 @@ class BtEngine(QObject):
 
     @Slot(str, str)
     def readSource(self, source, mode):
+        self._read_source(source, mode, {})
+
+    @Slot(str, str, str, bool, bool, result=bool)
+    def readMagnet(self, source, mode, supplement, public_consent, disclosure_consent):
+        if not source.startswith("magnet:?"):
+            return False
+        if supplement and not (public_consent and disclosure_consent):
+            self._message = "未知 Magnet 需要公开声明及 Tracker 披露确认"
+            self.stateChanged.emit()
+            return False
+        if supplement:
+            try:
+                edit_trackers({"private": None, "public_tracker_consent": True, "profile": self._profile},
+                              "add", text=supplement)
+            except ValueError as error:
+                self._message = str(error)
+                self.stateChanged.emit()
+                return False
+        return self._read_source(source, mode, {"supplement": supplement,
+                                 "public_consent": public_consent, "disclosure_consent": disclosure_consent})
+
+    def _read_source(self, source, mode, extra):
         if self.closed.is_set() or self.blocked() or self.busy:
             self._message = "BT 正在读取/停止，或组件正在更新"
             self.stateChanged.emit()
-            return
+            return False
         if mode != self._profile["mode"]:
             self._message = "请先明确应用 BT 网络设置，再读取文件清单"
             self.stateChanged.emit()
-            return
+            return False
         self.preview_generation += 1
         generation = self.preview_generation
         self.preview_cancel = Event()
+        self.preview_retry_stop = Event()
         cancel = self.preview_cancel
+        retry_stop = self.preview_retry_stop
         self.preview = None
         self.files.reset([])
         self.preview_active = True
@@ -266,6 +357,7 @@ class BtEngine(QObject):
                 self.owner.request("hello")
                 data = {"network": mode, "profile": profile, "magnet": source if source.startswith("magnet:") else "",
                         "path": "" if source.startswith("magnet:") else source}
+                data.update(extra)
                 self.owner.add_converged("preview", task, generation, data)
                 added = True
                 deadline = time.monotonic() + 60
@@ -286,12 +378,19 @@ class BtEngine(QObject):
                 error_code = error_code or "host_failure"
             finally:
                 if added:
-                    try:
-                        self.owner.stop_converged(task, generation)
-                    except Exception:
-                        self.owner.close()
-                        failure = "BT 停止确认失败，宿主已关闭"
-                        error_code = "host_failure"
+                    while not self.closed.is_set():
+                        retry_stop.clear()
+                        try:
+                            self.owner.stop_converged(task, generation)
+                            break
+                        except BtStopUncertain:
+                            self.emit_event(generation, "preview_stop_uncertain", {})
+                            while not self.closed.is_set() and not retry_stop.wait(.25):
+                                pass
+                        except Exception:
+                            failure = "BT 元数据停止确认失败；请关闭应用后恢复"
+                            error_code = "host_failure"
+                            break
                 diagnostics = {"error_code": "cancelled" if cancel.is_set() else error_code,
                     "elapsed_ms": round((time.monotonic() - began) * 1000), "generation": generation,
                     "tracker_error_code": snapshot.get("tracker_error", 0)}
@@ -303,10 +402,12 @@ class BtEngine(QObject):
                     "network_status": snapshot.get("network_status", {})})
         self.preview_thread = Thread(target=work, daemon=True, name="bt-metadata")
         self.preview_thread.start()
+        return True
 
     @Slot()
     def cancelPreview(self):
         self.preview_cancel.set()
+        self.preview_retry_stop.set()
         self.preview = None
         self._preview_diagnostics = {"error_code": "cancelled", "generation": self.preview_generation}
         self._message = "正在取消元数据读取" if self.preview_active else "已关闭预览"
@@ -319,6 +420,7 @@ class BtEngine(QObject):
         try:
             assert_unique(self.preview["hashes"], self.queue.tasks)
             selected = priorities(self.preview["files"], list(self.files.choices))
+            self.preview = self.prepare_metadata(self.preview)
         except Exception as error:
             self._message = str(error)
             self.stateChanged.emit()
@@ -345,6 +447,8 @@ class BtEngine(QObject):
             raise ValueError("BT 任务 profile 与当前网络不一致；请在详情明确确认后重试")
         assert_unique(bt["hashes"], self.queue.tasks, task["id"])
         bt["attempt"] = int(bt.get("attempt", 0)) + 1
+        if "trackers" in bt:
+            bt["trackers"]["applied_revision"] = None
         bt["phase"] = "checking"
         bt.setdefault("network_history", []).append({"attempt": bt["attempt"],
             "profile": deepcopy(self._profile), "requested_at": time.time(), "bound": False})
@@ -362,6 +466,7 @@ class BtEngine(QObject):
         attempt = self.attempts.get(str(task_id))
         if attempt:
             attempt.stop.set()
+            attempt.retry_stop.set()
 
     def _run(self, attempt):
         finished = False
@@ -376,6 +481,23 @@ class BtEngine(QObject):
             added = True
             self.emit_event(attempt, "network_bound", {"bound_at": time.time()})
             while not attempt.stop.wait(.25) and not self.closed.is_set():
+                config = attempt.tracker_config
+                if config is not None and not self.blocked():
+                    try:
+                        receipt = self.owner.request("trackers", attempt.task, attempt.attempt, {"config": config})
+                        self.emit_event(attempt, "tracker_applied", receipt)
+                    except Exception:
+                        self.emit_event(attempt, "tracker_error", {"revision": config["revision"]})
+                    if attempt.tracker_config is config:
+                        attempt.tracker_config = None
+                announce = attempt.announce_revision
+                if announce is not None and not self.blocked():
+                    try:
+                        self.owner.request("announce", attempt.task, attempt.attempt, {"revision": announce})
+                    except Exception:
+                        self.emit_event(attempt, "tracker_error", {"revision": announce})
+                    if attempt.announce_revision == announce:
+                        attempt.announce_revision = None
                 latest = self.owner.request("status", attempt.task, attempt.attempt)
                 if latest["error"]:
                     raise RuntimeError(latest["error"])
@@ -387,15 +509,25 @@ class BtEngine(QObject):
             failure = str(error)
         finally:
             if added:
-                try:
-                    stopped = self.owner.stop_converged(attempt.task, attempt.attempt)
-                    if stopped.get("error"):
-                        failure = stopped["error"]
-                    elif not stopped["resume_saved"]:
-                        failure = "BT 检查点保存失败；内容保留，恢复时将重新校验"
-                except Exception:
-                    self.owner.close()
-                    failure = "BT 宿主停止确认失败，已关闭；任务待恢复"
+                while True:
+                    attempt.retry_stop.clear()
+                    try:
+                        stopped = self.owner.stop_converged(attempt.task, attempt.attempt)
+                        if stopped.get("error"):
+                            failure = stopped["error"]
+                        elif not stopped["resume_saved"]:
+                            failure = "BT 检查点保存失败；内容保留，恢复时将重新校验"
+                        break
+                    except BtStopUncertain:
+                        self.emit_event(attempt, "stop_uncertain", {})
+                        while not self.closed.is_set() and not attempt.retry_stop.wait(.25):
+                            pass
+                        if self.closed.is_set():
+                            return
+                    except Exception:
+                        self.owner.close()
+                        failure = "BT 宿主停止确认失败，已关闭；任务待恢复"
+                        break
             self.emit_event(attempt, "stopped", {"finished": finished and not failure, "error": failure,
                             "latest": latest, "stop": stopped})
 
@@ -427,6 +559,11 @@ class BtEngine(QObject):
             self._message = failure or "BT 网络已应用；旧任务需要在详情中明确确认新 profile"
             self.stateChanged.emit()
             return
+        if kind == "preview_stop_uncertain":
+            if token == self.preview_generation:
+                self._message = "元数据停止未确认；读取额度保留，请再次取消重试；活动 BT 不受影响"
+                self.stateChanged.emit()
+            return
         if kind == "preview":
             if token != self.preview_generation:
                 return
@@ -447,9 +584,13 @@ class BtEngine(QObject):
                 except Exception as error:
                     self._message = str(error)
             self.stateChanged.emit()
+            self.metadataFinished.emit(deepcopy(self.preview), "" if self.preview is not None else self._message)
             return
         if kind == "created":
             self.creating = False
+            if token != self.preview_generation or self.preview_cancel.is_set():
+                self.stateChanged.emit()
+                return
             try:
                 if value.get("error"):
                     raise ValueError(value["error"])
@@ -472,6 +613,18 @@ class BtEngine(QObject):
                 if record["attempt"] == attempt.attempt:
                     record.update(bound=True, bound_at=value["bound_at"])
             self.queue.update_bt(attempt.task, bt)
+        elif kind == "tracker_applied":
+            config = configuration(bt)
+            if value.get("applied") and value.get("revision") == config["revision"]:
+                config["applied_revision"] = config["revision"]
+                bt["trackers"] = config
+                self.queue.update_bt(attempt.task, bt)
+        elif kind == "tracker_error":
+            if value["revision"] == configuration(bt)["revision"]:
+                self._message = "Tracker 宿主操作未确认；配置保留，恢复时应用"
+                self.stateChanged.emit()
+        elif kind == "stop_uncertain":
+            self.queue.hold_bt_stop(attempt.task)
         elif kind == "progress":
             if attempt.stop.is_set():
                 return
@@ -482,9 +635,14 @@ class BtEngine(QObject):
             bt.update(network_status=value.get("network_status", {}), peer_sources=value.get("peer_sources", {}),
                       protocol_download=value.get("protocol_download", 0), host_version=HOST_VERSION,
                       tracker_state=value.get("tracker_state", "idle"))
+            config = configuration(bt) if "trackers" in bt else value.get("tracker_config")
+            if config is not None and value.get("tracker_revision") == config["revision"]:
+                config["applied_revision"] = config["revision"]
+                bt.update(trackers=config, tracker_status=value.get("trackers", []))
             self._network_status = dict(value.get("network_status", {}))
             self.stateChanged.emit()
             self.queue.update_bt(attempt.task, bt, phase=value["phase"])
+            self.queue.observe_bt(attempt.task, attempt.attempt, self._profile["generation"], value)
             self.queue.update_progress(attempt.task, downloaded_bytes=value["downloaded"],
                 total_bytes=value["total"], speed=value["download_rate"],
                 progress=100 * value["downloaded"] / value["total"] if value["total"] else 0)
