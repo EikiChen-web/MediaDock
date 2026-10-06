@@ -4,6 +4,38 @@ import time
 import pytest
 
 from mediadock.bt_host import Host, raw_paths
+from mediadock.core.bt_network import default_profile
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_stop_freezes_final_traffic_before_save_or_removal(preview):
+    calls = []
+    host = Host.__new__(Host)
+    host.pending = {"abc": {"stage": "pause"}}
+    def snapshot():
+        calls.append("snapshot")
+        return SimpleNamespace(total_download=8192, total_upload=3072,
+            total_payload_download=4096, total_payload_upload=2048)
+    handle = SimpleNamespace(status=snapshot, save_resume_data=lambda flags: calls.append("save"))
+    host.lt = SimpleNamespace(save_resume_flags_t=SimpleNamespace(flush_disk_cache=1, save_info_dict=2))
+    host.session = SimpleNamespace(remove_torrent=lambda value: calls.append("remove"))
+    host.after_pause("abc", {"preview": preview, "handle": handle})
+    assert calls == ["snapshot", "remove" if preview else "save"]
+    assert host.pending["abc"]["traffic"] == {"download": 8192, "upload": 3072,
+        "payload_download": 4096, "payload_upload": 2048}
+
+
+@pytest.mark.parametrize("private", [0, 1])
+def test_torrent_nodes_are_rejected_before_native_info_or_add(private):
+    calls = []
+    value = {b"nodes": [[b"private-node.example.invalid", 6881]],
+             b"info": {b"name": b"fixture", b"private": private}}
+    host = Host.__new__(Host)
+    host.lt = SimpleNamespace(bdecode=lambda data: value, torrent_info=lambda data: calls.append(data))
+    with pytest.raises(ValueError, match="内置 DHT nodes"):
+        host.load_info(b"original-torrent-bytes")
+    assert calls == []
+    assert value[b"info"][b"private"] == private
 
 
 @pytest.mark.parametrize("paths", [(b"A", b"a"), ("é".encode(), "e\u0301".encode())])
@@ -44,14 +76,15 @@ def test_checkpoint_replace_failure_retains_prior_and_other_task(tmp_path, monke
     class Handle:
         pass
     handle = Handle()
-    prior = tmp_path / "resume"
-    prior.mkdir()
+    prior = tmp_path / "resume" / ("0" * 32) / ("0" * 32)
+    prior.mkdir(parents=True)
     path = prior / "abc.resume"
     path.write_bytes(b"previous-valid-checkpoint")
     (prior / "abc.1.tmp").write_bytes(b"interrupted-old-save")
     removed = []
     host = Host.__new__(Host)
     host.root = tmp_path
+    host.profile = default_profile()
     host.entries = {"abc": {"handle": handle, "saved": False, "error": "", "preview": False},
                     "def": {"handle": Handle()}}
     host.pending = {"abc": {"stage": "save", "deadline": time.monotonic() + 20}}

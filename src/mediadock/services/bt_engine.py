@@ -8,11 +8,14 @@ from threading import Event, Thread
 import time
 from uuid import uuid4
 
-from PySide6.QtCore import QObject, Property, Signal, Slot, Qt
+from PySide6.QtCore import QObject, Property, Signal, Slot, Qt, QTimer
 from PySide6.QtWidgets import QFileDialog
 
 from mediadock.core.bt_transfer import assert_unique, make_bt_task, priorities
+from mediadock.core.bt_network import default_profile, new_profile, task_profile, validate_profile, HOST_VERSION
+from mediadock.core.bt_component import verify_component
 from mediadock.services.bt_process import BtProcess
+from mediadock.services.task_queue import TERMINAL_STATUSES
 from mediadock.ui.bt_file_model import BtFileModel
 
 
@@ -30,7 +33,7 @@ def metadata_timeout_code(snapshot):
 
 
 METADATA_MESSAGES = {
-    "metadata_unavailable": "已连接节点，但对方未提供元数据；请确认资源支持磁力元数据交换",
+    "metadata_unavailable": "已连接节点，但对方未提供元数据；private 资源请使用原始 .torrent，不能从 info-hash 判断 private 属性",
     "peer_connect_failed": "无法连接提供元数据的节点",
     "tracker_unavailable": "Tracker 不可用，尚未找到元数据节点",
     "no_peer_found": "尚未找到可用元数据节点",
@@ -52,9 +55,22 @@ class BtEngine(QObject):
     eventReady = Signal(object, str, object)
     toastRequested = Signal(str)
 
-    def __init__(self, command, root, parent=None, *, source_root=None):
+    def __init__(self, command, root, parent=None, *, source_root=None, profile=None, save_profile=None, component_directory=None):
         super().__init__(parent)
-        self.owner = BtProcess(command, root, source_root=source_root)
+        self._command, self._root, self._source_root = list(command), root, source_root
+        self._component_directory = component_directory
+        self._component_status = {"state": "checking" if component_directory else "development",
+            "source": "bundled" if component_directory else "development",
+            "host_version": HOST_VERSION, "libtorrent": "2.1.1.0", "online_update": False}
+        self._component_thread = None
+        self._profile = validate_profile(profile) if profile is not None else default_profile()
+        self._save_profile = save_profile or (lambda value: None)
+        self._switching = False
+        self._switch_thread = None
+        self._next_profile = None
+        self._network_status = {}
+        self.owner = BtProcess(command, root, source_root=source_root, component_directory=component_directory)
+        self._owners = [self.owner]
         self.queue = None
         self.attempts = {}
         self.closed = Event()
@@ -64,19 +80,112 @@ class BtEngine(QObject):
         self.preview_active = False
         self.creating = False
         self.preview = None
-        self.network = "loopback"
+        self.network = self._profile["mode"]
         self._message = "请选择本地 torrent 或粘贴磁力链接"
         self._preview_diagnostics = {"error_code": ""}
         self.files = BtFileModel(self)
         self.files.selectionChanged.connect(self.stateChanged.emit)
         self.blocked = lambda: False
         self.eventReady.connect(self._apply, Qt.ConnectionType.QueuedConnection)
-        closed, owner, cancel = self.closed, self.owner, self.preview_cancel
+        self._switch_timer = QTimer(self)
+        self._switch_timer.setInterval(50)
+        self._switch_timer.timeout.connect(self._await_switch)
+        closed, owners = self.closed, self._owners
         def destroyed(*_):
             closed.set()
-            cancel.set()
-            Thread(target=owner.close, daemon=True, name="bt-destroyed-owner").start()
+            def close_owners():
+                for owner in owners:
+                    owner.close()
+            Thread(target=close_owners, daemon=True, name="bt-destroyed-owner").start()
         self.destroyed.connect(destroyed)
+        if component_directory:
+            def verify():
+                state = "available"
+                try:
+                    verify_component(component_directory)
+                except Exception:
+                    state = "unavailable"
+                self.emit_event(None, "component", state)
+            self._component_thread = Thread(target=verify, daemon=True, name="bt-component-verify")
+            self._component_thread.start()
+
+    @Property("QVariantMap", notify=stateChanged)
+    def componentStatus(self):
+        return dict(self._component_status)
+
+    @Property("QVariantMap", notify=stateChanged)
+    def networkProfile(self):
+        return deepcopy(self._profile)
+
+    @Property("QVariantMap", notify=stateChanged)
+    def networkStatus(self):
+        return dict(self._network_status)
+
+    @Property(bool, notify=stateChanged)
+    def switching(self):
+        return self._switching
+
+    @Slot(str, str, int, int, bool, bool, bool, bool, result=bool)
+    def applyNetwork(self, mode, host, port, listen, dht, pex, udp, consent):
+        if self.closed.is_set() or self.blocked() or self.creating or self._switching:
+            return False
+        try:
+            profile = new_profile(mode, consent=consent, proxy_host=host, proxy_port=port,
+                                  listen_port=listen, dht=dht, pex=pex, udp_tracker=udp)
+        except ValueError as error:
+            self._message = str(error)
+            self.stateChanged.emit()
+            return False
+        self._next_profile = profile
+        self._switching = True
+        self.cancelPreview()
+        # Only BT is paused. The queue remains the sole owner of download slots.
+        try:
+            for task in self.queue.tasks if self.queue else []:
+                if "bt" in (task.get("raw_options") or {}) and task["status"] not in TERMINAL_STATUSES:
+                    self.queue.pause(task["id"], schedule=False)
+        except Exception:
+            self._next_profile = None
+            self._switching = False
+            self._message = "BT 暂停未完成；已暂停的任务保持暂停，旧网络未切换"
+            self.stateChanged.emit()
+            return False
+        self._message = "正在保存 BT 并退出旧网络宿主；HTTP / 视频可继续"
+        self._switch_timer.start()
+        self.stateChanged.emit()
+        return True
+
+    def _await_switch(self):
+        if self.closed.is_set() or self.attempts or self.preview_active or self.creating:
+            return
+        self._switch_timer.stop()
+        owner = self.owner
+        profile = deepcopy(self._next_profile)
+        def work():
+            failure = ""
+            try:
+                owner.close()
+                if owner.process and owner.process.poll() is None:
+                    raise RuntimeError()
+            except Exception:
+                failure = "旧 BT 宿主未确认退出；未切换网络"
+            self.emit_event(profile["generation"], "profile", {"profile": profile, "error": failure})
+        self._switch_thread = Thread(target=work, daemon=True, name="bt-profile-switch")
+        self._switch_thread.start()
+
+    @Slot(str, result=bool)
+    def adoptCurrentProfile(self, task_id):
+        if self.closed.is_set() or self.blocked() or self._switching or task_id in self.attempts:
+            return False
+        task = self.queue.get_task(task_id)
+        if not task or "bt" not in (task.get("raw_options") or {}):
+            return False
+        bt = deepcopy(task["raw_options"]["bt"])
+        bt.update(profile=deepcopy(self._profile), network=self._profile["mode"], peers=[], share=False)
+        self.queue.update_bt(task_id, bt)
+        self._message = "已确认任务的新 profile；历史尝试记录保留，恢复时重新校验"
+        self.stateChanged.emit()
+        return True
 
     @Property(QObject, constant=True)
     def fileModel(self):
@@ -88,7 +197,7 @@ class BtEngine(QObject):
 
     @Property(bool, notify=stateChanged)
     def busy(self):
-        return self.preview_active or self.creating
+        return self.preview_active or self.creating or self._switching
 
     @Property("QVariantMap", notify=stateChanged)
     def previewDiagnostics(self):
@@ -109,7 +218,7 @@ class BtEngine(QObject):
 
     @property
     def has_active_processes(self):
-        return bool(self.attempts) or self.preview_active or self.creating
+        return bool(self.attempts) or self.preview_active or self.creating or self._switching
 
     def is_running(self, task_id):
         return str(task_id) in self.attempts
@@ -129,6 +238,10 @@ class BtEngine(QObject):
             self._message = "BT 正在读取/停止，或组件正在更新"
             self.stateChanged.emit()
             return
+        if mode != self._profile["mode"]:
+            self._message = "请先明确应用 BT 网络设置，再读取文件清单"
+            self.stateChanged.emit()
+            return
         self.preview_generation += 1
         generation = self.preview_generation
         self.preview_cancel = Event()
@@ -141,6 +254,7 @@ class BtEngine(QObject):
         self._message = "正在获取元数据；没有节点时可取消"
         self.stateChanged.emit()
         task = str(uuid4())
+        profile = deepcopy(self._profile)
         def work():
             result = None
             failure = ""
@@ -150,7 +264,7 @@ class BtEngine(QObject):
             began = time.monotonic()
             try:
                 self.owner.request("hello")
-                data = {"network": mode, "magnet": source if source.startswith("magnet:") else "",
+                data = {"network": mode, "profile": profile, "magnet": source if source.startswith("magnet:") else "",
                         "path": "" if source.startswith("magnet:") else source}
                 self.owner.add_converged("preview", task, generation, data)
                 added = True
@@ -185,7 +299,8 @@ class BtEngine(QObject):
                     if key in {"created_ms", "connect_peer_ms", "peer_connected_ms", "metadata_received_ms",
                                "peer_error_code", "explicit_peer_count", "tracker_count"}})
                 self.emit_event(generation, "preview", {"value": result, "error": failure,
-                    "cancelled": cancel.is_set(), "diagnostics": diagnostics})
+                    "cancelled": cancel.is_set(), "diagnostics": diagnostics,
+                    "network_status": snapshot.get("network_status", {})})
         self.preview_thread = Thread(target=work, daemon=True, name="bt-metadata")
         self.preview_thread.start()
 
@@ -223,12 +338,16 @@ class BtEngine(QObject):
         return True
 
     def start_task(self, task):
-        if self.closed.is_set() or self.blocked() or task["id"] in self.attempts:
+        if self.closed.is_set() or self.blocked() or self._switching or task["id"] in self.attempts:
             raise ValueError("BT 暂不能启动")
         bt = deepcopy(task["raw_options"]["bt"])
+        if task_profile(bt) != self._profile:
+            raise ValueError("BT 任务 profile 与当前网络不一致；请在详情明确确认后重试")
         assert_unique(bt["hashes"], self.queue.tasks, task["id"])
         bt["attempt"] = int(bt.get("attempt", 0)) + 1
         bt["phase"] = "checking"
+        bt.setdefault("network_history", []).append({"attempt": bt["attempt"],
+            "profile": deepcopy(self._profile), "requested_at": time.time(), "bound": False})
         self.queue.update_bt(task["id"], bt, phase="checking")
         attempt = BtAttempt(task["id"], bt["attempt"], bt)
         self.attempts[task["id"]] = attempt
@@ -253,8 +372,9 @@ class BtEngine(QObject):
         try:
             self.owner.request("hello")
             self.owner.add_converged("add", attempt.task, attempt.attempt,
-                                    {"bt": attempt.bt, "network": attempt.bt["network"]})
+                                    {"bt": attempt.bt, "network": attempt.bt["network"], "profile": task_profile(attempt.bt)})
             added = True
+            self.emit_event(attempt, "network_bound", {"bound_at": time.time()})
             while not attempt.stop.wait(.25) and not self.closed.is_set():
                 latest = self.owner.request("status", attempt.task, attempt.attempt)
                 if latest["error"]:
@@ -283,11 +403,36 @@ class BtEngine(QObject):
     def _apply(self, token, kind, value):
         if self.closed.is_set():
             return
+        if kind == "component":
+            self._component_status["state"] = value
+            self.stateChanged.emit()
+            return
+        if kind == "profile":
+            if not self._next_profile or token != self._next_profile["generation"]:
+                return
+            failure = value["error"]
+            if not failure:
+                try:
+                    self._save_profile(value["profile"])
+                    self._profile = deepcopy(value["profile"])
+                    self.network = self._profile["mode"]
+                    self.owner = BtProcess(self._command, self._root, source_root=self._source_root,
+                                           component_directory=self._component_directory)
+                    self._owners.append(self.owner)
+                    self._network_status = {}
+                except Exception:
+                    failure = "BT 网络设置未能保存；未启用新网络，请重启后确认"
+            self._next_profile = None
+            self._switching = False
+            self._message = failure or "BT 网络已应用；旧任务需要在详情中明确确认新 profile"
+            self.stateChanged.emit()
+            return
         if kind == "preview":
             if token != self.preview_generation:
                 return
             self.preview_active = False
             self._preview_diagnostics = dict(value.get("diagnostics", {}))
+            self._network_status = dict(value.get("network_status", {}))
             if value["cancelled"] or self.preview_cancel.is_set():
                 self._preview_diagnostics["error_code"] = "cancelled"
                 self._message = "已取消"
@@ -322,13 +467,23 @@ class BtEngine(QObject):
         if task is None:
             return
         bt = deepcopy(task["raw_options"]["bt"])
-        if kind == "progress":
+        if kind == "network_bound":
+            for record in bt.get("network_history", []):
+                if record["attempt"] == attempt.attempt:
+                    record.update(bound=True, bound_at=value["bound_at"])
+            self.queue.update_bt(attempt.task, bt)
+        elif kind == "progress":
             if attempt.stop.is_set():
                 return
             bt.update(phase=value["phase"], upload_rate=value["upload_rate"],
                       uploaded=value["uploaded"], connected_peers=value["peers"], connected_seeds=value["connected_seeds"],
                       full_seed=value["full_seed"], file_progress=value["file_progress"],
                       resume_state=value["resume_state"], tracker_error=value["tracker_error"])
+            bt.update(network_status=value.get("network_status", {}), peer_sources=value.get("peer_sources", {}),
+                      protocol_download=value.get("protocol_download", 0), host_version=HOST_VERSION,
+                      tracker_state=value.get("tracker_state", "idle"))
+            self._network_status = dict(value.get("network_status", {}))
+            self.stateChanged.emit()
             self.queue.update_bt(attempt.task, bt, phase=value["phase"])
             self.queue.update_progress(attempt.task, downloaded_bytes=value["downloaded"],
                 total_bytes=value["total"], speed=value["download_rate"],
@@ -362,11 +517,13 @@ class BtEngine(QObject):
         if self.closed.is_set():
             return
         self.closed.set()
+        self._switch_timer.stop()
         self.preview_cancel.set()
         for attempt in self.attempts.values():
             attempt.stop.set()
         deadline = time.monotonic() + 15
-        for thread in [self.preview_thread, *(a.thread for a in self.attempts.values())]:
+        for thread in [self.preview_thread, self._switch_thread, self._component_thread, *(a.thread for a in self.attempts.values())]:
             if thread is not None:
                 thread.join(timeout=max(0, deadline - time.monotonic()))
-        self.owner.close()
+        for owner in self._owners:
+            owner.close()

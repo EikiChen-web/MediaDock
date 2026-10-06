@@ -16,6 +16,7 @@ Dialog {
     background: Rectangle { color: root.theme.surface; border.color: root.theme.border; radius: 12 }
     onClosed: controller.cancelPreview()
     onOpened: { if (!directory.text) directory.text = backend.currentDownloadDirectory }
+    BtNetworkDialog { id: networkDialog; parent: root.parent; theme: root.theme; controller: root.controller }
     contentItem: ColumnLayout {
         spacing: 8
         Text { text: "BT 下载期间也可能上传分片；默认所选内容完成后停止分享。"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
@@ -23,10 +24,12 @@ Dialog {
             TextField { id: source; objectName: "btSource"; placeholderText: "本地 .torrent 路径或 magnet:?…"; Layout.fillWidth: true; enabled: !root.controller.busy; onTextChanged: { if (root.controller && root.controller.ready) root.controller.cancelPreview() } }
             PrimaryButton { theme: root.theme; compact: true; text: "打开 torrent"; enabled: !root.controller.busy; onClicked: { var path = root.controller.chooseTorrent(); if (path) source.text = path } }
         }
-        ThemedComboBox { id: network; objectName: "btNetwork"; theme: root.theme; Layout.fillWidth: true; enabled: !root.controller.busy; model: ["本机演示（仅 loopback）", "我明确选择 BT 直连（可能向公网上传）"]; onCurrentIndexChanged: { if (root.controller && root.controller.ready) root.controller.cancelPreview() } }
-        Text { text: "HTTP 代理设置不适用于 BT。BT 代理、DHT、PEX、局域网发现和 web seeds 未启用；不提供匿名性保证。"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
         RowLayout {
-            PrimaryButton { objectName: "btReadMetadata"; theme: root.theme; text: "读取文件清单"; enabled: source.text.length > 0 && !root.controller.busy; onClicked: root.controller.readSource(source.text, network.currentIndex === 0 ? "loopback" : "direct") }
+            Text { text: "活动 BT profile：" + root.controller.networkProfile.mode; color: root.theme.text; Layout.fillWidth: true }
+            PrimaryButton { objectName: "btNetworkSettings"; theme: root.theme; text: "BT 网络设置"; enabled: !root.controller.busy; onClicked: networkDialog.open() }
+        }
+        RowLayout {
+            PrimaryButton { objectName: "btReadMetadata"; theme: root.theme; text: "读取文件清单"; enabled: source.text.length > 0 && !root.controller.busy; onClicked: root.controller.readSource(source.text, root.controller.networkProfile.mode) }
             PrimaryButton { theme: root.theme; text: "取消读取"; enabled: root.controller.busy; onClicked: root.controller.cancelPreview() }
             BusyIndicator { running: root.controller.busy; visible: running; Layout.preferredHeight: 28; Layout.preferredWidth: 28 }
         }

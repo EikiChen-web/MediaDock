@@ -2,6 +2,7 @@ import pytest
 from io import BytesIO
 from types import SimpleNamespace
 from mediadock.services.bt_process import BtProcess
+from mediadock.core.bt_network import PROTOCOL, HOST_VERSION
 
 
 @pytest.mark.parametrize("reason", ["running", "pipe_protocol_error", "normal_close", "bounded_shutdown"])
@@ -26,6 +27,29 @@ def test_diagnostics_observe_exit_before_reader_finishes(tmp_path):
     assert owner.diagnostics()["exit_code"] == 9
 
 
+@pytest.mark.parametrize("field", ["protocol", "version", "host_version", "pid"])
+def test_incompatible_handshake_stops_before_any_network_command(tmp_path, field):
+    import json
+    owner = BtProcess([], tmp_path)
+    owner.process = SimpleNamespace(pid=123)
+    owner.start = lambda: None
+    commands = []
+    closed = []
+    owner.close = lambda: closed.append(True)
+    hello = {"protocol": PROTOCOL, "version": "2.1.1.0", "host_version": HOST_VERSION, "pid": 123}
+    hello[field] = "incompatible"
+    def put(encoded, timeout):
+        payload = json.loads(encoded)
+        commands.append(payload["op"])
+        future, _, _ = owner.pending[payload["request"]]
+        future.set_result({"ok": True, "value": hello})
+    owner.outgoing = SimpleNamespace(put=put)
+    with pytest.raises(RuntimeError, match="不兼容"):
+        owner.request("preview", "abc", 1, {"network": "direct"})
+    assert commands == ["hello"] and closed == [True]
+    assert owner.handshake is None and owner.pending == {}
+
+
 def test_uncertain_add_queries_same_identity_without_second_add(tmp_path):
     owner = BtProcess([], tmp_path)
     calls = []
@@ -38,6 +62,19 @@ def test_uncertain_add_queries_same_identity_without_second_add(tmp_path):
     assert owner.add_converged("add", "abc", 3, {}) == {"added": True}
     assert calls == ["add", "inspect"]
     assert not owner.closed
+
+
+@pytest.mark.parametrize("pid", [None, True, -1, 0, "123", 124])
+def test_packaged_handshake_never_accepts_other_pid(tmp_path, pid):
+    owner = BtProcess([], tmp_path, component_directory=tmp_path)
+    owner.process = SimpleNamespace(pid=123)
+    assert not owner._matches_host_pid(pid)
+
+
+def test_development_pid_requires_owned_job(tmp_path):
+    owner = BtProcess([], tmp_path, source_root=tmp_path)
+    owner.process = SimpleNamespace(pid=123)
+    assert not owner._matches_host_pid(124)
 
 
 def test_uncertain_add_unreachable_host_is_closed_before_slot_release(tmp_path):

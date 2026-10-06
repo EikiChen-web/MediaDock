@@ -62,6 +62,7 @@ from mediadock.services.download_engine_router import DownloadEngineRouter
 from mediadock.services.aria2_engine import Aria2Engine
 from mediadock.services.bt_engine import BtEngine
 from mediadock.core.bt_transfer import is_bt_task
+from mediadock.core.bt_network import default_profile, validate_profile, HOST_VERSION
 from mediadock.ui.bt_file_model import BtFileModel
 from mediadock.core.file_transfer import NAMESPACE, is_file_task, make_file_task, suggested_filename, assert_target_available, validate_http_proxy
 from mediadock.services.log_service import LogBuffer
@@ -279,14 +280,22 @@ class AppBackend(QObject):
         self._file_tool_status = {"available": aria2_tool is not None, "version": "等待检测",
                                   "source": aria2_tool.source.value if aria2_tool else "",
                                   "path": aria2_tool.path if aria2_tool else ""}
-        bt_host = os.environ.get("MEDIADOCK_BT_HOST", "")
+        bt_host = os.environ.get("MEDIADOCK_BT_HOST", "") if "__compiled__" not in globals() else ""
         bt_python = os.environ.get("MEDIADOCK_BT_PYTHON", "") if "__compiled__" not in globals() else ""
-        bt_command = [bt_host or str(Path(QCoreApplication.applicationDirPath()) / "tools/bt/BtEngineHost.exe")]
+        bt_component = application_dir / "tools" / "bt_host"
+        bt_command = [bt_host or str(bt_component / "BtEngineHost.exe")]
         bt_source = None
         if bt_python:
             bt_command = [bt_python, "-B", "-m", "mediadock.bt_host"]
             bt_source = Path(__file__).resolve().parents[2]
-        self._bt_engine = BtEngine(bt_command, self._data_dir, self, source_root=bt_source)
+        try:
+            bt_profile = validate_profile(self._settings_service.get("bt_profile", default_profile()))
+        except ValueError:
+            bt_profile = default_profile()
+        self._bt_engine = BtEngine(bt_command, self._data_dir, self, source_root=bt_source,
+            profile=bt_profile, save_profile=lambda value: self._settings_service.set("bt_profile", value, save=True),
+            component_directory=None if bt_host or bt_python else bt_component)
+        self._bt_engine.stateChanged.connect(self.stateChanged.emit)
         self._bt_engine.blocked = lambda: self._exit_prepared or (hasattr(self, "_tool_updates") and self._tool_updates.updating)
         self._bt_engine.toastRequested.connect(lambda message: self.toastRequested.emit(message, "info"))
         self._bt_details_id = ""
@@ -609,13 +618,23 @@ class AppBackend(QObject):
                 "phase": bt.get("phase", "paused"), "version": "2.1.1.0",
                 "uploaded": bt.get("uploaded", 0), "resume": bt.get("resume_state", "未运行"),
                 "tracker_error": bt.get("tracker_error", 0), "network": bt["network"],
-                "full_seed": bt.get("full_seed", False)}
+                "tracker_state": bt.get("tracker_state", "idle"),
+                "download_limit": bt.get("download_limit", 0), "upload_limit": bt.get("upload_limit", 0),
+                "full_seed": bt.get("full_seed", False), "private": bt.get("private", False),
+                "host_version": bt.get("host_version", HOST_VERSION), "profile": bt.get("profile", {}),
+                "connected_downloaders": max(0, bt.get("connected_peers", 0) - bt.get("connected_seeds", 0)),
+                "connected_seeds": bt.get("connected_seeds", 0), "network_status": bt.get("network_status", {}),
+                "can_adopt": not self._bt_engine.is_running(task["id"]) and not self._bt_engine.switching,
+                "profile_matches": bt.get("profile", {}) == self._bt_engine.networkProfile}
 
     @Slot()
     def copyBtDiagnostics(self):
         details = self.btDetails
         safe = {key: details.get(key) for key in ("phase", "version", "resume", "tracker_error", "network", "full_seed")}
         safe["host"] = self._bt_engine.owner.diagnostics()
+        profile = details.get("profile", {})
+        safe["profile"] = {key: profile.get(key) for key in ("id", "generation", "mode")}
+        safe["host_version"] = details.get("host_version")
         QGuiApplication.clipboard().setText(json.dumps(safe, ensure_ascii=False, indent=2))
 
     @Slot(str)

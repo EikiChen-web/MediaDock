@@ -242,6 +242,7 @@ Dialog {
                 ToolUpdatesPage {
                     theme: root.theme
                     service: root.backend.toolUpdateService
+                    btComponent: root.backend.btController.componentStatus
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.minimumWidth: 0

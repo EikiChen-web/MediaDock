@@ -2,6 +2,7 @@ import pytest
 from types import SimpleNamespace
 import time
 from mediadock.bt_host import Host
+from mediadock.core.bt_network import default_profile
 from mediadock.services.bt_engine import metadata_timeout_code
 from mediadock.ui.task_model import TaskListModel
 from mediadock.core.bt_transfer import make_bt_task
@@ -16,8 +17,8 @@ def test_metadata_visible_before_queued_alert_still_returns_observed_alert_time(
         def __init__(self, handle):
             self.handle = handle
     status = SimpleNamespace(download_payload_rate=0,upload_payload_rate=0,all_time_upload=0,
-        total_payload_download=0,num_peers=1,num_seeds=1,is_seeding=False,paused=False)
-    handle = SimpleNamespace(status=lambda:status, file_progress=lambda flag:[])
+        total_payload_download=0,total_download=100,num_peers=1,num_seeds=1,is_seeding=False,paused=False)
+    handle = SimpleNamespace(status=lambda:status, file_progress=lambda flag:[], get_peer_info=lambda:[])
     queued = [Metadata(handle)]
     def alerts():
         result = queued[:]
@@ -25,11 +26,15 @@ def test_metadata_visible_before_queued_alert_still_returns_observed_alert_time(
         return result
     host = Host.__new__(Host)
     host.generation = 'session'
+    host.profile = default_profile()
+    host.network_status = {"bound_port": 0, "listen_error": 0, "dht_bootstrap": False}
     host.pending = {}
-    host.session = SimpleNamespace(pop_alerts=alerts)
+    host.session = SimpleNamespace(pop_alerts=alerts, listen_port=lambda:1234,
+        status=lambda:SimpleNamespace(dht_nodes=0))
     names = ['peer_connect_alert','peer_error_alert','peer_disconnected_alert','torrent_checked_alert',
         'file_prio_alert','torrent_paused_alert','torrent_resumed_alert','save_resume_data_alert',
-        'save_resume_data_failed_alert','torrent_removed_alert','file_error_alert','torrent_error_alert','tracker_error_alert']
+        'save_resume_data_failed_alert','torrent_removed_alert','file_error_alert','torrent_error_alert','tracker_error_alert',
+        'tracker_announce_alert','tracker_reply_alert']
     host.lt = SimpleNamespace(**{name:Other for name in names}, metadata_received_alert=Metadata,
                               file_progress_flags_t=SimpleNamespace(piece_granularity=0))
     host.entries = {'abc':{'handle':handle,'attempt':1,'preview':True,'bt':None,'phase':'metadata',

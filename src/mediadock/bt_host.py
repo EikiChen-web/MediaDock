@@ -18,9 +18,15 @@ import threading
 import time
 from uuid import uuid4
 
+from mediadock.core.bt_errors import BtInputError
+
 from mediadock.core.bt_transfer import (
     MAX_METADATA, hashes, local_directory, no_reparse, overlaps, priorities,
-    safe_relative, validate_files, validate_network, verify_root,
+    safe_relative, validate_files, verify_root,
+)
+from mediadock.core.bt_network import (
+    PROTOCOL, HOST_VERSION, default_profile, validate_profile, validate_sources,
+    session_settings, task_profile,
 )
 
 MAX_FRAME = 4 * 1024 * 1024
@@ -29,6 +35,10 @@ MAX_FRAME = 4 * 1024 * 1024
 def raw_paths(lt, data):
     """Inspect original fields with the library decoder before path sanitization."""
     value = lt.bdecode(data)
+    # torrent_info retains top-level nodes independently of add_torrent_params;
+    # libtorrent may resolve them locally even when DHT is disabled.
+    if b"nodes" in value:
+        raise BtInputError("本版不接受 torrent 内置 DHT nodes；仅使用固定 bootstrap")
     info = value[b"info"]
     name = info.get(b"name.utf-8", info.get(b"name", b"" )).decode("utf-8", "strict")
     safe_relative(name)
@@ -37,13 +47,13 @@ def raw_paths(lt, data):
         relative = safe_relative("/".join(p.decode("utf-8", "strict") for p in entry.get(b"path.utf-8", entry[b"path"])))
         original.append({"index": len(original), "path": relative, "size": entry[b"length"]})
         if b"l" in entry.get(b"attr", b""):
-            raise ValueError("不支持 BT 符号链接")
+            raise BtInputError("不支持 BT 符号链接")
     if original:
         validate_files(original)
     leaves = []
     def tree(node, parts):
         if len(parts) > 32:
-            raise ValueError("BT 目录层级超限")
+            raise BtInputError("BT 目录层级超限")
         for key, child in node.items():
             if key:
                 component = key.decode("utf-8", "strict")
@@ -51,7 +61,7 @@ def raw_paths(lt, data):
                 tree(child, [*parts, component])
             else:
                 if b"l" in child.get(b"attr", b""):
-                    raise ValueError("不支持 BT 符号链接")
+                    raise BtInputError("不支持 BT 符号链接")
                 leaves.append({"index": len(leaves), "path": "/".join(parts), "size": child[b"length"]})
     tree(info.get(b"file tree", {}), [])
     if leaves:
@@ -68,6 +78,8 @@ class Host:
         self.generation = generation
         self.session = None
         self.network = None
+        self.profile = None
+        self.network_status = {"bound_port": 0, "listen_error": 0, "dht_bootstrap": False}
         self.entries = {}
         self.pending = {}
         self.stopped = {}
@@ -93,36 +105,41 @@ class Host:
         sys.stdout.buffer.write(encoded)
         sys.stdout.buffer.flush()
 
-    def ensure_session(self, mode):
-        validate_network(mode)
-        if self.session is not None and self.network != mode:
-            if self.entries:
-                raise ValueError("请先停止其他 BT 任务，再切换本机/直连模式")
-            self.session.pause()
-            self.session = None
+    def ensure_session(self, profile):
+        profile = validate_profile(profile)
+        mode = profile["mode"]
+        if self.session is not None and self.profile != profile:
+            raise BtInputError("BT profile 不匹配；必须先退出旧宿主再切换")
         if self.session is None:
             lt = self.lt
-            settings = {"listen_interfaces": "127.0.0.1:0" if mode == "loopback" else "0.0.0.0:0",
-                "enable_dht": False, "enable_lsd": False, "enable_upnp": False,
-                "enable_natpmp": False, "dht_bootstrap_nodes": "",
-                "enable_incoming_utp": False, "enable_outgoing_utp": False,
-                "allow_multiple_connections_per_ip": mode == "loopback",
-                "close_redundant_connections": False, "max_metadata_size": MAX_METADATA,
-                "connections_limit": 80, "alert_queue_size": 2000,
+            settings = {**session_settings(profile), "max_metadata_size": MAX_METADATA,
                 "alert_mask": int(lt.alert.category_t.error_notification | lt.alert.category_t.status_notification
                                   | lt.alert.category_t.storage_notification | lt.alert.category_t.peer_notification
-                                  | lt.alert.category_t.connect_notification)}
-            if mode == "loopback":
-                settings["outgoing_interfaces"] = "127.0.0.1"
+                                  | lt.alert.category_t.connect_notification | lt.alert.category_t.tracker_notification
+                                  | lt.alert.category_t.dht_notification)}
             self.session = lt.session(settings, flags=0)
             self.session.add_extension("ut_metadata")
+            if profile["pex"]:
+                self.session.add_extension("ut_pex")
+            f = lt.ip_filter()
+            f.add_rule("::", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 1)
+            f.add_rule("0.0.0.0", "0.255.255.255", 1)
+            f.add_rule("169.254.0.0", "169.254.255.255", 1)
+            f.add_rule("224.0.0.0", "255.255.255.255", 1)
             if mode == "loopback":
-                f = lt.ip_filter()
                 f.add_rule("0.0.0.0", "255.255.255.255", 1)
-                f.add_rule("::", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 1)
                 f.add_rule("127.0.0.1", "127.0.0.1", 0)
-                self.session.set_ip_filter(f)
+            self.session.set_ip_filter(f)
             self.network = mode
+            self.profile = profile
+
+    def resume_path(self, task):
+        # Checkpoints never import peer/DNS discovery state from another profile.
+        profile = self.profile or default_profile()
+        directory = self.root / "resume" / profile["id"] / profile["generation"]
+        no_reparse(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory / (task + ".resume")
 
     def identity(self, info):
         value = info.info_hashes()
@@ -137,14 +154,14 @@ class Host:
                 for i in range(fs.num_files())]
         validate_files(rows)
         if info.web_seeds():
-            raise ValueError("原型禁用 web seeds")
+            raise BtInputError("原型禁用 web seeds")
         identities = self.identity(info)
         return {"name": info.name()[:512], "hashes": identities, "files": rows,
                 "private": bool(info.priv()), "version": self.lt.__version__}
 
     def load_info(self, data):
         if len(data) > MAX_METADATA:
-            raise ValueError("BT 元数据超限")
+            raise BtInputError("BT 元数据超限")
         raw_paths(self.lt, data)
         info = self.lt.torrent_info(data)
         self.describe(info)
@@ -159,11 +176,12 @@ class Host:
         result = self.describe(info)
         for other in self.entries.values():
             if other is not entry and other.get("metadata") and overlaps(result["hashes"], other["metadata"]["hashes"]):
-                raise ValueError("BT 内容身份别名冲突")
+                raise BtInputError("BT 内容身份别名冲突")
         # Never persist an arbitrary magnet or pass it to another downloader.
         params = self.lt.add_torrent_params()
         params.ti = info
         params.trackers = entry["trackers"]
+        params.tracker_tiers = entry.get("tracker_tiers", [0] * len(params.trackers))
         blob = self.lt.bencode(self.lt.write_torrent_file(params, self.lt.write_flags.allow_missing_piece_layer))
         self.load_info(blob)
         key = hashlib.sha256(blob).hexdigest()
@@ -173,60 +191,79 @@ class Host:
             with path.open("xb") as output:
                 output.write(blob)
         elif hashlib.sha256(path.read_bytes()).hexdigest() != key:
-            raise ValueError("BT 缓存身份错误")
-        result.update(metadata_key=key, peers=entry["peers"])
+            raise BtInputError("BT 缓存身份错误")
+        result.update(metadata_key=key, peers=[] if info.priv() else entry["peers"], profile=self.profile)
         entry["metadata"] = result
         entry["hashes"] = result["hashes"]
         return result
 
-    def restricted(self, params, mode, info=None):
+    def restricted(self, params, profile, info=None, peers=()):
         lt = self.lt
         trackers = [t.url for t in info.trackers()] if info else list(params.trackers)
-        validate_network(mode, trackers=trackers)
-        params.trackers = trackers
+        tiers = [t.tier for t in info.trackers()] if info else list(params.tracker_tiers)
+        _, allowed = validate_sources(profile, trackers=trackers, explicit_peers=bool(peers) and not (info and info.priv()))
+        params.trackers = allowed
+        params.tracker_tiers = [tiers[i] if i < len(tiers) else 0 for i,t in enumerate(trackers) if t in allowed]
         params.url_seeds = []
         params.http_seeds = []
         params.flags = (lt.torrent_flags.paused | lt.torrent_flags.upload_mode
                         | lt.torrent_flags.default_dont_download | lt.torrent_flags.apply_ip_filter
                         | lt.torrent_flags.override_trackers | lt.torrent_flags.override_web_seeds
                         | lt.torrent_flags.duplicate_is_error)
+        params.flags |= lt.torrent_flags.disable_lsd
+        if not profile["dht"] or (info and info.priv()):
+            params.flags |= lt.torrent_flags.disable_dht
+        if not profile["pex"] or (info and info.priv()):
+            params.flags |= lt.torrent_flags.disable_pex
+        params.peers = []
+        params.banned_peers = []
+        if hasattr(params, "dht_nodes"):
+            params.dht_nodes = []
         return params
 
     def dispatch(self, request):
         if not isinstance(request, dict) or set(request) != {"request", "task", "attempt", "generation", "op", "data"}:
-            raise ValueError("BT 消息字段无效")
+            raise BtInputError("BT 消息字段无效")
         if request["generation"] != self.generation or not re.fullmatch(r"[0-9a-f-]{1,64}", str(request["task"])):
-            raise ValueError("BT 消息代次无效")
+            raise BtInputError("BT 消息代次无效")
         if type(request["attempt"]) is not int or not isinstance(request["data"], dict):
-            raise ValueError("BT 消息类型无效")
+            raise BtInputError("BT 消息类型无效")
         op, task, data = request["op"], request["task"], request["data"]
         if op == "hello":
-            return {"version": self.lt.__version__, "pid": os.getpid()}
+            return {"version": self.lt.__version__, "pid": os.getpid(), "protocol": PROTOCOL, "host_version": HOST_VERSION}
         if op == "close":
             if self.entries:
-                raise ValueError("BT 活动尚未停止")
+                raise BtInputError("BT 活动尚未停止")
             self.closing = True
             return {}
         if op in {"preview", "add"}:
             if task in self.entries:
-                raise ValueError("BT 任务已存在；请查询状态")
-            self.ensure_session(data["network"])
+                raise BtInputError("BT 任务已存在；请查询状态")
+            profile = data.get("profile")
+            if profile is None and data["network"] == "loopback":
+                profile = default_profile()
+            profile = validate_profile(profile)
+            if data["network"] != profile["mode"]:
+                raise BtInputError("BT 网络模式与 profile 不匹配")
+            self.ensure_session(profile)
             lt = self.lt
             if op == "preview":
                 if any(e["preview"] for e in self.entries.values()):
-                    raise ValueError("已有元数据读取请求")
-                peers = validate_network(data["network"], data.get("magnet", ""))
+                    raise BtInputError("已有元数据读取请求")
+                peers, _ = validate_sources(profile, data.get("magnet", ""))
                 if data.get("magnet"):
                     params = lt.parse_magnet_uri(data["magnet"])
                     info = None
                 else:
                     source = no_reparse(data["path"])
                     if source.stat().st_size > MAX_METADATA:
-                        raise ValueError("BT 元数据超限")
+                        raise BtInputError("BT 元数据超限")
                     info = self.load_info(source.read_bytes())
                     params = lt.add_torrent_params()
                     params.ti = info
-                params = self.restricted(params, data["network"], info)
+                params = self.restricted(params, profile, info, peers)
+                if info and info.priv():
+                    peers = []
                 preview_root = self.root / "preview" / task
                 preview_root.mkdir(exist_ok=False)
                 params.save_path = str(preview_root)
@@ -237,33 +274,40 @@ class Host:
             else:
                 bt = data["bt"]
                 if bt["schema"] != 1 or bt["task_id"] != task or bt["network"] != data["network"]:
-                    raise ValueError("BT 持久化身份错误")
+                    raise BtInputError("BT 持久化身份错误")
+                if task_profile(bt) != profile:
+                    raise BtInputError("BT 任务与活动 profile 不匹配")
                 key = bt["metadata_key"]
                 if not re.fullmatch("[0-9a-f]{64}", key):
-                    raise ValueError("BT 元数据键无效")
+                    raise BtInputError("BT 元数据键无效")
                 path = self.root / "metadata" / (key + ".torrent")
                 no_reparse(path)
                 blob = path.read_bytes()
                 if hashlib.sha256(blob).hexdigest() != key:
-                    raise ValueError("BT 元数据摘要错误")
+                    raise BtInputError("BT 元数据摘要错误")
                 info = self.load_info(blob)
                 meta = self.describe(info)
                 if meta["hashes"] != bt["hashes"] or meta["files"] != bt["files"]:
-                    raise ValueError("BT 任务元数据不匹配")
+                    raise BtInputError("BT 任务元数据不匹配")
                 priorities(bt["files"], bt["priorities"])
                 verify_root(bt["root"], task, bt["hashes"], bt["files"])
-                peers = bt.get("peers", [])
-                if any(p[0] != "127.0.0.1" or type(p[1]) is not int or not 0 < p[1] < 65536 for p in peers):
-                    raise ValueError("BT peer 无效")
+                peers = [] if info.priv() else bt.get("peers", [])
+                for peer in peers:
+                    if not isinstance(peer, list) or len(peer) != 2 or type(peer[1]) is not int:
+                        raise BtInputError("BT peer 无效")
+                    validate_sources(profile, "magnet:?x.pe=" + str(peer[0]) + ":" + str(peer[1]))
                 params = lt.add_torrent_params()
                 # Resume bytes are only advisory: actual content is rechecked below.
-                resume_path = self.root / "resume" / (task + ".resume")
+                resume_path = self.resume_path(task)
+                # Phase 2A loopback checkpoints contain no public discovery state.
+                if profile == default_profile() and not resume_path.exists():
+                    resume_path = self.root / "resume" / (task + ".resume")
                 no_reparse(resume_path)
                 resume_state = "missing"
                 if resume_path.exists():
                     try:
                         if resume_path.stat().st_size > MAX_METADATA * 4:
-                            raise ValueError("oversize")
+                            raise BtInputError("oversize")
                         params = lt.read_resume_data(resume_path.read_bytes())
                         resume_state = "loaded_rechecking"
                     except Exception:
@@ -276,23 +320,23 @@ class Host:
                 params.renamed_files = {}
                 params.peers = []
                 params.banned_peers = []
-                params = self.restricted(params, data["network"], info)
+                params = self.restricted(params, profile, info, peers)
                 params.file_priorities = bt["priorities"]
             identity = self.identity(info) if info else hashes({
                 **({"v1": str(params.info_hashes.v1)} if params.info_hashes.has_v1() else {}),
                 **({"v2": str(params.info_hashes.v2)} if params.info_hashes.has_v2() else {})})
             for existing in self.entries.values():
                 if overlaps(identity, existing["hashes"]):
-                    raise ValueError("BT 内容已存在，拒绝第二个写入者")
+                    raise BtInputError("BT 内容已存在，拒绝第二个写入者")
             created = time.monotonic()
             handle = self.session.add_torrent(params)
             entry = {"handle": handle, "attempt": request["attempt"], "preview": op == "preview",
                      "peers": peers, "bt": bt, "metadata": None, "checked": False,
                      "recheck_requested": False,
-                     "hashes": identity, "trackers": list(params.trackers),
+                     "hashes": identity, "trackers": list(params.trackers), "tracker_tiers": list(params.tracker_tiers),
                      "priority_confirmed": False, "phase": "metadata" if op == "preview" else "checking",
                      "resume_state": "none" if op == "preview" else resume_state,
-                     "error": "", "saved": False, "tracker_error": 0, "pause_confirmed": False,
+                     "error": "", "saved": False, "tracker_error": 0, "tracker_state": "idle", "pause_confirmed": False,
                      "discovery_started": created,
                      "discovery": {"created_ms": 0, "connect_peer_ms": None, "peer_connected_ms": None,
                          "metadata_received_ms": None, "peer_error_code": 0,
@@ -314,7 +358,7 @@ class Host:
                     "stopping": task in self.pending,
                     "stop": self.stopped.get((task, request["attempt"]))}
         if entry is None or entry["attempt"] != request["attempt"]:
-            raise ValueError("BT 任务或尝试已过期")
+            raise BtInputError("BT 任务或尝试已过期")
         handle = entry["handle"]
         if op == "status":
             status = handle.status()
@@ -328,17 +372,34 @@ class Host:
             done = sum(n for n, p in zip(progress, selected) if p)
             complete = bool(total > 0 and done == total and entry["checked"] and entry["priority_confirmed"]
                             and not entry["error"] and status.is_finished and int(status.state) not in (0, 1, 7))
-            return {"metadata": meta if entry["preview"] else None, "phase": entry["phase"], "downloaded": done, "total": total,
+            peer_sources = {"dht": 0, "pex": 0, "tracker": 0}
+            for peer in handle.get_peer_info():
+                for source in peer_sources:
+                    if int(peer.source) & int(getattr(self.lt.peer_info, source)):
+                        peer_sources[source] += 1
+            network = dict(self.network_status)
+            network.update(configured_port=self.profile["listen_port"],
+                bound_port=self.session.listen_port() if self.profile["mode"] != "socks5" else 0,
+                dht_nodes=int(self.session.status().dht_nodes))
+            if network["listen_error"] and self.profile["mode"] != "socks5":
+                entry["error"] = "BT 监听失败（代码 %d）；请更换端口" % network["listen_error"]
+            phase = entry["phase"]
+            if phase == "downloading" and not complete and not status.num_peers:
+                phase = "waiting_peers"
+            return {"metadata": meta if entry["preview"] else None, "phase": phase, "downloaded": done, "total": total,
                     "download_rate": status.download_payload_rate, "upload_rate": status.upload_payload_rate,
                     "uploaded": status.all_time_upload, "payload": status.total_payload_download,
+                    "protocol_download": max(0, status.total_download - status.total_payload_download),
                     "peers": status.num_peers, "connected_seeds": status.num_seeds,
                     "all_seeds": None, "complete": complete, "full_seed": bool(status.is_seeding),
                     "file_progress": progress, "error": entry["error"], "tracker_error": entry["tracker_error"],
+                    "tracker_state": entry.get("tracker_state", "idle"),
                     "resume_state": entry["resume_state"], "paused": bool(status.paused),
+                    "network_status": network, "peer_sources": peer_sources,
                     "discovery": dict(entry["discovery"]) if entry["preview"] else {}}
         if op == "stop":
             if task in self.pending:
-                raise ValueError("BT 正在停止，请查询状态")
+                raise BtInputError("BT 正在停止，请查询状态")
             self.pending[task] = {"request": request, "deadline": time.monotonic() + 12, "stage": "pause"}
             entry["phase"] = "stopping"
             if entry["pause_confirmed"] and handle.status().paused:
@@ -346,10 +407,16 @@ class Host:
             else:
                 handle.pause()
             return None
-        raise ValueError("不支持的 BT 操作")
+        raise BtInputError("不支持的 BT 操作")
 
     def after_pause(self, task, entry):
         pending = self.pending[task]
+        # Freeze counters after the pause acknowledgement, before removing the
+        # handle, so a caller can account for traffic during stop convergence.
+        status = entry["handle"].status()
+        pending["traffic"] = {"download": int(status.total_download),
+            "upload": int(status.total_upload), "payload_download": int(status.total_payload_download),
+            "payload_upload": int(status.total_payload_upload)}
         if entry["preview"]:
             pending["stage"] = "remove"
             self.session.remove_torrent(entry["handle"])
@@ -362,6 +429,12 @@ class Host:
             return
         lt = self.lt
         for alert in self.session.pop_alerts():
+            if hasattr(lt, "listen_failed_alert") and isinstance(alert, lt.listen_failed_alert):
+                self.network_status["listen_error"] = alert.error.value()
+            elif hasattr(lt, "listen_succeeded_alert") and isinstance(alert, lt.listen_succeeded_alert):
+                self.network_status["bound_port"] = alert.port
+            elif hasattr(lt, "dht_bootstrap_alert") and isinstance(alert, lt.dht_bootstrap_alert):
+                self.network_status["dht_bootstrap"] = True
             entry_item = next(((key, e) for key, e in self.entries.items()
                                if hasattr(alert, "handle") and alert.handle == e["handle"]), None)
             if not entry_item:
@@ -404,7 +477,7 @@ class Host:
             elif isinstance(alert, lt.torrent_resumed_alert):
                 entry["pause_confirmed"] = False
             elif isinstance(alert, lt.save_resume_data_alert) and pending and pending["stage"] == "save":
-                path = self.root / "resume" / (task + ".resume")
+                path = self.resume_path(task)
                 temporary = path.with_name(task + "." + uuid4().hex + ".tmp")
                 try:
                     no_reparse(path)
@@ -429,7 +502,8 @@ class Host:
                 pending["stage"] = "remove"
                 self.session.remove_torrent(handle)
             elif isinstance(alert, lt.torrent_removed_alert) and pending:
-                receipt = {"stopped": True, "resume_saved": entry["saved"], "error": entry["error"]}
+                receipt = {"stopped": True, "resume_saved": entry["saved"], "error": entry["error"],
+                           "traffic": pending["traffic"]}
                 self.stopped[(task, entry["attempt"])] = receipt
                 if len(self.stopped) > 256:
                     del self.stopped[next(iter(self.stopped))]
@@ -441,6 +515,11 @@ class Host:
                 handle.pause()
             elif isinstance(alert, lt.tracker_error_alert):
                 entry["tracker_error"] = alert.error.value()
+                entry["tracker_state"] = "retrying"
+            elif isinstance(alert, lt.tracker_announce_alert):
+                entry["tracker_state"] = "announcing"
+            elif isinstance(alert, lt.tracker_reply_alert):
+                entry["tracker_state"] = "ok"
         for task, pending in list(self.pending.items()):
             if time.monotonic() > pending["deadline"]:
                 self.reply(pending["request"], error="BT 停止确认超时；保留任务占用")
@@ -494,7 +573,7 @@ def main():
                 if not all(k in request for k in ("request", "task", "attempt", "generation")):
                     break
                 # Native exception text can contain tracker URLs and local paths.
-                message = str(error) if isinstance(error, ValueError) else "BT 操作失败（" + type(error).__name__ + "）"
+                message = str(error) if isinstance(error, BtInputError) else "BT 操作失败（" + type(error).__name__ + "）"
                 host.reply(request, error=message)
             host.poll()
     finally:

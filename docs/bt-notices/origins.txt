@@ -1,0 +1,35 @@
+MediaDock BtEngineHost component notices
+
+Component: independently built MediaDock BtEngineHost, IPC protocol 2.
+libtorrent-rasterbar 2.1.1 / Python wheel runtime 2.1.1.0 (BSD-3-Clause).
+The fixed wheel and native-extension hashes are in libtorrent-native-lock.json.
+The component inventory records every shipped file, size and SHA256.
+libtorrent license: https://raw.githubusercontent.com/arvidn/libtorrent/v2.1.1/COPYING
+
+The native extension contains OpenSSL 3.6.1 (binary version string), and uses
+Boost (Boost Software License 1.0). OpenSSL is licensed under Apache 2.0.
+Copyright 1998-2026 The OpenSSL Project Authors. All Rights Reserved.
+https://raw.githubusercontent.com/openssl/openssl/openssl-3.6.1/LICENSE.txt
+https://raw.githubusercontent.com/boostorg/boost/boost-1.89.0/LICENSE_1_0.txt
+The Boost license text is version-independent; this URL does not assert a
+particular Boost build version for the prebuilt libtorrent wheel.
+
+CPython 3.12.14 x64 and its extension/DLL files come from the project's existing
+Python runtime. The complete shipped runtime license is python.txt, including
+the PSF, historical Python, bzip2 and Microsoft distributable-code conditions.
+The Python crypto DLL also uses the included OpenSSL 3 Apache 2.0 license.
+libffi license: https://raw.githubusercontent.com/libffi/libffi/v3.4.4/LICENSE
+liblzma license: https://raw.githubusercontent.com/tukaani-project/xz/v5.2.5/COPYING
+Only the liblzma library is shipped; no XZ command-line tools are distributed.
+The copied Python and XZ license text has trailing whitespace and extra blank
+lines at EOF normalized; all license wording is retained.
+
+msvcp140.dll is copied by the compiler from the existing Visual Studio 2022
+Build Tools VC runtime redistributable. vcruntime140.dll and vcruntime140_1.dll
+come from the existing CPython runtime. Microsoft Corporation owns these files;
+the Microsoft Distributable Code restrictions reproduced in python.txt apply.
+https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution
+
+Nuitka 4.1.3 compiler runtime code uses the included LICENSE-RUNTIME.txt copied
+verbatim from the installed, locked compiler distribution. The build reports
+record the precise source of all copied DLLs. No system runtime is installed.

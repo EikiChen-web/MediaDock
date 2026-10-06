@@ -7,6 +7,7 @@ Item {
     objectName: "toolUpdatesPage"
     required property var theme
     required property var service
+    property var btComponent: null
     property bool preferencesReady: false
     clip: true
 
@@ -214,6 +215,18 @@ Item {
                 objectName: "toolUpdatesContent"
                 width: toolUpdatesScroll.availableWidth
                 spacing: 12
+
+                Text {
+                    objectName: "btComponentSummary"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    visible: root.btComponent !== null
+                    text: root.btComponent ? "BT Host " + root.btComponent.host_version + " / libtorrent " + root.btComponent.libtorrent
+                        + " · " + root.btComponent.source + " · " + root.btComponent.state + " · 不支持在线更新" : ""
+                    color: root.theme.muted
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                }
 
                 Repeater {
                     model: root.service.tools

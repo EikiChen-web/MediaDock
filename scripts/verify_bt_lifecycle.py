@@ -112,7 +112,8 @@ def main():
             target = Path(bt["root"]) / "tree/a.bin"
             with target.open("r+b") as stream:
                 stream.write(b"X" * 16384)
-            resume = owner.root / "resume" / (task["id"] + ".resume")
+            profile = bt["profile"]
+            resume = owner.root / "resume" / profile["id"] / profile["generation"] / (task["id"] + ".resume")
             params = lt.read_resume_data(resume.read_bytes())
             params.save_path = str(folder / "escape")
             params.part_file_dir = "../escape"

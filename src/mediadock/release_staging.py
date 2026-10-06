@@ -185,6 +185,7 @@ def stage_release(
     tool_root: str | Path,
     source_manifest: str | Path,
     release_dir: str | Path,
+    bt_component: str | Path | None = None,
 ) -> Path:
     """Stage one complete release without changing build or system state."""
 
@@ -198,6 +199,13 @@ def stage_release(
         raise ReleaseStagingError(f"Release directory already exists: {output_path}")
 
     prepared = _prepare_tools(tools_path, manifest_path)
+    component_manifest = None
+    if bt_component is not None:
+        from .core.bt_component import verify_component
+        try:
+            component_manifest = verify_component(Path(bt_component))
+        except RuntimeError as exc:
+            raise ReleaseStagingError(str(exc)) from exc
     for name in ARIA2_NOTICES:
         if not (tools_path / "aria2" / name).is_file():
             raise ReleaseStagingError(f"Required aria2 notice is missing: {name}")
@@ -227,6 +235,15 @@ def stage_release(
             "scope": "BUNDLED",
             "tools": entries,
         }
+        if component_manifest is not None:
+            component_destination = staging_path / "tools" / "bt_host"
+            shutil.copytree(Path(bt_component), component_destination)
+            if verify_component(component_destination) != component_manifest:
+                raise ReleaseStagingError("BT component changed during staging")
+            bundled_manifest["components"] = [{"name": "bt_host", "scope": "BUNDLED",
+                "version": component_manifest["host_version"], "protocol": component_manifest["protocol"],
+                "inventory_path": "tools/bt_host/inventory.json",
+                "inventory_sha256": sha256_file(component_destination / "inventory.json")}]
         manifest_destination = staging_path / "tools" / "manifest.json"
         manifest_destination.write_text(
             json.dumps(bundled_manifest, ensure_ascii=False, indent=2) + "\n",
@@ -250,6 +267,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tool-root", required=True)
     parser.add_argument("--source-manifest", required=True)
     parser.add_argument("--release-dir", required=True)
+    parser.add_argument("--bt-component")
     return parser
 
 
@@ -261,6 +279,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             tool_root=arguments.tool_root,
             source_manifest=arguments.source_manifest,
             release_dir=arguments.release_dir,
+            bt_component=arguments.bt_component,
         )
     except ReleaseStagingError as exc:
         print(f"Release staging failed: {exc}", file=sys.stderr)

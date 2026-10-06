@@ -13,16 +13,20 @@ import time
 from uuid import uuid4
 
 from mediadock.core.bt_transfer import no_reparse
+from mediadock.core.bt_component import verify_component
+from mediadock.core.bt_network import PROTOCOL, HOST_VERSION
 from mediadock.services.owned_process_job import OwnedProcessJob
 
 MAX_FRAME = 4 * 1024 * 1024
 
 
 class BtProcess:
-    def __init__(self, command, root, *, source_root=None):
+    def __init__(self, command, root, *, source_root=None, component_directory=None):
         self.command = list(command)
         self.root = Path(root) / "bt-session"
         self.source_root = source_root
+        self.component_directory = component_directory
+        self.handshake = None
         self.generation = str(uuid4())
         self.process = None
         self.job = None
@@ -48,6 +52,11 @@ class BtProcess:
                 return
             if not self.command or not Path(self.command[0]).is_file():
                 raise RuntimeError("BT 宿主未安装；其他下载功能仍可使用")
+            if self.component_directory is not None:
+                verify_component(self.component_directory)
+                expected = Path(self.component_directory).absolute() / "BtEngineHost.exe"
+                if len(self.command) != 1 or Path(self.command[0]).absolute() != expected:
+                    raise RuntimeError("BT bundled 宿主路径不匹配")
             no_reparse(self.root)
             self.root.mkdir(parents=True, exist_ok=True)
             env = {k: v for k, v in os.environ.items() if k.upper() in {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"}}
@@ -132,6 +141,8 @@ class BtProcess:
 
     def request(self, operation, task="0", attempt=0, data=None, timeout=15):
         self.start()
+        if operation not in {"hello", "close"} and self.handshake is None:
+            self.request("hello", timeout=timeout)
         request_id = str(uuid4())
         payload = {"request": request_id, "task": task, "attempt": attempt,
                    "generation": self.generation, "op": operation, "data": data or {}}
@@ -148,10 +159,47 @@ class BtProcess:
             response = future.result(timeout=timeout)
             if not response.get("ok"):
                 raise RuntimeError(response.get("error") or "BT 请求失败")
-            return response["value"]
+            value = response["value"]
+            if operation == "hello":
+                if (not isinstance(value, dict) or value.get("protocol") != PROTOCOL
+                        or value.get("host_version") != HOST_VERSION or value.get("version") != "2.1.1.0"
+                        or not self._matches_host_pid(value.get("pid"))):
+                    self.close()
+                    raise RuntimeError("BT 宿主 IPC / 原生版本不兼容；HTTP / 视频仍可使用")
+                self.handshake = value
+            return value
         finally:
             with self.lock:
                 self.pending.pop(request_id, None)
+
+    def _matches_host_pid(self, pid):
+        if type(pid) is not int or pid <= 0:
+            return False
+        if pid == self.process.pid:
+            return True
+        # A Windows venv launcher redirects to a child interpreter. Only the
+        # explicit development source path may bind to a child in our own Job.
+        if self.component_directory is not None or not self.source_root or os.name != "nt":
+            return False
+        if not self.job or not self.job.handle:
+            return False
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+        kernel.IsProcessInJob.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle.restype = wintypes.BOOL
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            member = wintypes.BOOL()
+            return bool(kernel.IsProcessInJob(handle, self.job.handle, ctypes.byref(member)) and member.value)
+        finally:
+            kernel.CloseHandle(handle)
 
     def _record_exit(self):
         with self.lock:
@@ -165,6 +213,7 @@ class BtProcess:
     def diagnostics(self):
         code = self._record_exit()
         return {"engine": "libtorrent_bt", "expected_version": "2.1.1.0",
+                "protocol": PROTOCOL, "host_version": HOST_VERSION,
                 "pid": self.process.pid if self.process else None,
                 "exit_code": code,
                 "exit_reason": self.exit_reason, "safe_log_tail": list(self.tail)}

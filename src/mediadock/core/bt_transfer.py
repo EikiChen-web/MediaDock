@@ -11,6 +11,8 @@ import unicodedata
 from urllib.parse import parse_qsl, urlsplit
 from uuid import uuid4
 
+from .bt_errors import BtInputError as ValueError
+
 ENGINE = "libtorrent_bt"
 MAX_METADATA = 2 * 1024 * 1024
 MAX_FILES = 10000
@@ -167,10 +169,13 @@ def validate_network(mode, magnet="", trackers=()):
 
 
 def make_bt_task(metadata, parent, selected, mode, down_limit=0, up_limit=0):
+    from .bt_network import default_profile, validate_profile
     identities = hashes(metadata["hashes"])
     files = validate_files(metadata["files"])
     selected = priorities(files, selected)
-    validate_network(mode)
+    profile = validate_profile(metadata.get("profile", default_profile()))
+    if profile["mode"] != mode:
+        raise ValueError("BT 元数据与网络 profile 不匹配；请重新读取")
     if any(type(n) is not int or not 0 <= n <= 1024**3 for n in (down_limit, up_limit)):
         raise ValueError("BT 限速无效（0 表示不限速）")
     task_id = str(uuid4())
@@ -181,6 +186,7 @@ def make_bt_task(metadata, parent, selected, mode, down_limit=0, up_limit=0):
           "download_limit": down_limit, "upload_limit": up_limit, "share": False,
           "phase": "queued", "attempt": 0, "resume_generation": 0,
           "uploaded": 0, "selected_complete": False}
+    bt.update(profile=profile, private=bool(metadata.get("private", False)), network_history=[])
     verify_root(root, task_id, identities, files)
     return {"id": task_id, "url": "bt:" + next(iter(identities.values())), "site": "bt",
             "title": metadata["name"], "output_path": root, "status": "pending",
