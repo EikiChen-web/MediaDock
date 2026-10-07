@@ -33,7 +33,8 @@ def test_queued_native_phase_updates_badge_without_payload(backend, qapp, tmp_pa
     backend._settings_model.general.theme = theme
     task = backend._queue.enqueue(make_bt_task(metadata(), str(tmp_path), [4, 0], "loopback"))
     task_id = task["id"]
-    backend._queue._tasks[task_id]["status"] = "checking"
+    backend._queue.queue_for("bt")._tasks[task_id]["status"] = "checking"
+    backend.setWorkspace("bt")
     bt = deepcopy(task["raw_options"]["bt"])
     bt["phase"] = "checking"
     backend._queue.update_bt(task_id, bt, phase="checking")
@@ -76,7 +77,7 @@ def test_queued_native_phase_updates_badge_without_payload(backend, qapp, tmp_pa
         until(qapp, lambda: badge.property("text") == "所选内容已完成")
         assert not backend._queue.get_task(task_id)["raw_options"]["bt"]["full_seed"]
         # Sharing starts only after selected completion, as in the product.
-        backend._queue._tasks[task_id]["status"] = "downloading"
+        backend._queue.queue_for("bt")._tasks[task_id]["status"] = "downloading"
         phase("sharing")
         until(qapp, lambda: badge.property("text") == "分享中")
         backend._queue.pause(task_id)

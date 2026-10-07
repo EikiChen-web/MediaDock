@@ -15,7 +15,12 @@ from .enums import (
     SiteType,
     Theme,
 )
-from mediadock.core.queue_policy import RECOMMENDED, legacy_policy, validate_policy
+
+
+def _recommended_queue():
+    # core's public exports import AppSettings; avoid a model-first cycle.
+    from mediadock.core.queue_policy import RECOMMENDED
+    return dict(RECOMMENDED)
 
 
 def _default_data_directory() -> str:
@@ -257,13 +262,14 @@ class AppSettings:
     advanced: AdvancedSettings = field(default_factory=AdvancedSettings)
     file_downloads: FileDownloadSettings = field(default_factory=FileDownloadSettings)
     schema_version: int = 1
-    queue: dict[str, Any] = field(default_factory=lambda: dict(RECOMMENDED))
+    queue: dict[str, Any] = field(default_factory=_recommended_queue)
 
     def to_dict(self) -> dict[str, Any]:
         return _enum_value(asdict(self))
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> "AppSettings":
+        from mediadock.core.queue_policy import RECOMMENDED, legacy_policy, validate_policy
         data = data or {}
         return cls(
             general=GeneralSettings.from_dict(data.get("general")),

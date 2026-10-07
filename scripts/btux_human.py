@@ -3,7 +3,8 @@ from pathlib import Path
 
 
 def human_sanity(work, ready, *, candidate="source", binding_sha256="", demo_id=""):
-    lines = ["MediaDock v0.3.0-beta2 RC2 HUMAN SANITY", "",
+    rc3 = "-RC3-" in str(candidate)
+    lines = ["MediaDock v0.3.0-beta2 " + ("RC3" if rc3 else "RC2") + " HUMAN SANITY", "",
              "Candidate: " + str(candidate), "Binding SHA256: " + binding_sha256, "",
              "All URLs below are raw strings. Loopback fixtures only; production data is isolated.", ""]
     for index, record in enumerate([ready["peerless"], *ready["seasons"]]):
@@ -17,7 +18,16 @@ def human_sanity(work, ready, *, candidate="source", binding_sha256="", demo_id=
         ("Video fixture URL", ready["base"] + "/video"),
         ("Private fixture", ready.get("private", {}).get("path", "NOT_AVAILABLE - use a separate owned private torrent"))):
         lines.extend([label + ":", value, ""])
-    lines.extend(["Checklist:",
+    checklist = [
+        "1. Top navigation: Video / HTTP / BT workspaces and live n/cap counters.",
+        "2. Each workspace displays only its own engine tasks.",
+        "3. Settings: Downloads / BT-Magnet / Video scroll to the last item; fixed footer never covers content.",
+        "4. BT 3 / HTTP 2 / Video 1 advance real payload at the same time.",
+        "5. Switching workspaces leaves downloads running and retains input drafts.",
+        "6. BT concurrency 3 -> Save -> 4 -> Save; fourth healthy task can start.",
+        "7. Tracker: add -> click row -> visible selection -> edit -> delete -> restore original.",
+        "8. Pause -> normal GUI close -> reopen same demo ID: tasks and task configuration persist.",
+    ] if rc3 else [
         "1. Settings: General / Downloads and queue / Network / BT and Magnet / Video / Components and diagnostics.",
         "2. Import: no global editors; global BT link navigates to Settings.",
         "3. Task card: task settings opens the correct task.",
@@ -26,7 +36,9 @@ def human_sanity(work, ready, *, candidate="source", binding_sha256="", demo_id=
         "6. Settings -> Downloads: BT concurrency 3 -> Save -> 4 -> Save.",
         "7. BT / HTTP / video all advance payload concurrently.",
         "8. Pause -> resume -> close GUI -> reopen with same demo ID: task configuration persists.",
-        "", "Season-0 has no seed, for waiting_peers rotation. Seasons 1-3 have owned seeds.",
+    ]
+    lines.extend(["Checklist:", *checklist,
+        "", "Season-0 has no seed, for waiting_peers rotation. " + ("Seasons 1-4" if rc3 else "Seasons 1-3") + " have owned seeds.",
         "Tracker lists never apply to private/unknown tasks without the existing consent contract.",
         "Human verdict: NOT_EXECUTED until a human completes this checklist.", ""])
     if demo_id:

@@ -11,6 +11,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 import ipaddress
 import json
+import math
 import os
 import shlex
 import subprocess
@@ -74,7 +75,7 @@ from mediadock.services.task_details import TaskDetailsService
 from mediadock.services.power_service import KeepAwakeService
 from mediadock.services.settings_service import SettingsService
 from mediadock.services.network_test import NetworkTest
-from mediadock.services.task_queue import TaskQueue
+from mediadock.services.workspace_coordinator import DownloadCoordinator as WorkspaceCoordinator, independent_policy
 from mediadock.services.thumbnail_cache import ThumbnailCache
 from mediadock.services.tool_update_service import ToolUpdateService
 from mediadock.sites import detect_site, inspect_youtube_url
@@ -299,18 +300,23 @@ class AppBackend(QObject):
             profile=bt_profile, save_profile=lambda value: self._settings_service.set("bt_profile", value, save=True),
             component_directory=None if bt_host or bt_python else bt_component)
         self._bt_engine.stateChanged.connect(self.stateChanged.emit)
-        self._bt_engine.blocked = lambda: self._exit_prepared or (hasattr(self, "_tool_updates") and self._tool_updates.updating)
+        self._bt_engine.blocked = lambda: self._exit_prepared or self._lifecycle_gate or (hasattr(self, "_tool_updates") and self._tool_updates.updating)
         self._bt_engine.toastRequested.connect(lambda message: self.toastRequested.emit(message, "info"))
         self._bt_details_id = ""
         self._task_settings_id = ""
         self._task_settings_generation = 0
         self._bt_detail_files = BtFileModel(self)
         self._engine_router = DownloadEngineRouter(self._coordinator, self._file_engine, self._bt_engine)
-        self._queue = TaskQueue(
+        migrated_policy = independent_policy(self._settings_model.queue)
+        if self._settings_model.queue != migrated_policy:
+            self._settings_model.queue = migrated_policy
+            self._settings_service.save_model(self._settings_model)
+        self._lifecycle_gate = False
+        self._queue = WorkspaceCoordinator(
             self._database,
             self._engine_router,
             network_checker=self._proxy_available_now,
-            max_concurrent=self._settings_model.advanced.concurrent_downloads,
+            policy=self._settings_model.queue,
             restore=self._settings_model.general.restore_incomplete_tasks,
             auto_resume=False,
         )
@@ -329,6 +335,13 @@ class AppBackend(QObject):
         self._task_model = TaskListModel(
             [self._task_with_file_state(task) for task in self._queue.tasks], self
         )
+        self._workspace_models = {
+            kind: TaskListModel([self._task_with_file_state(task) for task in queue.tasks], self)
+            for kind, queue in self._queue.queues.items()
+        }
+        workspace = self._settings_service.get("workspace", "video")
+        self._workspace = workspace if workspace in self._workspace_models else "video"
+        self._workspace_selections = {kind: "" for kind in self._workspace_models}
         self._task_file_watcher = QFileSystemWatcher(self)
         self._task_file_watcher.fileChanged.connect(self._task_file_changed)
         self._task_file_watcher.directoryChanged.connect(self._task_file_changed)
@@ -369,6 +382,7 @@ class AppBackend(QObject):
             lambda: AppSettings.from_dict(self._settings_model.to_dict()),
             provider=GitHubYtDlpUpdateProvider(),
             busy_provider=self._media_tools_busy,
+            stop_gate=self._prepare_tool_update,
             preference_reader=self._settings_service.get,
             preference_writer=lambda key, value: self._settings_service.set(
                 key, value, save=True
@@ -421,6 +435,7 @@ class AppBackend(QObject):
         self._network_status = "网络检测中"
         self._status_message = "就绪"
         self._exit_prepared = False
+        self._exit_draining = False
 
         application = QGuiApplication.instance()
         if application is not None:
@@ -543,6 +558,71 @@ class AppBackend(QObject):
         return self._task_model
 
     @Property(QObject, constant=True)
+    def videoTaskModel(self):
+        return self._workspace_models["video"]
+
+    @Property(QObject, constant=True)
+    def httpTaskModel(self):
+        return self._workspace_models["http"]
+
+    @Property(QObject, constant=True)
+    def btTaskModel(self):
+        return self._workspace_models["bt"]
+
+    @Property(str, notify=stateChanged)
+    def workspace(self):
+        return self._workspace
+
+    @Property("QVariantMap", notify=stateChanged)
+    def workspaceStats(self):
+        return self._queue.statistics()
+
+    @Slot(str)
+    def setWorkspace(self, kind):
+        if kind in self._workspace_models and kind != self._workspace:
+            self._workspace = kind
+            self._settings_service.set("workspace", kind, save=True)
+            self.stateChanged.emit()
+
+    @Slot(str, str)
+    def selectWorkspaceTask(self, kind, task_id):
+        if kind in self._workspace_models:
+            task = self._queue.get_task(task_id)
+            if not task_id or (task and task.get("queue_kind") == kind):
+                self._workspace_selections[kind] = task_id
+
+    @Slot(str, result=str)
+    def workspaceSelection(self, kind):
+        return self._workspace_selections.get(kind, "")
+
+    @Slot(str, result="QVariantMap")
+    def settingsGeometry(self, screen_name):
+        screen = next((screen for screen in QGuiApplication.screens() if screen.name() == screen_name),
+                      QGuiApplication.primaryScreen())
+        area = screen.availableGeometry()
+        bounds = {"x": area.x(), "y": area.y() + 32, "width": area.width(), "height": max(1, area.height() - 32)}
+        saved = self._settings_service.get("settings_window", {})
+        if not isinstance(saved, dict):
+            saved = {}
+        def dimension(key, default, minimum, maximum):
+            value = saved.get(key, default)
+            value = value if type(value) is int else default
+            return max(min(minimum, maximum), min(value, maximum))
+        width = dimension("width", 1000, 900, bounds["width"])
+        height = dimension("height", 740, 600, bounds["height"])
+        x = saved.get("x", bounds["x"] + (bounds["width"] - width) // 2)
+        y = saved.get("y", bounds["y"] + (bounds["height"] - height) // 2)
+        x = x if type(x) is int else bounds["x"]
+        y = y if type(y) is int else bounds["y"]
+        return {"bounds": bounds, "width": width, "height": height,
+                "x": max(bounds["x"], min(x, bounds["x"] + bounds["width"] - width)),
+                "y": max(bounds["y"], min(y, bounds["y"] + bounds["height"] - height))}
+
+    @Slot(int, int, int, int)
+    def saveSettingsGeometry(self, x, y, width, height):
+        self._settings_service.set("settings_window", {"x": x, "y": y, "width": width, "height": height}, save=True)
+
+    @Property(QObject, constant=True)
     def playlistEntryModel(self) -> QObject:
         return self._playlist_model
 
@@ -638,8 +718,6 @@ class AppBackend(QObject):
     @Property(str, notify=stateChanged)
     def concurrencyUsage(self):
         counts, policy = self._queue.category_usage(), self._queue.policy
-        if policy["mode"] == "shared":
-            return "共享 %d/%d" % (sum(counts.values()), self._queue.max_concurrent)
         value = "BT %d/%d · 普通 %d/%d · 视频 %d/%d" % (counts["bt"], policy["bt"], counts["file"], policy["file"], counts["video"], policy["video"])
         if any(counts[key] > policy[key] for key in counts):
             value += " · 等待活动数降低"
@@ -649,20 +727,16 @@ class AppBackend(QObject):
     def saveConcurrency(self, value, consent):
         from mediadock.core.queue_policy import validate_policy
         try:
-            policy = validate_policy({key: value[key] for key in self._settings_model.queue})
+            policy = independent_policy({key: value[key] for key in self._settings_model.queue})
             shared = value.get("shared", self._settings_model.advanced.concurrent_downloads)
             if type(shared) is not int or not 1 <= shared <= 8:
                 raise ValueError("共享并发需为 1–8")
-            if policy["mode"] == "independent" and not self._settings_model.queue["independent_confirmed"]:
-                if not consent:
-                    raise ValueError("首次启用独立额度需要确认原共享值及新额度")
-                policy["independent_confirmed"] = True
             model = AppSettings.from_dict(self._settings_model.to_dict())
             model.queue = policy
             model.advanced.concurrent_downloads = shared
             self._settings_service.save_model(model)
             self._settings_model = self._settings_service.load_model()
-            self._queue.configure_policy(policy, shared_limit=shared)
+            self._queue.configure_policy(policy)
             self.stateChanged.emit()
             return True
         except (KeyError, TypeError, ValueError, OSError) as error:
@@ -714,7 +788,7 @@ class AppBackend(QObject):
             return {}
         result = {"task_id": task["id"], "generation": self._task_settings_generation,
                   "name": task["title"], "directory": task.get("output_path", ""),
-                  "status": task["status"], "is_bt": is_bt_task(task)}
+                  "status": task["status"], "is_bt": is_bt_task(task), "is_http": is_file_task(task)}
         if is_bt_task(task):
             bt = task["raw_options"]["bt"]
             running = self._bt_engine.is_running(task["id"])
@@ -730,6 +804,15 @@ class AppBackend(QObject):
                 can_share=not running and bool(bt.get("selected_complete")), private=bool(bt.get("private")),
                 options_revision=json.dumps([bt["priorities"], bt.get("download_limit", 0),
                     bt.get("upload_limit", 0), bt.get("attempt", 0), bt.get("profile", {})], sort_keys=True))
+        elif is_file_task(task):
+            transfer = task["raw_options"][NAMESPACE]
+            stopped = task["id"] not in self._queue.running_ids and not self._file_engine.is_running(task["id"])
+            result.update(directory=transfer["directory"], connections=transfer["connections"],
+                download_limit=transfer.get("download_limit", 0), network=transfer["network"],
+                can_save=stopped and task["status"] in {"pending", "paused", "failed", "waiting_network"}
+                         and not self._queue.scheduling_blocked,
+                options_revision=json.dumps([transfer["connections"], transfer.get("download_limit", 0),
+                    transfer.get("attempt", 0), transfer["network"]], sort_keys=True))
         else:
             result["summary"] = "此任务沿用创建时参数；当前合同未开放原任务参数修改。全局默认值在设置中修改。"
         return result
@@ -767,6 +850,45 @@ class AppBackend(QObject):
         message = "任务设置已保存；开始或恢复时生效" if saved else "任务设置未保存：" + self._bt_engine.message
         self.toastRequested.emit(message, "info" if saved else "error")
         return saved
+
+    @Slot(str, int, str, "QVariantMap", result=bool)
+    def saveHttpTaskSettings(self, task_id, generation, revision, changes):
+        snapshot = self.taskSettings
+        if (not self._matches_task_settings(task_id, generation) or not snapshot.get("is_http")
+                or not snapshot.get("can_save") or snapshot.get("options_revision") != revision):
+            return False
+        try:
+            connections, limit = changes.get("connections"), changes.get("download_limit")
+            if any(type(value) not in (int, float) or not math.isfinite(value) or int(value) != value
+                   for value in (connections, limit)):
+                raise ValueError("连接数或限速无效")
+            connections, limit = int(connections), int(limit)
+            if connections not in {1, 4, 8} or not 0 <= limit <= 1073741824:
+                raise ValueError("连接数或限速无效")
+            task = self._queue.get_task(task_id)
+            transfer = deepcopy(task["raw_options"][NAMESPACE])
+            transfer.update(connections=connections, download_limit=limit)
+            if changes.get("adopt_route"):
+                expected = self._http_default_route()
+                if changes.get("route_revision") != json.dumps(expected, sort_keys=True):
+                    raise ValueError("全局网络策略已变化，请重新确认")
+                from mediadock.core.network_routing import resolve_route
+                proxy = resolve_route(task["url"], expected["mode"], expected["proxy"])
+                transfer["network"] = {"mode": "proxy" if proxy else "direct", "proxy": proxy}
+            self._queue.update_file_transfer(task_id, transfer)
+            self.stateChanged.emit()
+            return True
+        except (ValueError, TypeError) as error:
+            self.toastRequested.emit(str(error), "warning")
+            return False
+
+    def _http_default_route(self):
+        proxy = self._settings_model.network.proxy_url if self._settings_model.network.default_route.value == "proxy" else ""
+        return {"mode": "proxy" if proxy else "direct", "proxy": proxy}
+
+    @Property(str, notify=stateChanged)
+    def httpRouteRevision(self):
+        return json.dumps(self._http_default_route(), sort_keys=True)
 
     @Slot(str, int, int, str, result=str)
     def taskTrackerUrl(self, task_id, generation, revision, identity):
@@ -999,6 +1121,8 @@ class AppBackend(QObject):
         self._task_model.reset_tasks(
             [self._task_with_file_state(task) for task in self._queue.tasks]
         )
+        for kind, model in self._workspace_models.items():
+            model.reset_tasks([self._task_with_file_state(task) for task in self._queue.queue_for(kind).tasks])
         self._refresh_task_file_watches()
         for task in self._queue.tasks:
             self._request_task_thumbnail(task)
@@ -1019,7 +1143,7 @@ class AppBackend(QObject):
 
     @Slot()
     def _sync_tool_update_scheduling(self) -> None:
-        blocked = self._exit_prepared or self._tool_updates.updating
+        blocked = self._exit_prepared or self._lifecycle_gate or self._tool_updates.updating
         changed = self._queue.set_scheduling_blocked(blocked)
         if changed and not blocked:
             self._queue.pump()
@@ -1930,7 +2054,7 @@ class AppBackend(QObject):
                 skipped.append(f"{entry.get('title') or '未命名视频'}（{exc}）")
 
         if immediate and added:
-            self._queue.pump()
+            self._queue.pump(kind="video")
         exclusions = ""
         if skipped:
             exclusions += f"，排除 {len(skipped)} 个已在队列或不可用条目"
@@ -1989,7 +2113,7 @@ class AppBackend(QObject):
             for task in staged:
                 self._queue.enqueue(task)
             if immediate:
-                self._queue.pump()
+                self._queue.pump(kind="http")
             self.toastRequested.emit(f"已加入 {len(staged)} 个普通文件任务", "info")
             return True
         except (ValueError, OSError) as exc:
@@ -2299,14 +2423,14 @@ class AppBackend(QObject):
         if self._tool_updates.updating:
             self.toastRequested.emit("媒体工具正在更新，请稍后启动任务", "warning")
             return
-        started = self._queue.pump()
+        started = self._queue.pump(kind=self._workspace)
         self._status_message = f"已启动 {len(started)} 个任务" if started else "当前没有可启动的任务"
         self.stateChanged.emit()
 
     @Slot()
     def clearCompleted(self) -> None:
         removed = 0
-        for task in self._queue.tasks:
+        for task in self._queue.queue_for(self._workspace).tasks:
             if task.get("status") in {"completed", "skipped"}:
                 removed += int(self._queue.remove(str(task["id"])))
         self._status_message = f"已从列表清理 {removed} 个完成任务；下载文件未删除"
@@ -2327,6 +2451,9 @@ class AppBackend(QObject):
             self._playlist_model.mark_records_pending()
             self._record_refresh_timer.start()
         self._task_model.apply_event(event, self._task_with_file_state(task))
+        self._workspace_models[task["queue_kind"]].apply_event(event, self._task_with_file_state(task))
+        if event == "removed" and self._workspace_selections[task["queue_kind"]] == task["id"]:
+            self._workspace_selections[task["queue_kind"]] = ""
         if is_bt_task(task) and task["id"] == self._bt_details_id:
             self._bt_detail_files.update_progress(task["raw_options"]["bt"].get("file_progress", []))
         if event == "removed":
@@ -2377,6 +2504,7 @@ class AppBackend(QObject):
     def refreshTaskFileStates(self) -> None:
         for task in self._queue.tasks:
             self._task_model.apply_event("file_state", self._task_with_file_state(task))
+            self._workspace_models[task["queue_kind"]].apply_event("file_state", self._task_with_file_state(task))
         self._refresh_task_file_watches()
         self.stateChanged.emit()
 
@@ -2463,13 +2591,7 @@ class AppBackend(QObject):
             model.advanced.concurrent_downloads = max(1, int(changes.get("maxConcurrent", 1)))
             if "queuePolicy" in changes:
                 from mediadock.core.queue_policy import validate_policy
-                policy = validate_policy(changes["queuePolicy"])
-                if policy["mode"] == "independent" and not self._settings_model.queue["independent_confirmed"]:
-                    if not changes.get("queueConsent", False):
-                        raise ValueError("首次启用分类独立并发需要明确确认")
-                    policy["independent_confirmed"] = True
-                if not 1 <= model.advanced.concurrent_downloads <= 8:
-                    raise ValueError("共享并发需为 1–8")
+                policy = independent_policy(changes["queuePolicy"])
                 model.queue = policy
             model.advanced.fragment_concurrency = max(1, int(changes.get("fragmentConcurrent", 1)))
             model.advanced.custom_yt_dlp_args = _parse_custom_arguments(str(changes.get("customArgs") or ""))
@@ -2485,7 +2607,7 @@ class AppBackend(QObject):
                 self._settings_model.general.keep_awake
                 and int(self._queue.summary()["active"]) > 0
             )
-            self._queue.configure_policy(self._settings_model.queue, shared_limit=self._settings_model.advanced.concurrent_downloads)
+            self._queue.configure_policy(self._settings_model.queue)
             self._analyzer.yt_dlp_path = self._current_settings().advanced.yt_dlp_path
             self._playlist_analyzer.yt_dlp_path = self._current_settings().advanced.yt_dlp_path
             self._record_service.invalidate()
@@ -2564,10 +2686,34 @@ class AppBackend(QObject):
     def testDirectConnectivity(self) -> None:
         self._network_test.start("")
 
-    @Slot()
-    def prepareExit(self) -> None:
+    def _prepare_tool_update(self):
+        if self._analyzer.is_running or self._playlist_analyzer.is_running:
+            return False
+        self._lifecycle_gate = True
+        self._bt_engine.cancelPreview()
+        safe = self._queue.drain(process_events=QGuiApplication.processEvents)
+        if safe:
+            self._lifecycle_gate = False
+        return safe
+
+    @Slot(result=bool)
+    def prepareExit(self) -> bool:
         if self._exit_prepared:
-            return
+            return True
+        if self._exit_draining:
+            return False
+        self._exit_draining = True
+        self._lifecycle_gate = True
+        self._bt_engine.cancelPreview()
+        try:
+            safe = self._queue.shutdown(process_events=QGuiApplication.processEvents)
+        finally:
+            self._exit_draining = False
+        if not safe:
+            self._status_message = "停止未确认，已保留任务与工作文件；请重试暂停后退出"
+            self.toastRequested.emit(self._status_message, "warning")
+            self.stateChanged.emit()
+            return False
         self._exit_prepared = True
         self._network_test.close()
         self._startup_update_timer.stop()
@@ -2581,7 +2727,6 @@ class AppBackend(QObject):
         self._record_service.close()
         self._task_details.shutdown()
         self._tool_updates.close()
-        self._queue.shutdown()
         self._queue_timer.stop()
         self._bt_imports.close()
         self._engine_router.close()
@@ -2590,6 +2735,7 @@ class AppBackend(QObject):
         if self._tray_icon is not None:
             self._tray_icon.hide()
         self._log.append("任务状态已保存，子进程已终止。")
+        return True
 
 
 __all__ = ["AppBackend", "application_data_directory"]

@@ -66,20 +66,13 @@ ApplicationWindow {
         }
     }
 
-    BtDownloadDialog { id: btDownloadDialog; parent: Overlay.overlay; theme: window.appTheme; backend: window.backend }
     BtDetailsDialog { id: btDetailsDialog; parent: Overlay.overlay; theme: window.appTheme; backend: window.backend }
     TaskSettingsDialog { id: taskSettingsDialog; objectName: "taskSettingsDialog"; parent: Overlay.overlay; theme: window.appTheme; backend: window.backend }
     Connections { target: backend; function onBtDetailsRequested() { btDetailsDialog.open() } }
-    FileDownloadDialog {
-        id: fileDownloadDialog
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        backend: window.appBackend
-        theme: window.appTheme
-    }
 
     SettingsDialog {
         id: settingsDialog
+        ownerWindow: window
         objectName: "settingsDialog"
         theme: window.appTheme
         backend: window.appBackend
@@ -189,12 +182,14 @@ ApplicationWindow {
 
                 StatusPill {
                     theme: window.appTheme
+                    visible: window.width >= 1100
                     text: backend.networkStatus || "网络检测中"
                     statusColor: backend.proxyAvailable ? theme.success : theme.warning
                 }
                 StatusPill {
                     theme: window.appTheme
                     text: backend.proxyAvailable ? "代理可用" : "代理不可用"
+                    TapHandler { onTapped: backend.openSettings("network") }
                     statusColor: backend.proxyAvailable ? theme.success : theme.danger
                 }
                 StatusPill {
@@ -202,17 +197,11 @@ ApplicationWindow {
                     visible: backend.toolUpdateService.availableUpdateCount > 0
                     text: "3 个媒体组件中有 " + backend.toolUpdateService.availableUpdateCount + " 个可更新"
                     statusColor: theme.warning
+                    TapHandler { onTapped: backend.openSettings("components") }
                 }
-                PrimaryButton {
-                    objectName: "addDownloadEntry"; theme: window.appTheme; compact: true; text: "添加下载"
-                    onClicked: addDownloadMenu.open()
-                    Menu {
-                        id: addDownloadMenu
-                        MenuItem { text: "视频"; onTriggered: urlField.forceActiveFocus() }
-                        MenuItem { objectName: "fileDownloadEntry"; text: "普通文件"; onTriggered: fileDownloadDialog.open() }
-                        MenuItem { objectName: "btDownloadEntry"; text: "BT / 磁力"; onTriggered: btDownloadDialog.open() }
-                    }
-                }
+                PrimaryButton { objectName: "videoWorkspaceEntry"; theme: window.appTheme; compact: true; primary: backend.workspace === "video"; text: "视频下载 " + backend.workspaceStats.video.active + "/" + backend.workspaceStats.video.cap; onClicked: backend.setWorkspace("video") }
+                PrimaryButton { objectName: "httpWorkspaceEntry"; theme: window.appTheme; compact: true; primary: backend.workspace === "http"; text: "普通下载 " + backend.workspaceStats.http.active + "/" + backend.workspaceStats.http.cap; onClicked: backend.setWorkspace("http") }
+                PrimaryButton { objectName: "btWorkspaceEntry"; theme: window.appTheme; compact: true; primary: backend.workspace === "bt"; text: "BT / 磁力 " + backend.workspaceStats.bt.active + "/" + backend.workspaceStats.bt.cap; onClicked: backend.setWorkspace("bt") }
                 PrimaryButton { objectName: "settingsEntry"; theme: window.appTheme; compact: true; text: "设置"; onClicked: backend.openSettings("general") }
             }
         }
@@ -238,9 +227,21 @@ ApplicationWindow {
             }
         }
 
-        ColumnLayout {
+        ScrollView {
+            id: workspaceScroll
+            objectName: "workspaceScroll"
             Layout.fillWidth: true
             Layout.fillHeight: true
+            clip: true
+            contentWidth: availableWidth
+            property real inputHeight: backend.workspace === "video" ? (mixWarning.visible ? 218 : 190)
+                : backend.workspace === "http" ? Math.min(360, window.height * 0.42) : Math.min(400, window.height * 0.44)
+            contentHeight: Math.max(availableHeight, inputHeight + 220 + (logsExpanded ? 190 : 44) + 28 + workspaceContent.spacing * 3 + 28)
+        ColumnLayout {
+            id: workspaceContent
+            x: 22; y: 18
+            width: workspaceScroll.availableWidth - 44
+            height: workspaceScroll.contentHeight - 28
             Layout.leftMargin: 22
             Layout.rightMargin: 22
             Layout.topMargin: 18
@@ -248,6 +249,8 @@ ApplicationWindow {
             spacing: 14
 
             SectionCard {
+                objectName: "videoInputArea"
+                visible: backend.workspace === "video"
                 Layout.fillWidth: true
                 Layout.preferredHeight: mixWarning.visible ? 218 : 190
                 theme: window.appTheme
@@ -257,7 +260,7 @@ ApplicationWindow {
                     anchors.margins: 16
                     spacing: 12
 
-                    Text { text: "添加下载"; color: theme.text; font.pixelSize: 16; font.weight: Font.DemiBold }
+                    Text { text: "视频下载"; color: theme.text; font.pixelSize: 16; font.weight: Font.DemiBold }
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -300,7 +303,7 @@ ApplicationWindow {
                             onClicked: backend.addDownload(urlField.text, true, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text, window.selectedDownloadScope)
                         }
                         PrimaryButton {
-                            theme: window.appTheme; text: "加入队列"
+                            theme: window.appTheme; text: "加入视频队列"
                             enabled: !backend.toolUpdateService.updating
                                 && urlField.text.trim().length > 0
                                 && (window.selectedDownloadScope !== "playlist" || window.analysisMatchesSelection)
@@ -385,9 +388,24 @@ ApplicationWindow {
                 }
             }
 
+            SectionCard {
+                objectName: "httpInputArea"; visible: backend.workspace === "http"
+                Layout.fillWidth: true; Layout.preferredHeight: Math.min(360, window.height * 0.42)
+                theme: window.appTheme
+                HttpImportPane { anchors.fill: parent; anchors.margins: 14; theme: window.appTheme; backend: window.backend }
+            }
+            SectionCard {
+                objectName: "btInputArea"; visible: backend.workspace === "bt"
+                Layout.fillWidth: true; Layout.preferredHeight: Math.min(400, window.height * 0.44)
+                theme: window.appTheme
+                BtImportPane { anchors.fill: parent; anchors.margins: 14; theme: window.appTheme; backend: window.backend }
+            }
+
             RowLayout {
+                objectName: "workspaceTaskArea"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.minimumHeight: 220
                 spacing: 14
 
                 SectionCard {
@@ -404,12 +422,12 @@ ApplicationWindow {
                         RowLayout {
                             Layout.fillWidth: true
                             Text { text: "任务队列"; color: theme.text; font.pixelSize: 16; font.weight: Font.DemiBold }
-                            Text { text: backend.totalTaskCount ? "· " + backend.totalTaskCount + " 个任务" : ""; color: theme.muted; font.pixelSize: 12 }
+                            Text { text: "· " + backend.workspaceStats[backend.workspace].total + " 个任务"; color: theme.muted; font.pixelSize: 12 }
                             Item { Layout.fillWidth: true }
                             PrimaryButton {
                                 theme: window.appTheme
                                 compact: true
-                                visible: window.compactMode
+                                visible: window.compactMode && backend.workspace === "video"
                                 text: "分析详情"
                                 enabled: backend.analysisBusy || !!window.visibleAnalysisResult.title
                                 onClicked: compactAnalysis.open()
@@ -418,73 +436,20 @@ ApplicationWindow {
                             PrimaryButton { theme: window.appTheme; compact: true; text: "清理已完成"; onClicked: backend.clearCompleted() }
                         }
 
-                        ListView {
-                            id: taskList
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            clip: true
-                            spacing: 9
-                            model: backend.taskModel
-                            boundsBehavior: Flickable.StopAtBounds
-                            ScrollBar.vertical: ScrollBar { }
-
-                            delegate: TaskDelegate {
-                                required property var model
-                                width: taskList.width - (taskList.ScrollBar.vertical.visible ? 12 : 0)
-                                theme: window.appTheme
-                                taskId: model.taskId
-                                title: model.title
-                                mediaTitle: model.mediaTitle
-                                author: model.author
-                                site: model.site
-                                status: model.status
-                                statusText: model.statusText
-                                progress: model.progress
-                                speed: model.speed
-                                sizeText: model.sizeText
-                                eta: model.eta
-                                resolution: model.resolution
-                                thumbnail: model.thumbnail
-                                thumbnailUrl: model.thumbnailUrl
-                                expectedFilename: model.expectedFilename
-                                finalFilepath: model.finalFilepath
-                                fileExists: model.fileExists
-                                currentItem: model.currentItem
-                                totalItems: model.totalItems
-                                errorMessage: model.errorMessage
-                                recoveryText: model.recoveryText
-                                onPauseRequested: function(id) { backend.pauseTask(id) }
-                                onResumeRequested: function(id) { backend.resumeTask(id) }
-                                onStartRequested: function(id) { backend.startTask(id) }
-                                onCancelRequested: function(id) { backend.cancelTask(id) }
-                                onRetryRequested: function(id) { backend.retryTask(id) }
-                                onRemoveRequested: function(id) { backend.removeTask(id) }
-                                onOpenFileRequested: function(id) { backend.openTaskFile(id) }
-                                onRedownloadRequested: function(id) { backend.redownloadTask(id) }
-                                onOpenFolderRequested: function(id) { backend.openTaskFolder(id) }
-                                onDetailsRequested: function(id) { backend.openTaskDetails(id) }
-                                onSettingsRequested: function(id) { backend.openTaskSettings(id) }
-                                onCopyUrlRequested: function(id) { backend.copyTaskUrl(id) }
-                                onShareRequested: function(id) { backend.btController.share(id) }
-                            }
-
-                            footer: Item { width: taskList.width; height: 6 }
-
-                            Text {
-                                anchors.centerIn: parent
-                                visible: taskList.count === 0
-                                text: "队列还是空的\n粘贴链接，分析后开始下载"
-                                color: theme.subtle
-                                horizontalAlignment: Text.AlignHCenter
-                                lineHeight: 1.45
-                                font.pixelSize: 14
-                            }
+                        StackLayout {
+                            objectName: "workspaceLists"
+                            Layout.fillWidth: true; Layout.fillHeight: true
+                            currentIndex: ["video", "http", "bt"].indexOf(backend.workspace)
+                            WorkspaceTaskList { workspaceKind: "video"; model: backend.videoTaskModel; backend: window.backend; theme: window.appTheme }
+                            WorkspaceTaskList { workspaceKind: "http"; model: backend.httpTaskModel; backend: window.backend; theme: window.appTheme }
+                            WorkspaceTaskList { workspaceKind: "bt"; model: backend.btTaskModel; backend: window.backend; theme: window.appTheme }
                         }
                     }
                 }
 
                 AnalysisCard {
-                    visible: !window.compactMode
+                    objectName: "videoAnalysisPanel"
+                    visible: !window.compactMode && backend.workspace === "video"
                     Layout.preferredWidth: visible ? 350 : 0
                     Layout.maximumWidth: 420
                     Layout.fillHeight: true
@@ -550,6 +515,7 @@ ApplicationWindow {
                 Text { text: backend.statusMessage || "就绪"; color: theme.muted; font.pixelSize: 11; elide: Text.ElideRight; Layout.maximumWidth: 500 }
             }
         }
+        }
     }
 
     Component.onCompleted: {
@@ -557,7 +523,6 @@ ApplicationWindow {
         window.backend.uiReady()
     }
     onClosing: function(close) {
-        window.backend.prepareExit()
-        close.accepted = true
+        close.accepted = window.backend.prepareExit()
     }
 }

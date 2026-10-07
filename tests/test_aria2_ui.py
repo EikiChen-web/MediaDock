@@ -35,9 +35,9 @@ def test_file_dialog_and_details_both_themes(backend, qapp, tmp_path, theme):
     try:
         assert engine.rootObjects()
         window = engine.rootObjects()[0]
-        dialog = window.findChild(QObject, "fileDownloadDialog")
+        dialog = window.findChild(QObject, "httpInputArea")
         assert dialog is not None
-        dialog.open()
+        backend.setWorkspace("http")
         qapp.processEvents()
         assert dialog.property("visible")
         assert backend.addFileDownloads("https://www.youtube.com/watch?v=AAAAAAAAAAA&token=PRIVATE", str(tmp_path / "files"), "ordinary.bin", 4, False, False)
@@ -50,7 +50,7 @@ def test_file_dialog_and_details_both_themes(backend, qapp, tmp_path, theme):
         assert backend.taskDetails["selected"] == []
         assert backend.taskDetails["measured"] == []
         assert not backend._task_details._process.isOpen()
-        dialog.close()
+        backend.setWorkspace("video")
         backend.closeTaskDetails()
     finally:
         dispose_qml_engine(engine)

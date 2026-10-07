@@ -84,7 +84,7 @@ def compile_owned(command, env, output):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--id", required=True)
-    parser.add_argument("--rc", choices=["RC1", "RC2"], default="RC1")
+    parser.add_argument("--rc", choices=["RC1", "RC2", "RC3"], default="RC1")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch("[a-z0-9]{4,20}", args.id):
@@ -99,7 +99,8 @@ def main():
     if run(["git", "status", "--porcelain"]):
         raise RuntimeError("A clean committed Beta2 tree is required")
     head = run(["git", "rev-parse", "HEAD"])
-    baseline = "ff98098673ac10b0c375336942d0e7be466a4f57" if args.rc == "RC2" else BASELINE
+    baseline = {"RC1": BASELINE, "RC2": "ff98098673ac10b0c375336942d0e7be466a4f57",
+                "RC3": "2c489603df4e0ec68ed7bf45509ec45648c9c62f"}[args.rc]
     run(["git", "merge-base", "--is-ancestor", baseline, head])
     source_manifest = ROOT / "tools/manifest.json"
     baseline_manifest = run(["git", "show", baseline + ":tools/manifest.json"])

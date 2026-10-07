@@ -41,20 +41,20 @@ def test_global_authority_navigation_import_and_readonly_details(backend, qapp, 
             backend.openSettings(section); settle(qapp)
             assert dialog.property("currentSection") == section and dialog.property("visible")
         dialog.close(); settle(qapp)
-        imports = next(o for o in window.findChildren(QObject) if o.property("title") == "BT / 磁力")
-        imports.open(); settle(qapp)
+        imports = window.findChild(QObject, "btInputArea")
+        backend.setWorkspace("bt"); settle(qapp)
         assert not imports.findChild(QObject, "btNetwork")
         assert not imports.findChild(QObject, "trackerSourceUrl")
         assert not imports.findChild(QObject, "btConcurrency")
         click(window, window.findChild(QObject, "btGlobalSettingsLink"), qapp)
         assert dialog.property("currentSection") == "bt"
-        dialog.close(); imports.close(); settle(qapp)
-        files = window.findChild(QObject, "fileDownloadDialog")
-        files.open(); settle(qapp)
+        dialog.close(); settle(qapp)
+        files = window.findChild(QObject, "httpInputArea")
+        backend.setWorkspace("http"); settle(qapp)
         assert not files.findChild(QObject, "fileHttpProxy")
         click(window, window.findChild(QObject, "fileGlobalSettingsLink"), qapp)
         assert dialog.property("currentSection") == "network"
-        dialog.close(); files.close(); settle(qapp)
+        dialog.close(); settle(qapp)
         task = new_task(backend, tmp_path)
         backend.openTaskDetails(task["id"]); settle(qapp)
         details = window.findChild(QObject, "btDetailsDialog")
@@ -196,7 +196,7 @@ def test_settings_and_tracker_fit_resolution_scaling_matrix(backend, qapp, tmp_p
             backend.openSettings(section); settle(qapp)
             footer = window.findChild(QObject, "settingsActionBar")
             position = footer.mapToScene(QPointF(0, 0))
-            assert position.y() >= 0 and position.y() + footer.height() <= window.height()
+            assert position.y() >= 0 and position.y() + footer.height() <= footer.window().height()
             assert window.findChild(QObject, "settingsPages").property("height") > 120
         window.findChild(QObject, "settingsDialog").close(); settle(qapp)
         backend.openTaskSettings(task["id"]); settle(qapp)
@@ -255,8 +255,8 @@ def test_file_import_cannot_change_global_defaults_even_on_failure(backend, qapp
     try:
         window = engine.rootObjects()[0]
         before = deepcopy(backend._settings_model.to_dict())
-        dialog = window.findChild(QObject, "fileDownloadDialog")
-        dialog.open(); settle(qapp)
+        dialog = window.findChild(QObject, "httpInputArea")
+        backend.setWorkspace("http"); settle(qapp)
         window.findChild(QObject, "fileDownloadDirectory").setProperty("text", str(tmp_path / "files"))
         window.findChild(QObject, "fileDownloadName").setProperty("text", "owned.bin")
         window.findChild(QObject, "fileConnections").setProperty("currentIndex", 2)
@@ -286,6 +286,7 @@ def test_task_card_pending_start_and_paused_resume(backend, qapp, tmp_path, monk
     monkeypatch.setattr(backend._engine_router, "is_running", lambda task_id: False)
     first = new_task(backend, tmp_path)
     second = new_task(backend, tmp_path, "b")
+    backend.setWorkspace("bt")
     engine = QQmlApplicationEngine(); engine.setInitialProperties({"backend": backend})
     engine.load(QUrl.fromLocalFile(str(ROOT / "src/mediadock/qml/Main.qml")))
     try:
@@ -317,6 +318,7 @@ def test_task_card_pending_start_and_paused_resume(backend, qapp, tmp_path, monk
 def test_task_remove_confirmation_stays_bound_after_delegate_change(backend, qapp, tmp_path):
     first = new_task(backend, tmp_path)
     second = new_task(backend, tmp_path, "b")
+    backend.setWorkspace("bt")
     engine = QQmlApplicationEngine(); warnings = []
     engine.warnings.connect(lambda values: warnings.extend(v.toString() for v in values))
     engine.setInitialProperties({"backend": backend}); engine.load(QUrl.fromLocalFile(str(ROOT / "src/mediadock/qml/Main.qml")))

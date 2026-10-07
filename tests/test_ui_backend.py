@@ -197,7 +197,7 @@ def test_redownload_creates_forced_copy_without_mutating_terminal_task(
     )
     # Keep this regression test at the queue boundary; the real scheduler still
     # starts the new task through the same ``enqueue(start=True)`` path.
-    monkeypatch.setattr(backend._queue, "pump", lambda: [])
+    monkeypatch.setattr(backend._queue.queue_for("video"), "pump", lambda: [])
 
     backend.redownloadTask("terminal-redownload")
 
@@ -319,7 +319,7 @@ def test_redownload_keeps_distinct_qml_delegate_identity_and_progress(
         list_views = [
             item
             for item in visual_items(engine.rootObjects()[0].property("contentItem"))
-            if item.property("reuseItems") is not None
+            if item.objectName() == "videoTaskList"
         ]
         assert len(list_views) == 1
         list_views[0].setProperty("reuseItems", True)
@@ -492,6 +492,8 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
         assert settings_navigation is not None
         assert tool_updates_page is not None
         settings_dialog.open()
+        settings_dialog.setProperty("screenBounds", {"width": 800, "height": 650})
+        settings_dialog.resize(800, 650)
         settings_navigation.setProperty("currentIndex", 5)
         backend.toggleTheme()
         settle_qt_events(qapp)
@@ -686,12 +688,16 @@ def test_tool_updates_page_layout_scrolls_at_small_size_and_stays_stable(
 
         window.setProperty("width", 1360)
         window.setProperty("height", 860)
+        settings_dialog.setProperty("screenBounds", {"width": 1360, "height": 860})
+        settings_dialog.resize(1360, 860)
         settle()
         wide_rects = [geometry_in(group, preferences) for group in groups]
         assert len({round(rect[1]) for rect in wide_rects}) == 1
 
         window.setProperty("width", 800)
         window.setProperty("height", 650)
+        settings_dialog.setProperty("screenBounds", {"width": 800, "height": 650})
+        settings_dialog.resize(800, 650)
         settle()
         deno_card = find_visual_item(content, "toolCard_deno")
         assert deno_card is not None
@@ -714,7 +720,7 @@ def test_tool_updates_page_layout_scrolls_at_small_size_and_stays_stable(
         assert deno_in_view[1] >= -1
         assert deno_in_view[1] + deno_in_view[3] <= float(scroll.property("height")) - 16 + 1
 
-        window_content = window.property("contentItem")
+        window_content = settings_dialog.property("contentItem")
         assert window_content is not None
         scroll_in_dialog = geometry_in(scroll, window_content)
         footer_in_dialog = geometry_in(footer, window_content)

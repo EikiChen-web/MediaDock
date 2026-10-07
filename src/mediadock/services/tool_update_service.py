@@ -736,6 +736,7 @@ class ToolUpdateService(QObject):
         path_resolver: Callable[[str], str | None] | None = None,
         tool_resolver: ToolResolver | None = None,
         provider: ToolUpdateProvider | None = None,
+        stop_gate: Callable[[], bool] | None = None,
         background: bool = True,
         parent: QObject | None = None,
     ) -> None:
@@ -747,6 +748,7 @@ class ToolUpdateService(QObject):
         self._manager = process_manager  # compatibility only; never used to update files
         self._tool_resolver = tool_resolver or ToolResolver(path_resolver=path_resolver)
         self._provider = provider or NullToolUpdateProvider()
+        self._stop_gate = stop_gate
         self._background = background
         self._executor: ThreadPoolExecutor | None = None
         self._closed = False
@@ -1240,16 +1242,28 @@ class ToolUpdateService(QObject):
         if self._closed or self.busy:
             self.toastRequested.emit("另一项工具操作正在进行", "warning")
             return
-        if self._busy_provider():
+        # Close admission before requesting stop. The callback processes native
+        # acknowledgements; no component replacement starts until all queues
+        # and analysis processes are safe.
+        self._operation = operation
+        self.stateChanged.emit()
+        safe = True
+        if self._stop_gate is not None:
+            try:
+                safe = bool(self._stop_gate())
+            except Exception:
+                safe = False
+        if not safe or self._busy_provider():
+            self._operation = ""
             message = "当前有媒体任务正在使用该组件，请等待任务结束后更新。"
             for key in keys:
                 self._records[key].status = ToolUpdateStatus.IN_USE
                 self._records[key].message = message
                 self._records[key].update_reason = message
             self.toolsChanged.emit()
+            self.stateChanged.emit()
             self.toastRequested.emit(message, "warning")
             return
-        self._operation = operation
         pending = []
         for key in keys:
             record = self._records[key]

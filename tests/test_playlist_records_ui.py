@@ -138,7 +138,7 @@ def test_duplicate_playlist_batch_starts_only_one_command_per_video(backend, tmp
 
     monkeypatch.setattr(backend._coordinator, "start_task", start)
     from mediadock.core.queue_policy import legacy_policy
-    backend._queue.configure_policy(legacy_policy(), shared_limit=2)
+    backend._queue.configure_policy({**legacy_policy(), "video": 2})
     notices = []
     backend.toastRequested.connect(lambda message, kind: notices.append(message))
     backend._playlist_result = payload()
@@ -229,8 +229,8 @@ def test_updater_queue_scheduling_gate_covers_background_operation(backend, monk
         assert observed == [True]  # Gate is already set when the worker enters.
         assert queue.set_proxy_available(True) == []
         backend.removeTask(completed["id"])
-        queue.set_max_concurrent(2)
-        queue.process_stopped(completed["id"])
+        queue.configure_policy({**queue.policy, "video": 2})
+        queue.queue_for("video").process_stopped(completed["id"])
         assert queue.get_task(task["id"])["status"] == "pending"
         assert started == []
         pump.reset_mock()

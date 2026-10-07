@@ -26,18 +26,18 @@ def test_bt_dialog_tree_and_details_render(backend, qapp, theme, tmp_path):
     try:
         assert engine.rootObjects()
         root = engine.rootObjects()[0]
-        dialog = next(o for o in root.findChildren(QObject) if o.property("title") == "BT / 磁力")
-        dialog.open()
+        backend.setWorkspace("bt")
+        dialog = root.findChild(QObject, "btInputArea")
         qapp.processEvents()
         assert dialog.property("visible")
-        assert root.findChild(QObject, "btDownloadEntry")
+        assert root.findChild(QObject, "btWorkspaceEntry")
         assert controller.fileModel.rowCount() == 3
         controller.files.selectAll(False)
         assert "0 个文件" in controller.selectedSummary
         controller.files.selectRow(0, True)
         assert "2 个文件" in controller.selectedSummary
         assert not backend._bt_engine.owner.process
-        dialog.close()
+        backend.setWorkspace("video")
         qapp.processEvents()
         task = backend._queue.enqueue(make_bt_task(metadata(), str(tmp_path), [4, 0], "loopback"))
         backend.openTaskDetails(task["id"])

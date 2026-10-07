@@ -29,6 +29,7 @@ from .database import Database
 from mediadock.core.file_transfer import NAMESPACE, assert_target_available, is_file_task
 from mediadock.core.bt_transfer import is_bt_task, assert_unique
 from mediadock.core.queue_policy import category, validate_policy, legacy_policy
+from mediadock.core.queue_identity import task_identity
 
 
 TASK_STATUSES = frozenset(
@@ -137,8 +138,10 @@ class TaskQueue:
         max_concurrent: int = 1,
         restore: bool = True,
         auto_resume: bool = False,
+        queue_kind: str | None = None,
     ) -> None:
         self.database = database
+        self.queue_kind = queue_kind
         self.process_manager = process_manager
         self.network_checker = network_checker
         self.max_concurrent = max(1, int(max_concurrent))
@@ -261,6 +264,7 @@ class TaskQueue:
                 if key not in storage_keys
             }
         )
+        record["engine"], record["queue_kind"] = task_identity(record)
         return record
 
     def _persist(self, task: Mapping[str, Any]) -> dict[str, Any]:
@@ -275,6 +279,8 @@ class TaskQueue:
         start: bool = False,
     ) -> dict[str, Any]:
         record = self._prepare_task(task)
+        if self.queue_kind and record["queue_kind"] != self.queue_kind:
+            raise ValueError("任务不属于此工作区队列")
         with self._lock:
             if record["id"] in self._tasks:
                 raise ValueError(f"task already exists: {record['id']}")
@@ -308,6 +314,8 @@ class TaskQueue:
             return []
         rows = self.database.list_tasks()
         prepared_rows = [self._prepare_task(row) for row in rows]
+        if self.queue_kind:
+            prepared_rows = [row for row in prepared_rows if row["queue_kind"] == self.queue_kind]
         prepared_rows.sort(
             key=lambda task: (
                 int(task.get("enqueue_seq") or 0),

@@ -272,7 +272,7 @@ def test_update_checkboxes_click_and_persist(qapp, tmp_path, monkeypatch, theme)
             assert not control.property("checked")
         def click(control):
             point = control.mapToScene(QPointF(12, control.height() / 2)).toPoint()
-            QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
+            QTest.mouseClick(window.findChild(QObject, "settingsDialog"), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
             settle_qt_events(qapp)
         click(auto)
         assert auto.property("checked") and startup.property("checked")

@@ -69,7 +69,7 @@ def test_v3_migrates_directly_to_v4_enqueue_order(tmp_path) -> None:
         connection.execute("PRAGMA user_version = 3")
 
     migrated = Database(db_path)
-    assert migrated.schema_version == 4
+    assert migrated.schema_version == SCHEMA_VERSION
     with sqlite3.connect(db_path) as connection:
         columns = {
             row[1] for row in connection.execute("PRAGMA table_info(tasks)")

@@ -2,17 +2,46 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Dialog {
+ApplicationWindow {
     id: root
     required property var theme
     required property var backend
-    parent: Overlay.overlay
-    anchors.centerIn: parent
-    width: Math.min(parent ? parent.width - 32 : 1000, 1000)
-    height: Math.min(parent ? parent.height - 32 : 740, 740)
-    modal: true
-    closePolicy: Popup.CloseOnEscape
-    padding: 0
+    required property var ownerWindow
+    transientParent: ownerWindow
+    modality: Qt.ApplicationModal
+    flags: Qt.Dialog | Qt.WindowTitleHint | Qt.WindowSystemMenuHint | Qt.WindowCloseButtonHint
+    visible: false
+    title: "MediaDock · 全局设置"
+    color: theme.surface
+    palette: ownerWindow.palette
+    property var screenBounds: ({width: 1000, height: 740})
+    minimumWidth: Math.min(900, screenBounds.width)
+    minimumHeight: Math.min(600, screenBounds.height)
+    maximumWidth: screenBounds.width
+    maximumHeight: screenBounds.height
+    function open() {
+        var geometry = backend.settingsGeometry(ownerWindow.screen.name)
+        screenBounds = geometry.bounds
+        width = geometry.width; height = geometry.height; x = geometry.x; y = geometry.y
+        visible = true; raise(); requestActivate()
+    }
+    Shortcut { sequence: "Escape"; enabled: root.visible; onActivated: root.close() }
+    onActiveFocusItemChanged: Qt.callLater(revealFocus)
+    function revealFocus() {
+        var focus = activeFocusItem
+        if (!visible || !focus) return
+        var pages = [generalScroll, downloadsScroll, networkScroll, btScroll, videoScroll]
+        var scroll = pages[nav.currentIndex]
+        if (!scroll || !scroll.contentItem) return
+        var flick = scroll.contentItem
+        var ancestor = focus.parent
+        while (ancestor && ancestor !== flick.contentItem) ancestor = ancestor.parent
+        if (!ancestor) return
+        var top = focus.mapToItem(flick.contentItem, 0, 0).y
+        if (top < flick.contentY) flick.contentY = Math.max(0, top - 8)
+        else if (top + focus.height > flick.contentY + flick.height)
+            flick.contentY = Math.min(flick.contentHeight - flick.height, top + focus.height - flick.height + 8)
+    }
     readonly property var sections: ["general", "downloads", "network", "bt", "video", "components"]
     readonly property string currentSection: sections[nav.currentIndex]
     function openSection(section) {
@@ -20,7 +49,7 @@ Dialog {
         nav.currentIndex = position < 0 ? 0 : position
         if (!visible) open()
     }
-    onOpened: {
+    onVisibleChanged: if (visible) {
         var s = backend.settings || {}
         directoryField.text = s.downloadDirectory || ""
         fileConnections.currentIndex = Math.max(0, fileConnections.model.indexOf(String(s.fileDefaultConnections || 4)))
@@ -40,10 +69,11 @@ Dialog {
         archivePath.text = s.archiveDirectory || ""; fragmentConcurrency.value = s.fragmentConcurrent || 1; customArgs.text = s.customArgs || ""
         queuePane.load(); btPane.load()
     }
-    onClosed: backend.btImports.cancelSources()
+    onClosing: { backend.saveSettingsGeometry(x, y, width, height); backend.btImports.cancelSources() }
     background: Rectangle { color: root.theme.surface; radius: root.theme.radiusLarge; border.width: 1; border.color: root.theme.border }
-    contentItem: ColumnLayout {
-        spacing: 0; clip: true
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
         RowLayout {
             Layout.fillWidth: true; Layout.preferredHeight: 56; Layout.leftMargin: 20; Layout.rightMargin: 16
             Text { text: "全局设置"; color: root.theme.text; font.pixelSize: 20; font.weight: Font.DemiBold }
@@ -74,9 +104,10 @@ Dialog {
             StackLayout {
                 id: settingsPages; objectName: "settingsPages"
                 Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumWidth: 0; Layout.minimumHeight: 0; clip: true; currentIndex: nav.currentIndex
-                ScrollView {
-                    id: generalScroll; clip: true; contentWidth: availableWidth
+                SettingsScrollView {
+                    id: generalScroll; objectName: "generalSettingsScroll"; clip: true; contentWidth: availableWidth; contentHeight: generalContent.implicitHeight + 36
                     ColumnLayout {
+                        id: generalContent; height: implicitHeight
                         width: generalScroll.availableWidth - 40; x: 20; y: 18; spacing: 14
                         Text { text: "常规"; color: root.theme.text; font.pixelSize: 17 }
                         Text { text: "默认主题"; color: root.theme.muted }
@@ -88,9 +119,10 @@ Dialog {
                         CheckBox { id: restoreCheck; text: "启动时恢复未完成任务" }
                     }
                 }
-                ScrollView {
-                    id: downloadsScroll; clip: true; contentWidth: availableWidth
+                SettingsScrollView {
+                    id: downloadsScroll; objectName: "downloadsSettingsScroll"; clip: true; contentWidth: availableWidth; contentHeight: downloadsContent.implicitHeight + 36
                     ColumnLayout {
+                        id: downloadsContent; height: implicitHeight
                         width: downloadsScroll.availableWidth - 40; x: 20; y: 18; spacing: 16
                         Text { text: "下载与队列"; color: root.theme.text; font.pixelSize: 17 }
                         RowLayout {
@@ -103,9 +135,10 @@ Dialog {
                         ConcurrencySettingsPane { id: queuePane; theme: root.theme; backend: root.backend; Layout.fillWidth: true }
                     }
                 }
-                ScrollView {
-                    id: networkScroll; clip: true; contentWidth: availableWidth
+                SettingsScrollView {
+                    id: networkScroll; clip: true; contentWidth: availableWidth; contentHeight: networkContent.implicitHeight + 36
                     ColumnLayout {
+                        id: networkContent; height: implicitHeight
                         width: networkScroll.availableWidth - 40; x: 20; y: 18; spacing: 14
                         Text { text: "网络"; color: root.theme.text; font.pixelSize: 17 }
                         LabeledField { id: proxyField; objectName: "settingsProxyUrl"; theme: root.theme; label: "HTTP 代理 URL"; Layout.fillWidth: true }
@@ -124,18 +157,20 @@ Dialog {
                         }
                     }
                 }
-                ScrollView {
-                    id: btScroll; clip: true; contentWidth: availableWidth
+                SettingsScrollView {
+                    id: btScroll; objectName: "btSettingsScroll"; clip: true; contentWidth: availableWidth; contentHeight: btContent.implicitHeight + 36
                     ColumnLayout {
+                        id: btContent; height: implicitHeight
                         width: btScroll.availableWidth - 40; x: 20; y: 18; spacing: 22
                         BtSettingsPane { id: btPane; theme: root.theme; controller: root.backend.btController; Layout.fillWidth: true }
                         Rectangle { Layout.fillWidth: true; height: 1; color: root.theme.border }
                         TrackerSourcesPane { theme: root.theme; backend: root.backend; Layout.fillWidth: true }
                     }
                 }
-                ScrollView {
-                    id: videoScroll; clip: true; contentWidth: availableWidth
+                SettingsScrollView {
+                    id: videoScroll; objectName: "videoSettingsScroll"; clip: true; contentWidth: availableWidth; contentHeight: videoContent.implicitHeight + 36
                     ColumnLayout {
+                        id: videoContent; height: implicitHeight
                         width: videoScroll.availableWidth - 40; x: 20; y: 18; spacing: 14
                         Text { text: "视频 · yt-dlp 默认设置"; color: root.theme.text; font.pixelSize: 17 }
                         Text { text: "默认画质"; color: root.theme.muted }
@@ -159,7 +194,7 @@ Dialog {
                         LabeledField { id: cookieFile; theme: root.theme; label: "cookies.txt 路径"; Layout.fillWidth: true }
                         LabeledField { id: archivePath; theme: root.theme; label: "Archive 目录"; Layout.fillWidth: true }
                         LabeledField { id: customArgs; theme: root.theme; label: "自定义 yt-dlp 参数"; Layout.fillWidth: true }
-                        Text { text: "参数会安全分词，不通过 shell。请勿粘贴 Cookie、令牌或签名 URL。"; color: root.theme.warning; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                        Text { objectName: "videoLastSetting"; text: "参数会安全分词，不通过 shell。请勿粘贴 Cookie、令牌或签名 URL。"; color: root.theme.warning; wrapMode: Text.Wrap; Layout.fillWidth: true }
                     }
                 }
                 ToolUpdatesPage { id: toolsPage; theme: root.theme; backend: root.backend; service: root.backend.toolUpdateService; btComponent: root.backend.btController.componentStatus; Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 0; Layout.minimumWidth: 0 }
@@ -180,7 +215,7 @@ Dialog {
                     sleepMin: sleepMin.value, sleepMax: sleepMax.value, fragmentRetries: fragmentRetries.value,
                     youtubeCookie: ytCookie.values[ytCookie.currentIndex], bilibiliCookie: biliCookie.values[biliCookie.currentIndex], genericCookie: genericCookie.values[genericCookie.currentIndex],
                     cookieFile: cookieFile.text, ytDlpPath: toolsPage.pathDraft.ytDlpPath, ffmpegPath: toolsPage.pathDraft.ffmpegPath, denoPath: toolsPage.pathDraft.denoPath,
-                    archiveDirectory: archivePath.text, fileDefaultConnections: Number(fileConnections.currentText), maxConcurrent: queuePane.sharedLimit, queuePolicy: queuePane.policy(), queueConsent: queuePane.consent,
+                    archiveDirectory: archivePath.text, fileDefaultConnections: Number(fileConnections.currentText), queuePolicy: queuePane.policy(),
                     fragmentConcurrent: fragmentConcurrency.value, customArgs: customArgs.text})) root.close()
             }
         }

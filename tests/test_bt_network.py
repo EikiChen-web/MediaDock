@@ -175,7 +175,7 @@ def test_switch_setup_error_leaves_old_profile_retryable(backend, tmp_path, monk
     old = controller.networkProfile
     def fail(*args, **kwargs):
         raise OSError("personal-sensitive-path")
-    monkeypatch.setattr(backend._queue, "pause", fail)
+    monkeypatch.setattr(backend._queue.queue_for("bt"), "pause", fail)
     assert not controller.applyNetwork("direct", "", 0, 0, False, False, False, True)
     assert not controller.switching and not controller._switch_timer.isActive()
     assert controller._next_profile is None and controller.networkProfile == old

@@ -10,8 +10,9 @@ def main():
     parser.add_argument("--binding", required=True)
     parser.add_argument("--binding-sha256", required=True)
     args = parser.parse_args()
-    package(args.binding, args.binding_sha256)
-    args.id = "rc2" + uuid4().hex[:10]
+    candidate = package(args.binding, args.binding_sha256)
+    stage = "rc3" if "-RC3-" in candidate.name else "rc2"
+    args.id = stage + uuid4().hex[:10]
     args.source = False
     work = ROOT / ".cache/btux" / ("demo" + args.id)
     print("Demo ID: " + args.id, flush=True)

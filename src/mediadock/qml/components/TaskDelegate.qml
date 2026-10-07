@@ -27,6 +27,10 @@ Rectangle {
     property int totalItems: 0
     property string errorMessage: ""
     property string recoveryText: ""
+    property string queueKind: "video"
+    property string typeSummary: ""
+    property bool selected: false
+    signal selectedRequested(string taskId)
 
     signal pauseRequested(string taskId)
     signal resumeRequested(string taskId)
@@ -55,7 +59,7 @@ Rectangle {
     radius: theme.radius
     color: mouse.hovered ? theme.cardHover : theme.surface
     border.width: 1
-    border.color: status === "failed" ? Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.55) : theme.border
+    border.color: selected ? theme.accent : status === "failed" ? Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.55) : theme.border
     Behavior on color { ColorAnimation { duration: 140 } }
 
     HoverHandler { id: mouse }
@@ -66,7 +70,7 @@ Rectangle {
         spacing: 14
 
         Rectangle {
-            Layout.preferredWidth: root.width < 820 ? 90 : 150
+            Layout.preferredWidth: root.queueKind === "video" ? (root.width < 820 ? 90 : 150) : 56
             Layout.fillHeight: true
             Layout.maximumHeight: 96
             radius: theme.radiusSmall
@@ -76,7 +80,7 @@ Rectangle {
                 id: thumbnailImage
                 objectName: "taskThumbnailImage"
                 anchors.fill: parent
-                source: root.thumbnail || root.thumbnailUrl
+                source: root.queueKind === "video" ? (root.thumbnail || root.thumbnailUrl) : ""
                 asynchronous: true
                 cache: true
                 fillMode: Image.PreserveAspectCrop
@@ -86,7 +90,7 @@ Rectangle {
                 objectName: "taskThumbnailPlaceholder"
                 anchors.centerIn: parent
                 visible: thumbnailImage.status !== Image.Ready
-                text: root.resolution === "普通文件" ? "文件" : root.site === "youtube" ? "YT" : root.site === "bilibili" ? "B站" : "WEB"
+                text: root.queueKind === "bt" ? "BT" : root.queueKind === "http" ? "文件" : root.site === "youtube" ? "YT" : root.site === "bilibili" ? "B站" : "WEB"
                 color: theme.subtle
                 font.pixelSize: 18
                 font.weight: Font.Bold
@@ -103,6 +107,7 @@ Rectangle {
                 spacing: 9
                 Text {
                     objectName: "taskMediaTitle"
+                    TapHandler { onTapped: root.selectedRequested(root.taskId) }
                     Layout.fillWidth: true
                     text: root.mediaTitle || root.title || "等待获取标题"
                     textFormat: Text.PlainText
@@ -136,9 +141,10 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 10
-                Text { text: root.site === "youtube" ? "YouTube" : root.site === "bilibili" ? "Bilibili" : "通用站点"; color: theme.muted; font.pixelSize: 12 }
-                Text { visible: root.author.length > 0; text: root.author; color: theme.muted; font.pixelSize: 12; elide: Text.ElideRight; Layout.maximumWidth: 180 }
-                Text { text: root.resolution || "原始最高"; color: theme.muted; font.pixelSize: 12 }
+                Text { visible: root.queueKind === "video"; text: root.site === "youtube" ? "YouTube" : root.site === "bilibili" ? "Bilibili" : "通用站点"; color: theme.muted; font.pixelSize: 12 }
+                Text { visible: root.queueKind === "video" && root.author.length > 0; text: root.author; color: theme.muted; font.pixelSize: 12; elide: Text.ElideRight; Layout.maximumWidth: 180 }
+                Text { visible: root.queueKind === "video"; text: root.resolution || "原始最高"; color: theme.muted; font.pixelSize: 12 }
+                Text { objectName: "taskTypeSummary"; text: root.typeSummary; color: theme.muted; font.pixelSize: 12; elide: Text.ElideRight; Layout.maximumWidth: 280 }
                 Text { visible: root.totalItems > 1; text: root.currentItem + " / " + root.totalItems; color: theme.muted; font.pixelSize: 12 }
                 Item { Layout.fillWidth: true }
                 Text { text: root.speed || "—"; color: theme.text; font.pixelSize: 12 }

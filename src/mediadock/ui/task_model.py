@@ -3,6 +3,8 @@
 from __future__ import annotations
 from mediadock.core.file_transfer import NAMESPACE, is_file_task
 from mediadock.core.bt_transfer import is_bt_task
+from mediadock.core.queue_identity import task_identity
+from urllib.parse import urlsplit
 
 from typing import Any, Mapping
 
@@ -113,6 +115,8 @@ class TaskListModel(QAbstractListModel):
     FileExistsRole = Qt.UserRole + 19
     RecoveryTextRole = Qt.UserRole + 20
     StatusTextRole = Qt.UserRole + 21
+    QueueKindRole = Qt.UserRole + 22
+    TypeSummaryRole = Qt.UserRole + 23
 
     _ROLE_NAMES = {
         TaskIdRole: b"taskId",
@@ -136,6 +140,8 @@ class TaskListModel(QAbstractListModel):
         FileExistsRole: b"fileExists",
         RecoveryTextRole: b"recoveryText",
         StatusTextRole: b"statusText",
+        QueueKindRole: b"queueKind",
+        TypeSummaryRole: b"typeSummary",
     }
 
     def __init__(self, tasks: list[Mapping[str, Any]] | None = None, parent=None) -> None:
@@ -155,6 +161,23 @@ class TaskListModel(QAbstractListModel):
         return self._role_value(self._tasks[index.row()], role)
 
     def _role_value(self, task: Mapping[str, Any], role: int) -> Any:
+        if role == self.QueueKindRole:
+            return task_identity(task)[1]
+        if role == self.TypeSummaryRole:
+            options = task.get("raw_options") or {}
+            if is_file_task(task):
+                transfer = options[NAMESPACE]
+                try:
+                    host = urlsplit(task.get("url", "")).hostname or "HTTP"
+                except ValueError:
+                    host = "HTTP"
+                return f"{host} · {transfer.get('connections', 1)} connections"
+            if is_bt_task(task):
+                bt = options["bt"]
+                return (f"↑ {format_bytes(bt.get('upload_rate', 0))}/s · "
+                        f"Peers {bt.get('connected_peers', 0)} · Seeds {bt.get('connected_seeds', 0)}")
+            duration = (options.get("metadata") or {}).get("duration", task.get("duration"))
+            return str(task.get("container", "mkv")).upper() + (" · " + format_eta(duration) if duration else "")
         if role == self.TaskIdRole:
             return str(task.get("id", ""))
         if role == self.TitleRole:

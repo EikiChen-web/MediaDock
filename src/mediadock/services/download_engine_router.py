@@ -11,10 +11,11 @@ class DownloadEngineRouter:
 
     def set_queue(self, queue):
         self.queue = queue
-        self.video.set_queue(queue)
-        self.files.set_queue(queue)
+        typed = getattr(queue, "queue_for", None)
+        self.video.set_queue(typed("video") if typed else queue)
+        self.files.set_queue(typed("http") if typed else queue)
         if self.bt is not None:
-            self.bt.set_queue(queue)
+            self.bt.set_queue(typed("bt") if typed else queue)
 
     def start_task(self, task):
         engine = engine_id(task)

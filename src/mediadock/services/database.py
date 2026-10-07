@@ -17,9 +17,10 @@ from pathlib import Path
 import sqlite3
 import threading
 from typing import Any
+from mediadock.core.queue_identity import task_identity
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def _utc_now() -> str:
@@ -47,6 +48,8 @@ def _normalise_value(value: Any) -> Any:
 TASK_COLUMNS = (
     "id",
     "enqueue_seq",
+    "engine",
+    "queue_kind",
     "url",
     "site",
     "title",
@@ -152,6 +155,7 @@ class Database:
                 2: self._migration_002,
                 3: self._migration_003,
                 4: self._migration_004,
+                5: self._migration_005,
             }
             for version in sorted(migrations):
                 if version in applied:
@@ -307,6 +311,17 @@ class Database:
             "ON tasks(enqueue_seq)"
         )
 
+    @staticmethod
+    def _migration_005(connection: sqlite3.Connection) -> None:
+        existing = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
+        for column in ("engine", "queue_kind"):
+            if column not in existing:
+                connection.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
+        for row in connection.execute("SELECT id, raw_options_json, engine, queue_kind FROM tasks"):
+            engine, kind = task_identity(dict(row))
+            connection.execute("UPDATE tasks SET engine = ?, queue_kind = ? WHERE id = ?",
+                               (engine, kind, row["id"]))
+
     @property
     def schema_version(self) -> int:
         with self.connection() as connection:
@@ -396,6 +411,7 @@ class Database:
         record["id"] = str(source["id"])
         record["url"] = str(source["url"])
         record["raw_options_json"] = raw_options
+        record["engine"], record["queue_kind"] = task_identity({**source, "raw_options": raw_options_mapping})
         record["media_title"] = str(
             source.get("media_title") or source.get("title") or ""
         )

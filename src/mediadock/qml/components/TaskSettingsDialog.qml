@@ -22,6 +22,9 @@ Dialog {
         boundTask = taskId; boundGeneration = generation; optionsRevision = details.options_revision || ""
         choices = (details.priorities || []).slice(); down.value = (details.download_limit || 0) / 1024; up.value = (details.upload_limit || 0) / 1024
         confirmProfile.checked = false; confirmSharing.checked = false; tabs.currentIndex = 0; trackerPanel.clearSelection()
+        httpConnections.currentIndex = [1, 4, 8].indexOf(details.connections || 4)
+        httpLimit.value = (details.download_limit || 0) / 1024
+        adoptHttpRoute.checked = false
     }
     onOpened: load()
     onSessionChanged: if (visible) load()
@@ -84,11 +87,30 @@ Dialog {
                 }
             }
         }
-        Text { visible: !root.details.is_bt; text: root.details.summary || "任务已移除"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
-        Item { visible: !root.details.is_bt; Layout.fillHeight: true }
+        ColumnLayout {
+            visible: root.details.is_http || false; Layout.fillWidth: true; Layout.fillHeight: true; spacing: 14
+            Text { text: "普通文件 · 任务参数"; color: root.theme.text }
+            Text { text: "单任务下载限速（KiB/s，0 不限速）"; color: root.theme.muted }
+            SpinBox { id: httpLimit; objectName: "httpTaskDownloadLimit"; from: 0; to: 1048576; editable: true; enabled: root.details.can_save || false }
+            Text { text: "单文件连接数"; color: root.theme.muted }
+            ThemedComboBox { id: httpConnections; objectName: "httpTaskConnections"; theme: root.theme; model: ["1", "4", "8"]; enabled: root.details.can_save || false }
+            TextEdit { text: root.details.directory || ""; readOnly: true; selectByMouse: true; color: root.theme.text; textFormat: TextEdit.PlainText; wrapMode: TextEdit.WrapAnywhere; Layout.fillWidth: true }
+            Text { text: "目标与断点目录在创建时绑定；当前安全合同不允许修改原任务目录。更改连接数或限速前请暂停并等待停止确认。"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Text { text: "本任务网络策略：" + ((root.details.network || {}).mode || "未知"); color: root.theme.text }
+            CheckBox { id: adoptHttpRoute; objectName: "httpTaskAdoptRoute"; property string revision: ""; text: "确认本任务采用当前全局网络策略"; enabled: root.details.can_save || false; onToggled: revision = checked ? root.backend.httpRouteRevision : "" }
+            PrimaryButton { theme: root.theme; text: "查看全局网络设置"; onClicked: root.backend.openSettings("network") }
+            Item { Layout.fillHeight: true }
+        }
+        Text { visible: !root.details.is_bt && !root.details.is_http; text: root.details.summary || "任务已移除"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+        Item { visible: !root.details.is_bt && !root.details.is_http; Layout.fillHeight: true }
         RowLayout {
             Layout.fillWidth: true
             Item { Layout.fillWidth: true }
+            PrimaryButton { objectName: "httpTaskSettingsSave"; theme: root.theme; primary: true; text: "保存任务设置"; visible: root.details.is_http || false; enabled: root.details.can_save || false; onClicked: {
+                if (root.backend.saveHttpTaskSettings(root.boundTask, root.boundGeneration, root.optionsRevision,
+                    {connections: Number(httpConnections.currentText), download_limit: httpLimit.value * 1024,
+                     adopt_route: adoptHttpRoute.checked, route_revision: adoptHttpRoute.revision})) root.load()
+            } }
             PrimaryButton { objectName: "taskSettingsSave"; theme: root.theme; primary: true; text: "保存任务设置"; visible: !!root.details.is_bt && tabs.currentIndex < 2; enabled: root.details.can_save || false; onClicked: {
                 if (root.backend.saveTaskSettings(root.boundTask, root.boundGeneration, root.optionsRevision,
                     {priorities: root.choices, download_limit: down.value * 1024, upload_limit: up.value * 1024})) root.load()

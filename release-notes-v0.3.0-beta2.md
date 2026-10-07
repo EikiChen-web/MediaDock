@@ -1,7 +1,10 @@
 # MediaDock v0.3.0-beta2 candidate
 
-This candidate adds per-task Tracker management, bounded torrent and Tracker
-list URL imports, and independently configured BT/file/video task quotas.
+The RC3 candidate adds separate Video, HTTP, and BT/Magnet workspaces with
+independent queue ownership, scheduling, and activity counters. Navigation keeps
+drafts and running tasks. Resizable Settings pages scroll above a fixed footer;
+global defaults and task-specific settings retain separate editors. Per-task
+Tracker management and bounded torrent/Tracker URL imports remain available.
 Historical releases remain sealed; this candidate is awaiting fresh human sanity.
 
 Tracker changes preserve original metainfo, task identity, tiers and file
@@ -18,8 +21,9 @@ redirects, cancellation and total deadlines. Tracker source caches preserve the
 last valid result. Automatic daily refresh and new-public-task templates are
 separate default-off options; no third-party sources are preinstalled.
 
-Existing installations keep their saved shared quota until explicitly choosing
-independent quotas. New installations default to BT 4, ordinary files 2, video 1;
+RC3 migrates legacy shared settings internally to independent queues, without
+retaining a hidden global concurrency cap. New installations default to BT 4,
+ordinary files 2, video 1;
 each is 1..8 and their total is at most 16. Checking occupies one BT permit and a
 BT task slot. Decreasing quotas drains active work without killing it. Peerless
 BT rotation requires 120 seconds of continuous current-attempt/profile evidence

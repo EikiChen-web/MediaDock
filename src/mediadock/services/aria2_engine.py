@@ -239,6 +239,7 @@ class Aria2Engine(QObject):
                                "http_range", task_id=attempt.task_id, attempt=generation, **summary))
             relay_url = self.owner.relay.register(deepcopy(transfer), relay_stopped, state)
             options = {"dir": str(part.parent), "out": part.name,
+                       "max-download-limit": str(transfer.get("download_limit", 0)),
                        "split": str(transfer["connections"] if info["ranges"] else 1),
                        "max-connection-per-server": str(transfer["connections"] if info["ranges"] else 1),
                        "min-split-size": "1M", "http-accept-gzip": "false", "always-resume": "true",

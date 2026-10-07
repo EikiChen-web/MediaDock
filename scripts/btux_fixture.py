@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", required=True)
+    parser.add_argument("--healthy", type=int, choices=[3, 4], default=3)
     args = parser.parse_args()
     work = Path(args.root).resolve()
     allowed = (ROOT / ".cache/btux").resolve()
@@ -65,7 +66,7 @@ def main():
                 body = (work / "ordinary.bin").read_bytes()
             elif path == "/media.mp4":
                 body = (work / "media.mp4").read_bytes()
-            elif re.fullmatch(r"/Season-[0123]\.torrent", path):
+            elif re.fullmatch(r"/Season-[01234]\.torrent", path):
                 body = (work / path[1:]).read_bytes()
             else:
                 self.send_error(404); return
@@ -105,7 +106,7 @@ def main():
         f = lt.ip_filter(); f.add_rule("0.0.0.0", "255.255.255.255", 1); f.add_rule("127.0.0.1", "127.0.0.1", 0)
         f.add_rule("::", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 1); session.set_ip_filter(f)
         ready["seasons"] = []
-        for season in range(4):
+        for season in range(args.healthy + 1):
             folder = work / f"seed-{season}"; folder.mkdir(); (folder / f"Season-{season}").mkdir()
             fs = lt.file_storage(); expected = {}
             for episode in range(1, 3):

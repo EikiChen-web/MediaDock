@@ -39,12 +39,12 @@ def test_main_entry_and_same_settings_dialog_live_policy(backend, qapp, theme):
         dispose_qml_engine(engine)
 
 
-def test_first_independent_switch_requires_consent_old_limit_retained(backend):
+def test_legacy_shared_input_is_migrated_without_a_second_ui_mode(backend):
     backend._settings_model.queue = legacy_policy()
     backend._settings_model.advanced.concurrent_downloads = 2
     backend._queue.configure_policy(legacy_policy(), shared_limit=2, schedule=False)
-    assert not backend.saveConcurrency({**RECOMMENDED, "shared": 2}, False)
-    assert backend.concurrencySettings["mode"] == "shared"
+    assert backend.saveConcurrency({**RECOMMENDED, "shared": 2}, False)
+    assert backend.concurrencySettings["mode"] == "independent"
     assert backend.concurrencySettings["shared"] == 2
     assert backend.saveConcurrency({**RECOMMENDED, "shared": 2}, True)
     assert backend._queue.policy["mode"] == "independent"

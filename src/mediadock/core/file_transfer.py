@@ -25,7 +25,8 @@ def engine_id(task: dict) -> str:
         return "libtorrent_bt"
     transfer = options.get(NAMESPACE)
     if transfer is None:
-        return "yt_dlp"
+        from mediadock.core.queue_identity import task_identity
+        return task_identity(task)[0]
     if not isinstance(transfer, dict) or transfer.get("schema") != 1:
         raise ValueError("不支持的下载引擎数据版本")
     return str(transfer.get("engine", "unsupported"))

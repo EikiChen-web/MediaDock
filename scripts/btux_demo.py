@@ -36,7 +36,7 @@ def package(binding, expected):
     value = json.loads(path.read_text(encoding="utf-8"))
     candidate = Path(value["candidate"]).resolve()
     if (candidate.parent != (ROOT / "dist/candidates").resolve()
-            or not re.fullmatch(r"MediaDock-BT-UX-Beta2-RC[12]-[a-z0-9]{4,20}", candidate.name)):
+            or not re.fullmatch(r"MediaDock-BT-UX-Beta2-RC[123]-[a-z0-9]{4,20}", candidate.name)):
         raise ValueError("Only this Beta2 candidate family is allowed")
     seen = set()
     for record in value["files"]:
@@ -113,7 +113,10 @@ def run(args, work):
         env.pop(key, None)
     env.update(MEDIADOCK_DATA_DIR=str(data), TEMP=str(temp), TMP=str(temp), PYTHONNOUSERSITE="1")
     native = ROOT / ".cache/bt2a/venv/Scripts/python.exe"
-    fixture = Child([str(native), "-B", str(ROOT / "scripts/btux_fixture.py"), "--root", str(work / "fixture")], ROOT, env)
+    fixture_command = [str(native), "-B", str(ROOT / "scripts/btux_fixture.py"), "--root", str(work / "fixture")]
+    if candidate is not None and "-RC3-" in candidate.name:
+        fixture_command.extend(["--healthy", "4"])
+    fixture = Child(fixture_command, ROOT, env)
     fixture.process.stdin.reconfigure(newline="\n")
     token = uuid4().hex
     kernel, handle, creation = process_handle(os.getpid()); kernel.CloseHandle(handle)

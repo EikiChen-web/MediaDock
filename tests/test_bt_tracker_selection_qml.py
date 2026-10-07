@@ -66,8 +66,24 @@ def test_full_dialog_gives_tracker_rows_a_complete_hit_area(tracker_view):
 
 def click(window, item, qapp):
     assert item is not None and item.isVisible() and item.isEnabled()
+    ancestor = item.parentItem()
+    while ancestor is not None:
+        content_y = ancestor.property("contentY")
+        content_height = ancestor.property("contentHeight")
+        if content_y is not None and content_height is not None and content_height > ancestor.height():
+            top = item.mapToItem(ancestor, QPointF(0, 0)).y()
+            if top < 0:
+                ancestor.setProperty("contentY", max(0, content_y + top - 4))
+            elif top + item.height() > ancestor.height():
+                ancestor.setProperty("contentY", min(content_height - ancestor.height(), content_y + top + item.height() - ancestor.height() + 4))
+            settle(qapp)
+        ancestor = ancestor.parentItem()
     position = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
-    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, position.toPoint())
+    target = window
+    settings = window.findChild(QObject, "settingsDialog")
+    if settings is not None and settings.property("visible"):
+        target = settings
+    QTest.mouseClick(target, Qt.LeftButton, Qt.NoModifier, position.toPoint())
     settle(qapp)
 
 

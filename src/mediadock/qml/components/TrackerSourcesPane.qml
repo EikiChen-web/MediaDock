@@ -25,12 +25,16 @@ ColumnLayout {
         ScrollBar.vertical: ScrollBar {}
         delegate: Text { required property string modelData; width: preview.width; height: 28; text: modelData; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: root.theme.text }
     }
-    Repeater {
+    ListView {
+        id: savedSources; objectName: "savedTrackerSources"
+        Layout.fillWidth: true; Layout.preferredHeight: Math.min(330, contentHeight)
+        clip: true; spacing: 12
+        ScrollBar.vertical: ScrollBar {}
         model: root.controller.sources
         delegate: ColumnLayout {
             id: sourceRow
             required property var modelData
-            Layout.fillWidth: true
+            width: savedSources.width - 14; height: implicitHeight
             Text { text: sourceRow.modelData.label + " · 有效 " + sourceRow.modelData.valid + " / 重复 " + sourceRow.modelData.duplicate + " / 无效 " + sourceRow.modelData.invalid + " · ETag " + (sourceRow.modelData.etag_cached ? "已缓存" : "未缓存") + " · " + (sourceRow.modelData.cache_valid ? "有效缓存" : "无缓存"); color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
             Text { text: "最近刷新：" + (sourceRow.modelData.fetched_at ? new Date(sourceRow.modelData.fetched_at * 1000).toLocaleString() : "未刷新"); color: root.theme.muted; Layout.fillWidth: true }
             Flow {
@@ -45,4 +49,5 @@ ColumnLayout {
             Rectangle { Layout.fillWidth: true; height: 1; color: root.theme.border }
         }
     }
+    Text { objectName: "btLastSetting"; text: "来源模板仅作用新 public 任务；已有任务须在 Tracker 设置中明确采用。"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
 }
