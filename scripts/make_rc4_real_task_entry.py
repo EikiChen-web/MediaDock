@@ -55,7 +55,10 @@ def main():
         raise ValueError('Unsafe CMD launcher quoting')
     launcher = directory / 'START-RC4.cmd'
     with launcher.open('x', encoding='ascii', newline='') as stream:
-        stream.write('@echo off\r\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "' + command + '"\r\nif errorlevel 1 pause\r\n')
+        stream.write('@echo off\r\nsetlocal EnableExtensions DisableDelayedExpansion\r\n'
+            'set "PSModulePath=%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\Modules"\r\n'
+            '"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "' + command + '"\r\n'
+            'set "RC4_EXIT_CODE=%ERRORLEVEL%"\r\nif not "%RC4_EXIT_CODE%"=="0" pause\r\nexit /b %RC4_EXIT_CODE%\r\n')
     instructions = directory / '使用说明.txt'
     instructions.write_text('如何首次启动\n双击 START-RC4.cmd。固定验收数据目录：\n' + str(data)
         + '\n首次在设置中明确选择网络；然后导入真实、获授权的 torrent/Magnet、普通文件或视频任务。\n'
