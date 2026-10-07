@@ -67,7 +67,7 @@ ApplicationWindow {
         genericCookie.currentIndex = Math.max(0, genericCookie.values.indexOf(s.genericCookie || "none"))
         cookieFile.text = s.cookieFile || ""; toolsPage.load()
         archivePath.text = s.archiveDirectory || ""; fragmentConcurrency.value = s.fragmentConcurrent || 1; customArgs.text = s.customArgs || ""
-        queuePane.load(); btPane.load()
+        queuePane.load(); btPane.load(); globalTrackers.load()
     }
     onClosing: { backend.saveSettingsGeometry(x, y, width, height); backend.btImports.cancelSources() }
     background: Rectangle { color: root.theme.surface; radius: root.theme.radiusLarge; border.width: 1; border.color: root.theme.border }
@@ -164,7 +164,7 @@ ApplicationWindow {
                         width: btScroll.availableWidth - 40; x: 20; y: 18; spacing: 22
                         BtSettingsPane { id: btPane; theme: root.theme; controller: root.backend.btController; Layout.fillWidth: true }
                         Rectangle { Layout.fillWidth: true; height: 1; color: root.theme.border }
-                        TrackerSourcesPane { theme: root.theme; backend: root.backend; Layout.fillWidth: true }
+                        TrackerSourcesPane { id: globalTrackers; theme: root.theme; backend: root.backend; Layout.fillWidth: true }
                     }
                 }
                 SettingsScrollView {
@@ -204,7 +204,7 @@ ApplicationWindow {
         RowLayout {
             id: settingsActionBar; objectName: "settingsActionBar"
             Layout.fillWidth: true; Layout.minimumHeight: 60; Layout.preferredHeight: 60; Layout.maximumHeight: 60; Layout.leftMargin: 20; Layout.rightMargin: 20
-            Text { Layout.fillWidth: true; text: root.currentSection === "bt" ? "BT profile 与来源使用页面内的应用 / 保存" : backend.statusMessage || "全局默认值保存到本机"; color: root.theme.muted; font.pixelSize: 12; elide: Text.ElideRight }
+            Text { Layout.fillWidth: true; text: root.currentSection === "bt" ? "Tracker 开关在保存设置后生效；BT profile 使用页面内应用" : backend.statusMessage || "全局默认值保存到本机"; color: root.theme.muted; font.pixelSize: 12; elide: Text.ElideRight }
             PrimaryButton { theme: root.theme; text: "取消"; onClicked: root.close() }
             PrimaryButton {
                 objectName: "settingsSave"; theme: root.theme; primary: true; text: "保存设置"; enabled: queuePane.valid
@@ -216,7 +216,7 @@ ApplicationWindow {
                     youtubeCookie: ytCookie.values[ytCookie.currentIndex], bilibiliCookie: biliCookie.values[biliCookie.currentIndex], genericCookie: genericCookie.values[genericCookie.currentIndex],
                     cookieFile: cookieFile.text, ytDlpPath: toolsPage.pathDraft.ytDlpPath, ffmpegPath: toolsPage.pathDraft.ffmpegPath, denoPath: toolsPage.pathDraft.denoPath,
                     archiveDirectory: archivePath.text, fileDefaultConnections: Number(fileConnections.currentText), queuePolicy: queuePane.policy(),
-                    fragmentConcurrent: fragmentConcurrency.value, customArgs: customArgs.text})) root.close()
+                    fragmentConcurrent: fragmentConcurrency.value, customArgs: customArgs.text, globalTrackers: globalTrackers.draft()})) root.close()
             }
         }
     }

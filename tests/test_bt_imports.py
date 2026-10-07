@@ -264,7 +264,7 @@ def test_confirmed_magnet_manual_supplement_survives_template_processing(backend
     meta["tracker_config"] = deepcopy(config)
     service = backend.btImports
     assert service.apply_templates(meta)["tracker_config"] == config
-    service.sources_data = [{"template": True, "urls": ["http://127.0.0.1/template"]}]
+    service.settings.set("bt_global_trackers", {"manual_enabled": True, "manual_text": "http://127.0.0.1/template"})
     result = service.apply_templates(meta)["tracker_config"]
     assert result["effective"][0] == config["effective"][0]
     assert result["original"] == [] and result["revision"] == 2

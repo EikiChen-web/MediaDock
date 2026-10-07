@@ -181,14 +181,9 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
 
                 StatusPill {
+                    objectName: "httpProxyStatus"
                     theme: window.appTheme
-                    visible: window.width >= 1100
-                    text: backend.networkStatus || "网络检测中"
-                    statusColor: backend.proxyAvailable ? theme.success : theme.warning
-                }
-                StatusPill {
-                    theme: window.appTheme
-                    text: backend.proxyAvailable ? "代理可用" : "代理不可用"
+                    text: backend.proxyAvailable ? "HTTP 代理可用" : "HTTP 代理不可用"
                     TapHandler { onTapped: backend.openSettings("network") }
                     statusColor: backend.proxyAvailable ? theme.success : theme.danger
                 }

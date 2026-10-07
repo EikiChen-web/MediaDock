@@ -387,7 +387,7 @@ class BtEngine(QObject):
         self.preview_active = True
         self.network = mode
         self._preview_diagnostics = {"error_code": "", "generation": generation}
-        self._message = "正在获取元数据；没有节点时可取消"
+        self._message = "正在获取磁力元数据" if source.startswith("magnet:") else "正在读取文件清单"
         self.stateChanged.emit()
         task = str(uuid4())
         profile = deepcopy(self._profile)
@@ -454,6 +454,7 @@ class BtEngine(QObject):
         self.preview_cancel.set()
         self.preview_retry_stop.set()
         self.preview = None
+        self.files.reset([])
         self._preview_diagnostics = {"error_code": "cancelled", "generation": self.preview_generation}
         self._message = "正在取消元数据读取" if self.preview_active else "已关闭预览"
         self.stateChanged.emit()
@@ -465,13 +466,13 @@ class BtEngine(QObject):
         try:
             assert_unique(self.preview["hashes"], self.queue.tasks)
             selected = priorities(self.preview["files"], list(self.files.choices))
-            self.preview = self.prepare_metadata(self.preview)
+            metadata = deepcopy(self.prepare_metadata(self.preview))
         except Exception as error:
             self._message = str(error)
             self.stateChanged.emit()
             return False
         self.creating = True
-        metadata, mode = deepcopy(self.preview), self.network
+        mode = self.network
         generation = self.preview_generation
         def work():
             try:
@@ -642,6 +643,13 @@ class BtEngine(QObject):
                 self.queue.enqueue(value["task"], start=bool(value["start"] and not self.blocked()))
                 self.preview = None
                 self._message = "BT 任务已加入队列"
+                snapshot = value["task"]["raw_options"]["bt"].get("global_trackers_snapshot", {})
+                if snapshot.get("url_status") == "NO_VALID_CACHE":
+                    self._message += "；本次未附加 URL 来源：无有效缓存"
+                if snapshot.get("skipped_limit"):
+                    self._message += "；额外 Tracker 超过生效上限，已跳过 " + str(snapshot["skipped_limit"]) + " 项"
+                if snapshot.get("skipped_unavailable"):
+                    self._message += "；按任务 profile 跳过不可用 Tracker " + str(snapshot["skipped_unavailable"]) + " 项"
             except Exception as error:
                 self._message = str(error)
             self.stateChanged.emit()

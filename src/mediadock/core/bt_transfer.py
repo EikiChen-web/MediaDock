@@ -195,6 +195,9 @@ def make_bt_task(metadata, parent, selected, mode, down_limit=0, up_limit=0):
         bt["trackers"] = configuration({"trackers": metadata["tracker_config"]})
     if metadata.get("original_source"):
         bt["import_source"] = metadata["original_source"]
+    if metadata.get("global_trackers_snapshot"):
+        from copy import deepcopy
+        bt["global_trackers_snapshot"] = deepcopy(metadata["global_trackers_snapshot"])
     verify_root(root, task_id, identities, files)
     return {"id": task_id, "url": "bt:" + next(iter(identities.values())), "site": "bt",
             "title": metadata["name"], "output_path": root, "status": "pending",

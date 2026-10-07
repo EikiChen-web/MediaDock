@@ -114,7 +114,7 @@ ColumnLayout {
         var values = root.backend.btImports.sources
         if (values[sources.currentIndex] && root.backend.applyTaskTrackerSource(root.taskId, root.generation, values[sources.currentIndex].id, disclose.checked)) { disclose.checked = false; sourceDialog.close() }
     } }
-    Text { text: root.backend.btController.message; textFormat: Text.PlainText; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+    Text { objectName: "taskSourceStatus"; text: root.backend.btImports.message; textFormat: Text.PlainText; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
     Item { Layout.fillHeight: true }
     PrimaryButton { theme: root.theme; text: "关闭"; Layout.alignment: Qt.AlignRight; onClicked: sourceDialog.close() }
         }

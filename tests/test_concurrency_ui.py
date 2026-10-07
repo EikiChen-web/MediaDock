@@ -86,8 +86,9 @@ def test_tracker_views_private_and_invalid_source_controls(backend, qapp, tmp_pa
         backend.btImports._source_preview = {"valid": 1, "duplicate": 1, "invalid": 1, "unavailable": 0}
         backend.btImports.stateChanged.emit()
         backend.openSettings("bt"); qapp.processEvents()
-        save = next(o for o in sources.findChildren(QObject) if o.property("text") == "保存来源" and o.property("enabled") is not None)
-        assert not save.property("enabled")
+        assert not backend.btImports.saveSource()
+        assert not root.findChild(QObject, "globalManualTrackersEnabled").property("checked")
+        assert not root.findChild(QObject, "globalUrlTrackersEnabled").property("checked")
         assert not warnings, warnings
         sources.close()
     finally:

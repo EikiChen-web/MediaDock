@@ -13,8 +13,11 @@ from uuid import uuid4
 from PySide6.QtCore import QObject, Property, Signal, Slot, Qt, QTimer
 
 from mediadock.core.bt_transfer import MAX_METADATA, no_reparse
-from mediadock.core.bt_trackers import configuration, edit, parse_list, safe_label
+from mediadock.core.bt_trackers import MAX_TRACKERS, available, configuration, edit, parse_list, safe_label
+from mediadock.core.bt_preview_input import local_torrent, valid_magnet
 from mediadock.services.bt_import_fetch import fetch, checked_url
+
+GLOBAL_DEFAULTS = {"version": 0, "manual_enabled": False, "manual_text": "", "url_enabled": False, "source_url": ""}
 
 
 class RequestCancel:
@@ -69,6 +72,15 @@ class BtImportService(QObject):
                              isinstance(item.get("id"), str) and isinstance(item.get("url"), str)]
         self.source_cancel = {}
         self.source_requests = {}
+        self.cache_requests = set()
+        self.auto_select_generation = None
+        self.input_text = ""
+        self.input_error = ""
+        self.input_pending = False
+        self.input_due = 0.0
+        self.input_timer = QTimer(self)
+        self.input_timer.setSingleShot(True)
+        self.input_timer.timeout.connect(self._try_input)
         lifetime, pool, source_cancel = self.lifetime, self.pool, self.source_cancel
         def destroyed(*_):
             lifetime.set()
@@ -80,6 +92,8 @@ class BtImportService(QObject):
         engine.metadataFinished.connect(self._metadata)
         engine.stateChanged.connect(self._profile_changed)
         self.profile = engine.networkProfile
+        self.profile_switching = engine.switching
+        self.input_owner_state = (engine.preview_active, engine.creating, engine.switching)
         self.timer = QTimer(self)
         self.timer.setInterval(60000)
         self.timer.timeout.connect(self._auto_refresh)
@@ -113,6 +127,99 @@ class BtImportService(QObject):
     @Property(bool, notify=stateChanged)
     def busy(self):
         return any(item["state"] in {"fetching", "waiting_metadata", "metadata"} for item in self.items) or bool(self.source_cancel)
+
+    @Property(bool, notify=stateChanged)
+    def inputEditable(self):
+        return not self.engine.creating and not self.engine.switching
+
+    @Property(str, notify=stateChanged)
+    def inputStatus(self):
+        if self.input_pending or self.engine.preview_active or self.preview_id is not None or any(item["state"] == "fetching" for item in self.items):
+            return "正在获取磁力元数据" if self.input_text.startswith("magnet:") else "正在读取文件清单"
+        return ""
+
+    @Property(str, notify=stateChanged)
+    def inputError(self):
+        return self.input_error
+
+    def _valid_input(self, text, extra_trackers=()):
+        if not isinstance(text, str) or not text.strip():
+            return False
+        text = text.strip()
+        if text.startswith("magnet:"):
+            return valid_magnet(text, self.engine.networkProfile, extra_trackers)
+        if text.startswith(("http:", "https:")):
+            try:
+                checked_url(text, self.engine.networkProfile)
+                return not any(character.isspace() for character in text)
+            except ValueError:
+                return False
+        return local_torrent(text)
+
+    @Slot(str)
+    def previewInputChanged(self, text):
+        if text == self.input_text:
+            return
+        self.cancelInputPreview()
+        self.input_text = text
+        self.input_pending = self._valid_input(text)
+        self.input_due = time.monotonic() + .65
+        if self.input_pending:
+            self.input_timer.start(650)
+        self.stateChanged.emit()
+
+    def _try_input(self):
+        if not self.input_pending or self.closed or self.engine.blocked() or self.engine.switching:
+            return
+        if self.engine.busy:
+            # Resume only when the old metadata owner has confirmed stop.
+            return
+        self.input_pending = False
+        try:
+            self.submitPreviewInput(self.input_text, "", False, False)
+        finally:
+            self.stateChanged.emit()
+
+    @Slot(str, str, bool, bool, result=bool)
+    def submitPreviewInput(self, text, supplement, public_consent, disclosure_consent):
+        if self.closed or self.engine.busy or self.engine.blocked() or self.engine.switching:
+            return False
+        extra_trackers = ()
+        if isinstance(text, str) and text.strip().startswith('magnet:') and supplement and public_consent and disclosure_consent:
+            try:
+                extra_trackers = parse_list(supplement, self.engine.networkProfile)['urls']
+            except ValueError as error:
+                self._message = self.input_error = str(error)
+                self.stateChanged.emit()
+                return False
+        # Automatic qualification never sees extra sources. An explicit retry
+        # may use the same per-task confirmed supplements as the native Host.
+        if not self._valid_input(text, extra_trackers):
+            self.input_error = "输入已失效或不符合当前 BT profile；请重新选择或检查网络设置"
+            self.stateChanged.emit()
+            return False
+        self.input_timer.stop()
+        self.input_pending = False
+        self.input_error = ""
+        self.input_text = text
+        text = text.strip()
+        if text.startswith(("http:", "https:")):
+            if not self.importText(text, True):
+                return False
+            self.auto_select_generation = self.generation
+            return True
+        self.cancelBatch()
+        if text.startswith("magnet:"):
+            return self.engine.readMagnet(text, self.engine.networkProfile["mode"], supplement, public_consent, disclosure_consent)
+        return self.engine._read_source(text, self.engine.networkProfile["mode"], {})
+
+    @Slot()
+    def cancelInputPreview(self):
+        self.input_timer.stop()
+        self.input_pending = False
+        self.input_error = ""
+        self.cancelBatch()
+        self.engine.cancelPreview()
 
     def _submit(self, kind, identity, source, profile, cancel, generation, cache=None):
         if len(self.pending) >= 32:
@@ -202,11 +309,14 @@ class BtImportService(QObject):
             item.update(state="error" if error else "ready", error=error, metadata=deepcopy(metadata or {}))
         self.engine.preview = None
         self._next_metadata()
+        if self.auto_select_generation == self.generation and len(self.items) == 1 and self.items[0]["state"] == "ready":
+            self.auto_select_generation = None
+            self.selectEntry(self.items[0]["id"])
         self.stateChanged.emit()
 
     @Slot(str, result=bool)
     def selectEntry(self, identity):
-        if self.closed or self.engine.busy or self.engine.blocked() or self.busy:
+        if self.closed or self.engine.busy or self.engine.blocked() or any(item["state"] in {"fetching", "waiting_metadata", "metadata"} for item in self.items):
             return False
         item = next((item for item in self.items if item["id"] == identity and item["state"] == "ready"), None)
         if not item:
@@ -225,6 +335,7 @@ class BtImportService(QObject):
     def cancelBatch(self):
         self.cancel.set()
         self.generation += 1
+        self.auto_select_generation = None
         if self.preview_id is not None:
             self.engine.cancelPreview()
         self.preview_id = None
@@ -252,6 +363,7 @@ class BtImportService(QObject):
             cancel = Event()
             self.source_cancel[identity] = cancel
             self._submit("source", identity, url, self.engine.networkProfile, cancel, self.generation, source)
+            self.last_source_request = (identity, url)
             if source:
                 source["last_attempt_at"] = time.time()
                 self.settings.set("tracker_sources", self.sources_data, save=True)
@@ -267,6 +379,77 @@ class BtImportService(QObject):
     def refreshSource(self, identity):
         source = next((item for item in self.sources_data if item["id"] == identity), None)
         return self.fetchSource(source["url"]) if source else False
+
+    @Slot(str, result=bool)
+    def fetchGlobalSource(self, url):
+        url = url.strip()
+        if not any(item["url"] == url for item in self.sources_data) and len(self.sources_data) >= 10:
+            self._message = "最多保存 10 个 Tracker 来源；请先移除不再使用的来源"
+            self.stateChanged.emit()
+            return False
+        previous = set(self.pending)
+        if not self.fetchSource(url):
+            return False
+        self.cache_requests.update(set(self.pending) - previous)
+        identity, _ = self.last_source_request
+        if not any(item["id"] == identity for item in self.sources_data):
+            self.sources_data.append({"id": identity, "url": url, "urls": [], "valid": 0, "invalid": 0, "duplicate": 0, "auto": False, "template": False,
+                                      "last_attempt_at": time.time()})
+            self.settings.set("tracker_sources", self.sources_data, save=True)
+            self.stateChanged.emit()
+        return True
+
+    @Property("QVariantMap", notify=stateChanged)
+    def globalSettings(self):
+        saved = self.settings.get("bt_global_trackers", {})
+        return {**GLOBAL_DEFAULTS, **saved} if isinstance(saved, dict) else deepcopy(GLOBAL_DEFAULTS)
+
+    @Slot(str, result="QVariantMap")
+    def manualCounts(self, text):
+        try:
+            parsed = parse_list(text, self.engine.networkProfile)
+            return {key: parsed[key] for key in ("valid", "duplicate", "invalid", "unavailable")}
+        except ValueError as error:
+            return {"valid": 0, "duplicate": 0, "invalid": 1, "unavailable": 0, "error": str(error)}
+
+    def validateGlobalSettings(self, draft):
+        if not isinstance(draft, dict) or any(type(draft.get(key)) is not bool for key in ("manual_enabled", "url_enabled")):
+            raise ValueError("全局 Tracker 开关无效")
+        if any(not isinstance(draft.get(key), str) for key in ("manual_text", "source_url")):
+            raise ValueError("全局 Tracker 输入无效")
+        value = {key: draft[key] for key in ("manual_enabled", "manual_text", "url_enabled", "source_url")}
+        value["source_url"] = value["source_url"].strip()
+        parsed = parse_list(value["manual_text"], self.engine.networkProfile)
+        if value["manual_enabled"] and (parsed["invalid"] or not parsed["valid"]):
+            raise ValueError("启用全局手动 Tracker 需要有效列表；请移除无效条目")
+        if value["source_url"]:
+            # Syntax/transport validation only. Opening or saving never fetches.
+            from mediadock.core.bt_network import new_profile
+            try:
+                checked_url(value["source_url"], new_profile("direct", consent=True))
+            except ValueError:
+                from mediadock.core.bt_network import default_profile
+                checked_url(value["source_url"], default_profile())
+        if value["url_enabled"] and not value["source_url"]:
+            raise ValueError("启用 URL 来源需要填写来源 URL")
+        prior = self.globalSettings
+        value["version"] = int(prior["version"]) + int(any(prior[key] != value[key] for key in value))
+        return value
+
+    @Slot(str, result="QVariantMap")
+    def globalSourceStatus(self, url):
+        source = next((item for item in self.sources_data if item["url"] == url.strip()), None)
+        if not source or not source.get("urls"):
+            return {"cache_valid": False, "message": "无有效缓存；本次未附加 URL 来源"}
+        try:
+            parsed = parse_list("\n".join(source["urls"]), self.engine.networkProfile)
+            valid = not parsed["invalid"] and parsed["valid"] > 0 and bool(re.fullmatch(r"[0-9a-f]{64}", source.get("digest", "")))
+        except (ValueError, TypeError):
+            valid = False
+            parsed = {}
+        return {"cache_valid": valid, "fetched_at": source.get("fetched_at", 0), "digest": source.get("digest", ""),
+                "valid": parsed.get("valid", 0), "duplicate": source.get("duplicate", 0), "unavailable": parsed.get("unavailable", 0),
+                "message": "优先使用最近有效缓存；自动刷新间隔至少 24 小时" if valid else "无有效缓存；本次未附加 URL 来源"}
 
     @Slot(result=bool)
     def saveSource(self):
@@ -315,7 +498,9 @@ class BtImportService(QObject):
     def _apply_source_to(self, identities, source):
         if self.closed or self.engine.blocked() or self.engine.switching:
             return False
-        if not source or not source["valid"] or source["invalid"]:
+        if not source or not source.get("urls") or not source.get("valid", 0) or source.get("invalid", 0):
+            self._message = "此来源无有效缓存；本任务未添加 Tracker，请先获取有效列表"
+            self.stateChanged.emit()
             return False
         try:
             prepared = []
@@ -347,15 +532,50 @@ class BtImportService(QObject):
         value = deepcopy(metadata)
         bt = {"private": False, "profile": value["profile"]}
         bt["trackers"] = configuration({"trackers": value.get("tracker_config")}, value.get("trackers", []))
-        for source in self.sources_data:
-            if source.get("template") and source.get("urls"):
-                bt["trackers"] = edit(bt, "add", text="\n".join(source["urls"]), source="imported")
+        settings = self.globalSettings
+        snapshot = {"version": settings["version"], "manual_enabled": settings["manual_enabled"], "url_enabled": settings["url_enabled"],
+                    "sources": [], "skipped_unavailable": 0, "skipped_limit": 0}
+        additions = []
+        if settings["manual_enabled"]:
+            parsed = parse_list(settings["manual_text"], bt["profile"])
+            additions.append(("manual", parsed["urls"]))
+            snapshot["sources"].append({"kind": "manual", "digest": hashlib.sha256(settings["manual_text"].encode("utf-8")).hexdigest()})
+        if settings["url_enabled"]:
+            status = self.globalSourceStatus(settings["source_url"])
+            source = next((item for item in self.sources_data if item["url"] == settings["source_url"]), None)
+            if status["cache_valid"] and source:
+                additions.append(("imported", source["urls"]))
+                snapshot["sources"].append({"kind": "url", "source_id": source["id"], "source_url": source["url"],
+                                             "cache_digest": source["digest"], "fetched_at": source["fetched_at"]})
+            else:
+                snapshot["url_status"] = "NO_VALID_CACHE"
+                self._message = "本次未附加 URL 来源：无有效缓存；保留原始种子流程"
+        for origin, urls in additions:
+            seen = {row["url"] for row in bt["trackers"]["effective"]}
+            accepted = []
+            for url in urls:
+                if not available(url, bt["profile"]):
+                    snapshot["skipped_unavailable"] += 1
+                elif url not in seen:
+                    if len(seen) >= MAX_TRACKERS:
+                        snapshot["skipped_limit"] += 1
+                    else:
+                        accepted.append(url)
+                        seen.add(url)
+            if accepted:
+                bt["trackers"] = edit(bt, "add", text="\n".join(accepted), source=origin)
+        if snapshot["skipped_limit"]:
+            self._message = "额外 Tracker 超过生效上限，已跳过 " + str(snapshot["skipped_limit"]) + " 项；原始列表保留"
         value["tracker_config"] = bt["trackers"]
+        value["global_trackers_snapshot"] = snapshot
+        self.stateChanged.emit()
         return value
 
     @Slot(object)
     def _deliver(self, packet):
         self.pending.pop(packet["key"], None)
+        cache_requested = packet["key"] in self.cache_requests
+        self.cache_requests.discard(packet["key"])
         if packet["kind"] == "source":
             request = self.source_requests.get(packet["id"])
             if not request or request[0] != packet["key"]:
@@ -387,16 +607,30 @@ class BtImportService(QObject):
                 if source:
                     source.update(deepcopy(packet["value"]))
                     self.settings.set("tracker_sources", self.sources_data, save=True)
-                self._message = "Tracker 列表已解析；预览后可追加到选中 public 任务"
+                elif cache_requested:
+                    self.saveSource()
+                self._message = "已获取 Tracker 列表并更新缓存；自动附加开关需保存设置才生效" if cache_requested else "Tracker 列表已解析；预览后可追加到选中 public 任务"
         self.stateChanged.emit()
 
     def _profile_changed(self):
-        if self.profile != self.engine.networkProfile or self.engine.switching:
+        switching = self.engine.switching
+        owner_state = (self.engine.preview_active, self.engine.creating, switching)
+        owner_changed = owner_state != self.input_owner_state
+        self.input_owner_state = owner_state
+        if self.profile != self.engine.networkProfile or (switching and not self.profile_switching):
             self.profile = self.engine.networkProfile
-            self.cancelBatch()
+            self.profile_switching = switching
+            self.cancelInputPreview()
             for cancel in self.source_cancel.values():
                 cancel.set()
             self._source_preview = None
+            self.stateChanged.emit()
+        else:
+            self.profile_switching = switching
+            if self.input_pending and not self.engine.busy and time.monotonic() >= self.input_due:
+                self.input_timer.start(0)
+            if owner_changed:
+                self.stateChanged.emit()
 
     def _auto_refresh(self):
         if self.closed or self.engine.blocked() or self.engine.switching:
@@ -405,6 +639,11 @@ class BtImportService(QObject):
         for source in self.sources_data:
             if source.get("auto") and time.time() - max(source.get("fetched_at", 0), source.get("last_attempt_at", 0)) >= 86400:
                 self.fetchSource(source["url"])
+        settings = self.globalSettings
+        if settings["url_enabled"] and settings["source_url"]:
+            source = next((item for item in self.sources_data if item["url"] == settings["source_url"]), None)
+            if source is None or time.time() - max(source.get("fetched_at", 0), source.get("last_attempt_at", 0)) >= 86400:
+                self.fetchGlobalSource(settings["source_url"])
 
     @Slot()
     def cancelSources(self):
@@ -419,6 +658,7 @@ class BtImportService(QObject):
         self.closed = True
         self.lifetime.set()
         self.timer.stop()
+        self.input_timer.stop()
         self.cancelBatch()
         self.cancelSources()
         self.pool.shutdown(wait=True, cancel_futures=True)

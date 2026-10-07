@@ -2595,7 +2595,12 @@ class AppBackend(QObject):
                 model.queue = policy
             model.advanced.fragment_concurrency = max(1, int(changes.get("fragmentConcurrent", 1)))
             model.advanced.custom_yt_dlp_args = _parse_custom_arguments(str(changes.get("customArgs") or ""))
-            self._settings_service.save_model(model)
+            policy_changed = model.queue != self._settings_model.queue
+            extensions = {}
+            if "globalTrackers" in changes:
+                extensions["bt_global_trackers"] = self._bt_imports.validateGlobalSettings(changes["globalTrackers"])
+            self._settings_service.save_model(model, extensions=extensions)
+            self._bt_imports.stateChanged.emit()
             self._settings_model = self._settings_service.load_model()
             if current_follows_default:
                 self._current_download_directory = str(
@@ -2607,7 +2612,7 @@ class AppBackend(QObject):
                 self._settings_model.general.keep_awake
                 and int(self._queue.summary()["active"]) > 0
             )
-            self._queue.configure_policy(self._settings_model.queue)
+            self._queue.configure_policy(self._settings_model.queue, schedule=policy_changed)
             self._analyzer.yt_dlp_path = self._current_settings().advanced.yt_dlp_path
             self._playlist_analyzer.yt_dlp_path = self._current_settings().advanced.yt_dlp_path
             self._record_service.invalidate()

@@ -18,17 +18,17 @@ Item {
                 width: importScroll.availableWidth - 14; height: implicitHeight; spacing: 8
         Text { text: "BT 下载期间也可能上传分片；默认所选内容完成后停止分享。"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
         RowLayout {
-            TextField { id: source; objectName: "btSource"; placeholderText: "本地 .torrent、种子 URL 或 magnet:?…"; Layout.fillWidth: true; enabled: !root.controller.busy; onTextChanged: { publicMagnet.checked = false; discloseMagnet.checked = false; if (root.controller && root.controller.ready) root.controller.cancelPreview() } }
-            PrimaryButton { theme: root.theme; compact: true; text: "打开 torrent"; enabled: !root.controller.busy; onClicked: { var path = root.controller.chooseTorrent(); if (path) source.text = path } }
+            TextField { id: source; objectName: "btSource"; Accessible.name: "BT 输入"; placeholderText: "本地 .torrent、种子 URL 或 magnet:?…"; Layout.fillWidth: true; enabled: root.backend.btImports.inputEditable; selectByMouse: true; onTextChanged: { publicMagnet.checked = false; discloseMagnet.checked = false; root.backend.btImports.previewInputChanged(text) } onAccepted: root.backend.btImports.submitPreviewInput(text, supplements.text, publicMagnet.checked, discloseMagnet.checked) }
+            PrimaryButton { objectName: "btChooseTorrent"; theme: root.theme; compact: true; text: "打开 torrent"; enabled: root.backend.btImports.inputEditable; onClicked: { var path = root.controller.chooseTorrent(); if (path) { source.text = path; root.backend.btImports.submitPreviewInput(path, "", false, false) } } }
         }
         RowLayout {
             Text { text: "当前 BT 默认 profile：" + ({loopback: "Loopback", direct: "Direct", socks5: "SOCKS5"})[root.controller.networkProfile.mode]; color: root.theme.text; Layout.fillWidth: true }
             PrimaryButton { objectName: "btGlobalSettingsLink"; theme: root.theme; text: "查看全局 BT 设置"; onClicked: root.backend.openSettings("bt") }
         }
         RowLayout {
-            PrimaryButton { objectName: "btReadMetadata"; theme: root.theme; text: "读取文件清单"; enabled: source.text.length > 0 && !root.controller.busy && !root.backend.btImports.busy; onClicked: { if (/^https?:/.test(source.text)) root.backend.btImports.importText(source.text, true); else if (/^magnet:/.test(source.text)) root.controller.readMagnet(source.text, root.controller.networkProfile.mode, supplements.text, publicMagnet.checked, discloseMagnet.checked); else root.controller.readSource(source.text, root.controller.networkProfile.mode) } }
-            PrimaryButton { theme: root.theme; text: "取消读取"; enabled: root.controller.busy || root.backend.btImports.busy; onClicked: { root.backend.btImports.cancelBatch(); root.controller.cancelPreview() } }
-            BusyIndicator { running: root.controller.busy; visible: running; Layout.preferredHeight: 28; Layout.preferredWidth: 28 }
+            PrimaryButton { objectName: "btReadMetadata"; theme: root.theme; text: "重新读取 / 重试"; enabled: source.text.length > 0 && !root.controller.busy && !root.backend.btImports.busy; onClicked: root.backend.btImports.submitPreviewInput(source.text, supplements.text, publicMagnet.checked, discloseMagnet.checked) }
+            PrimaryButton { objectName: "btCancelPreview"; theme: root.theme; text: "取消 / 关闭预览"; enabled: root.controller.ready || root.controller.busy || root.backend.btImports.inputStatus.length > 0 || root.backend.btImports.busy; onClicked: root.backend.btImports.cancelInputPreview() }
+            BusyIndicator { objectName: "btPreviewBusy"; running: root.backend.btImports.inputStatus.length > 0; visible: running; Layout.preferredHeight: 28; Layout.preferredWidth: 28 }
             PrimaryButton { theme: root.theme; compact: true; text: "批量导入"; onClicked: root.batchExpanded = !root.batchExpanded }
         }
         ColumnLayout {
@@ -63,7 +63,7 @@ Item {
             }
             Text { text: root.backend.btImports.message; textFormat: Text.PlainText; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
         }
-        Text { text: root.controller.message; textFormat: Text.PlainText; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
+        Text { objectName: "btPreviewStatus"; Accessible.role: Accessible.StaticText; Accessible.name: text; text: root.backend.btImports.inputStatus || root.backend.btImports.inputError || root.controller.message; textFormat: Text.PlainText; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
         Text { text: root.controller.previewDiagnostics.error_code || ""; visible: text.length > 0; textFormat: Text.PlainText; color: root.theme.muted; Layout.fillWidth: true }
         RowLayout {
             PrimaryButton { theme: root.theme; compact: true; text: "全选"; enabled: root.controller.ready; onClicked: root.controller.fileModel.selectAll(true) }
@@ -72,6 +72,7 @@ Item {
         }
         ListView {
             id: files
+            objectName: "btPreviewFiles"
             Layout.fillWidth: true; Layout.preferredHeight: 200; Layout.minimumHeight: 120; clip: true; reuseItems: true
             model: root.controller.fileModel
             ScrollBar.vertical: ScrollBar {}
@@ -86,7 +87,7 @@ Item {
         }
         Text { text: "未选文件可能涉及跨文件分片与内部 partfile；不会作为已选结果交付。每个任务创建独占新目录。"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
         RowLayout {
-            TextField { id: directory; objectName: "btDirectory"; Layout.fillWidth: true; placeholderText: "本机固定驱动器保存目录" }
+            TextField { id: directory; objectName: "btDirectory"; Accessible.name: "BT 保存目录"; Layout.fillWidth: true; placeholderText: "本机固定驱动器保存目录" }
             PrimaryButton { theme: root.theme; compact: true; text: "选择目录"; onClicked: { var path = root.backend.chooseDownloadDirectory(directory.text); if (path) directory.text = path } }
         }
         RowLayout {
@@ -97,7 +98,7 @@ Item {
             }
         }
         RowLayout {
-            PrimaryButton { theme: root.theme; text: "加入队列"; enabled: root.controller.ready; onClicked: root.controller.enqueue(directory.text, false, down.value * 1024, up.value * 1024) }
+            PrimaryButton { objectName: "btEnqueue"; theme: root.theme; text: "加入队列"; enabled: root.controller.ready; onClicked: root.controller.enqueue(directory.text, false, down.value * 1024, up.value * 1024) }
             PrimaryButton { objectName: "btStart"; theme: root.theme; text: "开始"; enabled: root.controller.ready; onClicked: root.controller.enqueue(directory.text, true, down.value * 1024, up.value * 1024) }
             Item { Layout.fillWidth: true }
         }

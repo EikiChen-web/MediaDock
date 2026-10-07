@@ -314,6 +314,7 @@ class SettingsService:
         model: AppSettings,
         *,
         preserve_unknown: bool = True,
+        extensions: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Persist an AppSettings instance while retaining future JSON keys."""
 
@@ -321,9 +322,16 @@ class SettingsService:
             raise TypeError("model must be an AppSettings instance")
         model_flat = _nested_payload_to_flat(model.to_dict())
         with self._lock:
+            previous = deepcopy(self._settings)
             base = self._settings if preserve_unknown else self.defaults
-            self._settings = _deep_merge(base, model_flat)
-        return self.save()
+            payload = _deep_merge(base, model_flat)
+            if extensions:
+                payload = _deep_merge(payload, extensions)
+            try:
+                return self.save(payload)
+            except OSError:
+                self._settings = previous
+                raise
 
     def get(self, key: str, default: Any = None) -> Any:
         """Read a top-level or dotted key, e.g. ``site_cookie_modes.youtube``."""
