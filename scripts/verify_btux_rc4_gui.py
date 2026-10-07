@@ -31,6 +31,7 @@ def encode(value):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--id', required=True)
+    parser.add_argument('--rc', choices=['RC4', 'RC5'], default='RC4')
     parser.add_argument('--entry')
     parser.add_argument('--entry-sha256')
     parser.add_argument('--source-host')
@@ -43,7 +44,8 @@ def main():
         if hashlib.sha256(entry.read_bytes()).hexdigest() != args.entry_sha256: raise ValueError('Entry hash mismatch')
         config = json.loads(entry.read_text(encoding='utf-8'))
         data = Path(config['data_root'])
-        launcher = entry.parent / 'START-RC4.cmd'
+        if config.get('rc', 'RC4') != args.rc: raise ValueError('Entry RC identity mismatch')
+        launcher = entry.parent / ('START-' + args.rc + '.cmd')
         command = ['cmd.exe', '/d', '/c', str(launcher)]
         lane = 'COMPLETE_PACKAGED_MEDIADOCK_EXE'
     else:
@@ -145,7 +147,10 @@ def main():
         original_url = base + '/original?passkey=Original%2F'
         info = {b'name': b'RC4-Owned', b'files': [{b'length': 3, b'path': [b'a.bin']}, {b'length': 3, b'path': [b'b.bin']}],
                 b'piece length': 16384, b'pieces': hashlib.sha1(b'abcdef').digest()}
-        blob = encode({b'announce': original_url.encode(), b'announce-list': [[original_url.encode()]], b'info': info})
+        metainfo = {b'announce': original_url.encode(), b'announce-list': [[original_url.encode()]], b'info': info}
+        if args.rc == 'RC5':
+            metainfo[b'nodes'] = [[b'198.51.100.7', 6881], [b'node.example.invalid', 6882]]
+        blob = encode(metainfo)
         torrent = work / 'owned.torrent'; torrent.write_bytes(blob)
         thread = Thread(target=server.serve_forever, daemon=True); thread.start()
         launch()
@@ -154,6 +159,41 @@ def main():
         assert not tasks() and any('a.bin' in node['name'] for node in tree['nodes'])
         checks.append({'local_auto_read': 'PASS', 'tasks_before_confirm': 0})
         action({'action': 'capture', 'path': str(work / 'local-preview.png')})
+        if args.rc == 'RC5':
+            variants = [('trackerless', {b'info': info, b'nodes': metainfo[b'nodes']}, '')]
+            first, last, second = b'a' * 16384, b'b' * 16384, b'c' * 16384
+            layer = hashlib.sha256(first).digest() + hashlib.sha256(last).digest()
+            piece_root = hashlib.sha256(layer).digest()
+            for kind in ('v2', 'hybrid'):
+                variant_info = {b'name': b'RC5-Nodes', b'piece length': 16384, b'meta version': 2,
+                    b'file tree': {b'a.bin': {b'': {b'length': 32768, b'pieces root': piece_root}},
+                        b'b.bin': {b'': {b'length': 16384, b'pieces root': hashlib.sha256(second).digest()}}}}
+                if kind == 'hybrid':
+                    variant_info.update({b'files': [{b'length': 32768, b'path': [b'a.bin']}, {b'length': 16384, b'path': [b'b.bin']}],
+                        b'pieces': hashlib.sha1(first).digest() + hashlib.sha1(last).digest() + hashlib.sha1(second).digest()})
+                variants.append((kind, {b'info': variant_info, b'nodes': metainfo[b'nodes'],
+                    b'piece layers': {piece_root: layer}}, ''))
+            variants.extend([
+                ('malformed', {**metainfo, b'nodes': [[b'node.example.invalid', 0]]}, 'invalid_metainfo'),
+                ('webseed', {**metainfo, b'url-list': (base + '/forbidden-content').encode()}, 'unsupported_metainfo')])
+            for kind, variant, error_code in variants:
+                variant_blob = encode(variant)
+                variant_file = work / (kind + '.torrent'); variant_file.write_bytes(variant_blob)
+                action({'action': 'value', 'id_suffix': 'btSource', 'value': str(variant_file)})
+                if error_code:
+                    until(snapshot, lambda value: any(error_code == node['name'] for node in value['nodes']))
+                    assert not enabled(snapshot(), 'btEnqueue')
+                    if kind == 'malformed':
+                        action({'action': 'invoke', 'id_suffix': 'btReadMetadata'})
+                        until(snapshot, lambda value: any(error_code == node['name'] for node in value['nodes']))
+                else:
+                    until(snapshot, lambda value: enabled(value, 'btEnqueue'))
+                assert variant_file.read_bytes() == variant_blob and not tasks()
+                assert not list((data / 'downloads').rglob('*.bin'))
+                action({'action': 'capture', 'path': str(work / (kind + '-preview.png'))})
+                checks.append({'nodes_variant': kind, 'status': 'PASS', 'error_code': error_code,
+                    'original_sha256': hashlib.sha256(variant_blob).hexdigest(), 'tasks': 0})
+            assert not any(row['path'] == '/forbidden-content' for row in receipts)
         action({'action': 'value', 'id_suffix': 'btSource', 'value': base + '/owned.torrent'})
         until(snapshot, lambda value: enabled(value, 'btEnqueue'))
         assert sum(row['path'] == '/owned.torrent' for row in receipts) == 1 and not tasks()
@@ -199,6 +239,11 @@ def main():
         assert [row['tier'] for row in config['effective']] == [0, 1, 2]
         assert bt['hashes']['v1'] == hashlib.sha1(encode(info)).hexdigest()
         assert bt['global_trackers_snapshot']['version'] == saved['version']
+        if args.rc == 'RC5':
+            assert torrent.read_bytes() == blob
+            cached = data / 'bt-session/metadata' / (hashlib.sha256(blob).hexdigest() + '.torrent')
+            assert cached.read_bytes() == blob
+            checks.append({'nodes_original_and_cache_bytes': 'PASS', 'original_identity': bt['hashes']})
         checks.append({'global_save_and_append_actual_product_gui': 'PASS', 'effective_count': 3, 'original_blob_sha256': hashlib.sha256(blob).hexdigest()})
         action({'action': 'capture', 'path': str(work / 'queued-task.png')})
         expected = deepcopy(bt['trackers']); task_id = created['id']

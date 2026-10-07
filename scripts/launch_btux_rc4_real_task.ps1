@@ -27,13 +27,14 @@ function Assert-NoLink([string]$Path) {
 Assert-NoLink $Entry
 Assert-Hash $Entry $EntrySHA256
 $config = Get-Content -LiteralPath $Entry -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($config.schema -ne 1 -or $config.version -cne '0.3.0-beta2' -or $config.ipc -ne 3) { throw 'Invalid RC4 entry' }
+$rc = if ($config.PSObject.Properties.Name -contains 'rc') { [string]$config.rc } else { 'RC4' }
+if ($rc -cnotin @('RC4', 'RC5') -or $config.schema -ne 1 -or $config.version -cne '0.3.0-beta2' -or $config.ipc -ne 3) { throw 'Invalid real-task entry' }
 Assert-Hash $PSCommandPath $config.script_sha256
 Assert-NoLink $config.binding
 Assert-Hash $config.binding $config.binding_sha256
 $binding = Get-Content -LiteralPath $config.binding -Raw -Encoding UTF8 | ConvertFrom-Json
 $candidate = [IO.Path]::GetFullPath($binding.candidate)
-if ((Split-Path -Leaf $candidate) -cnotmatch '^MediaDock-BT-UX-Beta2-RC4-[a-z0-9]{4,20}$') { throw 'Invalid RC4 candidate family' }
+if ((Split-Path -Leaf $candidate) -cnotmatch ('^MediaDock-BT-UX-Beta2-' + $rc + '-[a-z0-9]{4,20}$')) { throw 'Invalid candidate family' }
 Assert-NoLink $candidate
 $expectedFiles = @{}
 foreach ($record in $binding.files) {
@@ -59,16 +60,16 @@ foreach ($required in @('MediaDock.exe', 'tools/bt_host/BtEngineHost.exe', 'tool
 $dataRoot = [IO.Path]::GetFullPath($config.data_root)
 if ($dataRoot -cne $config.data_root -or $dataRoot.StartsWith('\\') -or $dataRoot.StartsWith($candidate + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid independent data root' }
 Assert-NoLink $dataRoot
-Write-Host "RC4 commit: $($binding.commit)"
+Write-Host "$rc commit: $($binding.commit)"
 Write-Host "Packaged GUI: $candidate\MediaDock.exe"
 Write-Host "Fixed acceptance data directory: $dataRoot"
 Write-Host 'First launch: select your network explicitly in Settings, then import authorized tasks.'
 Write-Host 'After closing: run this same entry again to reuse the database, settings and resume data.'
-if ($CheckOnly) { Write-Output 'RC4_ENTRY_CHECK_PASS'; exit 0 }
+if ($CheckOnly) { Write-Output ($rc + '_ENTRY_CHECK_PASS'); exit 0 }
 $sha = [Security.Cryptography.SHA256]::Create()
 try { $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($dataRoot.ToLowerInvariant()))).Replace('-', '') }
 finally { $sha.Dispose() }
-$mutex = New-Object Threading.Mutex($false, ('Local\MediaDock.RC4.' + $key))
+$mutex = New-Object Threading.Mutex($false, ('Local\MediaDock.' + $rc + '.' + $key))
 $locked = $false
 try {
     try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }

@@ -36,7 +36,7 @@ def package(binding, expected):
     value = json.loads(path.read_text(encoding="utf-8"))
     candidate = Path(value["candidate"]).resolve()
     if (candidate.parent != (ROOT / "dist/candidates").resolve()
-            or not re.fullmatch(r"MediaDock-BT-UX-Beta2-RC[1234]-[a-z0-9]{4,20}", candidate.name)):
+            or not re.fullmatch(r"MediaDock-BT-UX-Beta2-RC[12345]-[a-z0-9]{4,20}", candidate.name)):
         raise ValueError("Only this Beta2 candidate family is allowed")
     seen = set()
     for record in value["files"]:

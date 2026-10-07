@@ -15,6 +15,7 @@ from uuid import uuid4
 from mediadock.core.bt_transfer import no_reparse
 from mediadock.core.bt_component import verify_component
 from mediadock.core.bt_network import PROTOCOL, HOST_VERSION, valid_host_version
+from mediadock.core.bt_errors import BtRemoteError
 from mediadock.services.owned_process_job import OwnedProcessJob
 
 MAX_FRAME = 4 * 1024 * 1024
@@ -163,7 +164,7 @@ class BtProcess:
             self.outgoing.put(encoded, timeout=1)
             response = future.result(timeout=timeout)
             if not response.get("ok"):
-                raise RuntimeError(response.get("error") or "BT 请求失败")
+                raise BtRemoteError(response.get("error") or "BT 请求失败", response.get("error_code"))
             value = response["value"]
             if operation == "hello":
                 if (not isinstance(value, dict) or value.get("protocol") != PROTOCOL

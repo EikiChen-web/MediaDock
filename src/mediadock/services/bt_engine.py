@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, Qt, QTimer
 from PySide6.QtWidgets import QFileDialog
 
 from mediadock.core.bt_transfer import assert_unique, make_bt_task, priorities
+from mediadock.core.bt_errors import BtRemoteError
 from mediadock.core.bt_network import default_profile, new_profile, task_profile, validate_profile, HOST_VERSION
 from mediadock.core.bt_component import verify_component
 from mediadock.core.bt_trackers import configuration, edit as edit_trackers, status_rows
@@ -411,7 +412,7 @@ class BtEngine(QObject):
                     if snapshot["payload"] != 0:
                         raise RuntimeError("BT 元数据模式异常，已停止")
                     if snapshot.get("error"):
-                        raise RuntimeError("BT 元数据宿主报告任务错误")
+                        raise BtRemoteError(snapshot["error"], snapshot.get("error_code"))
                     if snapshot["metadata"]:
                         result = snapshot["metadata"]
                         break
@@ -420,7 +421,7 @@ class BtEngine(QObject):
                         raise RuntimeError(METADATA_MESSAGES[error_code])
             except Exception as error:
                 failure = str(error)
-                error_code = error_code or "host_failure"
+                error_code = error_code or getattr(error, "code", "native_host_failure")
             finally:
                 if added:
                     while not self.closed.is_set():
@@ -434,7 +435,7 @@ class BtEngine(QObject):
                                 pass
                         except Exception:
                             failure = "BT 元数据停止确认失败；请关闭应用后恢复"
-                            error_code = "host_failure"
+                            error_code = "native_host_failure"
                             break
                 diagnostics = {"error_code": "cancelled" if cancel.is_set() else error_code,
                     "elapsed_ms": round((time.monotonic() - began) * 1000), "generation": generation,

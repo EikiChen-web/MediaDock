@@ -23,6 +23,8 @@ def digest(path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--id", required=True)
+    parser.add_argument("--host")
+    parser.add_argument("--nodes", action="store_true")
     args = parser.parse_args()
     if not args.id.isalnum():
         raise ValueError("Alphanumeric ID required")
@@ -35,11 +37,12 @@ def main():
     env = dict(os.environ)
     for key in ("PYTHONPATH", "PYTHONHOME", "PYTHONPYCACHEPREFIX"):
         env.pop(key, None)
-    command = [sys.executable, "-B", "-m", "mediadock.bt_host"]
+    command = [str(Path(args.host).resolve(strict=True))] if args.host else [sys.executable, "-B", "-m", "mediadock.bt_host"]
     fixture_command = [sys.executable, "-B", str(ROOT / "scripts/bt_dependency_host.py")]
 
     def owner_at(root):
-        owner = BtProcess(command, root, source_root=ROOT / "src")
+        owner = BtProcess(command, root, source_root=None if args.host else ROOT / "src",
+                          component_directory=Path(args.host).parent if args.host else None)
         owners.append(owner)
         assert owner.request("hello")["version"] == "2.1.1.0"
         return owner
@@ -61,17 +64,25 @@ def main():
         creator = lt.create_torrent(fs, 16384, {"v1": lt.create_torrent.v1_only,
                     "v2": lt.create_torrent.v2_only, "hybrid": 0}[case])
         lt.set_piece_hashes(creator, str(seed))
+        metainfo = creator.generate()
+        fixture_torrent = folder / "seed.torrent"
+        fixture_torrent.write_bytes(lt.bencode(metainfo))
+        if args.nodes:
+            metainfo[b'nodes'] = [[b'198.51.100.7', 6881], [b'node.example.invalid', 6882]]
         torrent = folder / "fixture.torrent"
-        torrent.write_bytes(lt.bencode(creator.generate()))
-        child = Child(fixture_command + ["--root", str(seed), "--torrent", str(torrent), "--seed"], folder, env)
+        torrent.write_bytes(lt.bencode(metainfo))
+        child = Child(fixture_command + ["--root", str(seed), "--torrent", str(fixture_torrent), "--seed"], folder, env)
         children.append(child)
         ready = child.until(lambda e: e["event"] == "ready")
         owner = owner_at(folder)
         owner.request("preview", "abc", 1, {"network": "loopback", "path": str(torrent)})
         status, _ = wait(owner, "abc", 1, lambda s: bool(s["metadata"]))
         assert status["payload"] == 0
+        assert status['network_status']['dht_nodes'] == 0
+        assert not list((owner.root / 'preview').rglob('*.bin'))
         owner.stop_converged("abc", 1)
         meta = status["metadata"]
+        assert (owner.root / 'metadata' / (meta['metadata_key'] + '.torrent')).read_bytes() == torrent.read_bytes()
         meta["peers"] = [["127.0.0.1", ready["port"]]]
         task = make_bt_task(meta, str(folder), [0 if f["pad"] else 4 for f in meta["files"]], "loopback")
         bt = task["raw_options"]["bt"]
@@ -120,14 +131,19 @@ def main():
             params.renamed_files = {0: "../escape/stolen.bin"}
             params.peers = [("192.0.2.1", 1)]
             resume.write_bytes(lt.write_resume_data_buf(params))
+            assert lt.read_resume_data(resume.read_bytes()).dht_nodes == []
             owner.add_converged("add", task["id"], 2, {"network": "loopback", "bt": bt})
             repaired, samples = wait(owner, task["id"], 2, lambda s: s["complete"])
             assert repaired["payload"] >= 16384
             assert digest(target) == sums["tree/a.bin"]
             assert not (folder / "escape").exists()
+            assert repaired['network_status']['dht_nodes'] == 0
+            assert (owner.root / 'metadata' / (bt['metadata_key'] + '.torrent')).read_bytes() == torrent.read_bytes()
             assert owner.stop_converged(task["id"], 2)["resume_saved"]
             checks.append({"corrupt_content_rechecked": True, "repair_payload": repaired["payload"],
-                           "resume_path_override_rejected": True})
+                           "resume_path_override_rejected": True, "resume_serialized_nodes": [],
+                           "session_dht_nodes": repaired['network_status']['dht_nodes'],
+                           "original_nodes_metainfo_retained": bool(args.nodes)})
 
             resume.write_bytes(b"corrupt-resume")
             before = target.read_bytes()
@@ -157,7 +173,7 @@ def main():
             seeder.close()
             destination = folder / "second-leecher"
             destination.mkdir()
-            leecher = Child(fixture_command + ["--root", str(destination), "--torrent", str(torrent)], folder, env)
+            leecher = Child(fixture_command + ["--root", str(destination), "--torrent", str(folder / 'seed.torrent')], folder, env)
             children.append(leecher)
             ready = leecher.until(lambda e: e["event"] == "ready")
             meta_event = leecher.until(lambda e: e["event"] == "metadata")

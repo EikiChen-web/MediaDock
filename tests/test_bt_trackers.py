@@ -124,6 +124,7 @@ def test_unknown_udp_magnet_http_supplement_participates_before_socks_policy_rej
         "apply_ip_filter", "override_trackers", "override_web_seeds", "duplicate_is_error", "disable_lsd", "disable_dht", "disable_pex"))})
     def params(_):
         return SimpleNamespace(trackers=["udp://tracker.example:80/announce"], tracker_tiers=[3], flags=0,
+            ti=None, dht_nodes=[("198.51.100.7", 6881)],
             info_hashes=SimpleNamespace(v1="a"*40, has_v1=lambda: True, has_v2=lambda: False))
     host = Host.__new__(Host)
     host.lt = SimpleNamespace(parse_magnet_uri=params, torrent_flags=flags)
@@ -143,6 +144,7 @@ def test_unknown_udp_magnet_http_supplement_participates_before_socks_policy_rej
     request["data"]["disclosure_consent"] = True
     assert host.dispatch(request) == {"added": True}
     assert additions[0].trackers == ["https://tracker.example/announce"]
+    assert additions[0].dht_nodes == []
     config = host.entries["abc"]["tracker_config"]
     assert config["original"][0]["url"].startswith("udp:")
     assert config["effective"][1]["source"] == "manual"
@@ -156,7 +158,8 @@ def test_unknown_udp_magnet_http_supplement_participates_before_socks_policy_rej
     meta = {"name": "owned", "hashes": {"v1": "a"*40}, "private": False, "profile": p,
             "metadata_key": key, "trackers": [{"url": r["url"], "tier": r["tier"]} for r in config["original"]],
             "tracker_config": config, "files": [{"index": 0, "path": "owned.bin", "size": 1, "pad": False, "symlink": False}]}
-    info = SimpleNamespace(trackers=lambda: [SimpleNamespace(url=r["url"], tier=r["tier"]) for r in config["original"]], priv=lambda: False)
+    info = SimpleNamespace(trackers=lambda: [SimpleNamespace(url=r["url"], tier=r["tier"]) for r in config["original"]], priv=lambda: False,
+                           nodes=lambda: [])
     host.load_info = lambda _: info; host.describe = lambda _: meta
     host.identity = lambda _: meta["hashes"]
     host.resume_path = lambda _: tmp_path / "missing.resume"

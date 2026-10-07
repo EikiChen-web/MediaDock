@@ -18,7 +18,8 @@ import threading
 import time
 from uuid import uuid4
 
-from mediadock.core.bt_errors import BtInputError
+from mediadock.core.bt_errors import BtInputError, BtMetainfoError, BtUnsupportedMetainfo, BtRemoteError
+from mediadock.core.bt_metainfo import validate_nodes, runtime_metainfo
 from mediadock.core.bt_trackers import configuration, edit, initial, native_rows, parse_list, rows, status_rows
 
 from mediadock.core.bt_transfer import (
@@ -33,13 +34,10 @@ from mediadock.core.bt_network import (
 MAX_FRAME = 4 * 1024 * 1024
 
 
-def raw_paths(lt, data):
+def raw_paths(lt, data, value=None):
     """Inspect original fields with the library decoder before path sanitization."""
-    value = lt.bdecode(data)
-    # torrent_info retains top-level nodes independently of add_torrent_params;
-    # libtorrent may resolve them locally even when DHT is disabled.
-    if b"nodes" in value:
-        raise BtInputError("本版不接受 torrent 内置 DHT nodes；仅使用固定 bootstrap")
+    value = lt.bdecode(data) if value is None else value
+    validate_nodes(value)
     info = value[b"info"]
     name = info.get(b"name.utf-8", info.get(b"name", b"" )).decode("utf-8", "strict")
     safe_relative(name)
@@ -67,6 +65,7 @@ def raw_paths(lt, data):
     tree(info.get(b"file tree", {}), [])
     if leaves:
         validate_files(leaves)
+    return value
 
 
 class Host:
@@ -97,9 +96,11 @@ class Host:
             (self.root / name).mkdir(exist_ok=True)
             no_reparse(self.root / name)
 
-    def reply(self, request, value=None, error=""):
+    def reply(self, request, value=None, error="", error_code="native_host_failure"):
         result = {k: request[k] for k in ("request", "task", "attempt", "generation")}
         result.update(ok=not error, value=value, error=error)
+        if error:
+            result["error_code"] = error_code
         encoded = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode() + b"\n"
         if len(encoded) > MAX_FRAME:
             raise RuntimeError("BT 响应超限")
@@ -153,9 +154,12 @@ class Host:
                  "pad": bool(fs.file_flags(i) & self.lt.file_storage.flag_pad_file),
                  "symlink": bool(fs.file_flags(i) & self.lt.file_storage.flag_symlink)}
                 for i in range(fs.num_files())]
-        validate_files(rows)
+        try:
+            validate_files(rows)
+        except BtInputError as error:
+            raise BtMetainfoError(str(error)) from None
         if info.web_seeds():
-            raise BtInputError("原型禁用 web seeds")
+            raise BtUnsupportedMetainfo("本版禁用 web seeds")
         identities = self.identity(info)
         return {"name": info.name()[:512], "hashes": identities, "files": rows,
                 "private": bool(info.priv()), "version": self.lt.__version__,
@@ -163,15 +167,24 @@ class Host:
 
     def load_info(self, data):
         if len(data) > MAX_METADATA:
-            raise BtInputError("BT 元数据超限")
+            raise BtMetainfoError("BT 元数据超限")
         try:
-            raw_paths(self.lt, data)
-            info = self.lt.torrent_info(data)
-        except BtInputError:
+            value, safe, info_bytes = runtime_metainfo(data)
+            raw_paths(self.lt, data, value)
+            # 2.1.1 session.add_torrent also imports ti.nodes(), independently
+            # of ATP.dht_nodes. Load only the exact-byte runtime projection.
+            info = self.lt.torrent_info(safe)
+            if info.nodes() or info.info_section() != info_bytes:
+                raise BtRemoteError("BT metainfo 运行时隔离校验失败")
+            self.describe(info)
+        except BtMetainfoError:
             raise
+        except BtRemoteError:
+            raise
+        except BtInputError as error:
+            raise BtMetainfoError(str(error)) from None
         except Exception:
-            raise BtInputError("不是有效种子文件") from None
-        self.describe(info)
+            raise BtMetainfoError("不是有效种子文件或 metainfo 结构无效") from None
         return info
 
     def metadata(self, entry):
@@ -236,8 +249,9 @@ class Host:
             params.flags |= lt.torrent_flags.disable_pex
         params.peers = []
         params.banned_peers = []
-        if hasattr(params, "dht_nodes"):
-            params.dht_nodes = []
+        params.dht_nodes = []
+        if params.ti is not None and params.ti.nodes():
+            raise BtRemoteError("BT metainfo 节点隔离校验失败")
         return params
 
     def dispatch(self, request):
@@ -285,7 +299,7 @@ class Host:
                 else:
                     source = no_reparse(data["path"])
                     if source.stat().st_size > MAX_METADATA:
-                        raise BtInputError("BT 元数据超限")
+                        raise BtMetainfoError("BT 元数据超限")
                     blob = source.read_bytes()
                     info = self.load_info(blob)
                     params = lt.add_torrent_params()
@@ -469,6 +483,7 @@ class Host:
                     "peers": status.num_peers, "connected_seeds": status.num_seeds,
                     "all_seeds": None, "complete": complete, "full_seed": bool(status.is_seeding),
                     "file_progress": progress, "error": entry["error"], "tracker_error": entry["tracker_error"],
+                    "error_code": entry.get("error_code", "native_host_failure") if entry["error"] else "",
                     "tracker_state": entry.get("tracker_state", "idle"),
                     "trackers": status_rows(entry["tracker_config"], handle.trackers(), self.profile),
                     "tracker_revision": entry["tracker_config"]["revision"],
@@ -540,11 +555,12 @@ class Host:
                     discovery["metadata_received_ms"] = round((time.monotonic() - entry["discovery_started"]) * 1000)
                     try:
                         self.metadata(entry)
-                    except Exception:
+                    except Exception as error:
                         # A malformed/oversized Magnet or unwritable cache is a
                         # preview failure, never authority to close other writers.
                         entry["metadata_error"] = True
-                        entry["error"] = "BT 元数据验证或缓存失败；本次预览已停止"
+                        entry["error"] = str(error) if isinstance(error, BtMetainfoError) else "BT 元数据验证或缓存失败；本次预览已停止"
+                        entry["error_code"] = getattr(error, "code", "native_host_failure")
                         try:
                             handle.replace_trackers([])
                             handle.pause()
@@ -676,7 +692,7 @@ def main():
                     break
                 # Native exception text can contain tracker URLs and local paths.
                 message = str(error) if isinstance(error, BtInputError) else "BT 操作失败（" + type(error).__name__ + "）"
-                host.reply(request, error=message)
+                host.reply(request, error=message, error_code=getattr(error, "code", "native_host_failure"))
             host.poll()
     finally:
         ended.set()

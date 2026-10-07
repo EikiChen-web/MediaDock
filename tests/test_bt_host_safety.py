@@ -26,14 +26,15 @@ def test_stop_freezes_final_traffic_before_save_or_removal(preview):
 
 
 @pytest.mark.parametrize("private", [0, 1])
-def test_torrent_nodes_are_rejected_before_native_info_or_add(private):
+def test_malformed_torrent_nodes_are_rejected_before_native_info_or_add(private):
+    from test_bt_metainfo_rc5 import encode
     calls = []
-    value = {b"nodes": [[b"private-node.example.invalid", 6881]],
+    value = {b"nodes": [[b"private-node.example.invalid", 0]],
              b"info": {b"name": b"fixture", b"private": private}}
     host = Host.__new__(Host)
     host.lt = SimpleNamespace(bdecode=lambda data: value, torrent_info=lambda data: calls.append(data))
-    with pytest.raises(ValueError, match="内置 DHT nodes"):
-        host.load_info(b"original-torrent-bytes")
+    with pytest.raises(ValueError, match="nodes 端口"):
+        host.load_info(encode(value))
     assert calls == []
     assert value[b"info"][b"private"] == private
 

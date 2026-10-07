@@ -5,6 +5,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from .bt_network import validate_sources
 from .bt_transfer import MAX_METADATA, no_reparse
+from .bt_metainfo import runtime_metainfo
 
 
 def local_torrent(source):
@@ -17,46 +18,9 @@ def local_torrent(source):
             blob = stream.read(MAX_METADATA + 1)
         if len(blob) > MAX_METADATA:
             return False
-        count = 0
-
-        def decode(position, depth=0):
-            nonlocal count
-            count += 1
-            if depth > 64 or count > 100000 or position >= len(blob):
-                raise ValueError()
-            token = blob[position:position + 1]
-            if token == b'i':
-                end = blob.index(b'e', position)
-                text = blob[position + 1:end]
-                if not re.fullmatch(rb'(?:0|-?[1-9][0-9]*)', text) or len(text) > 20:
-                    raise ValueError()
-                return int(text), end + 1
-            if token in (b'd', b'l'):
-                value = {} if token == b'd' else []
-                position += 1
-                while blob[position:position + 1] != b'e':
-                    key, position = decode(position, depth + 1)
-                    if token == b'd':
-                        if not isinstance(key, bytes) or key in value:
-                            raise ValueError()
-                        child, position = decode(position, depth + 1)
-                        value[key] = child
-                    else:
-                        value.append(key)
-                return value, position + 1
-            end = blob.index(b':', position)
-            text = blob[position:end]
-            if not re.fullmatch(rb'(?:0|[1-9][0-9]*)', text) or len(text) > 8:
-                raise ValueError()
-            size = int(text)
-            end += 1
-            if end + size > len(blob):
-                raise ValueError()
-            return blob[end:end + size], end + size
-
-        value, end = decode(0)
+        value, _, _ = runtime_metainfo(blob)
         info = value.get(b'info') if isinstance(value, dict) else None
-        return (end == len(blob) and isinstance(info, dict) and isinstance(info.get(b'name'), bytes)
+        return (isinstance(info, dict) and isinstance(info.get(b'name'), bytes)
                 and type(info.get(b'piece length')) is int and info[b'piece length'] > 0
                 and (isinstance(info.get(b'pieces'), bytes) or info.get(b'meta version') == 2)
                 and (type(info.get(b'length')) is int or isinstance(info.get(b'files'), list)
