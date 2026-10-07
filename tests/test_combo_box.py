@@ -226,7 +226,7 @@ def test_application_combo_boxes_use_one_shared_component() -> None:
     root = Path(__file__).parents[1] / "src" / "mediadock" / "qml"
     expected = {
         root / "Main.qml": 4,
-        root / "components" / "SettingsDialog.qml": 8,
+        root / "components" / "SettingsDialog.qml": 9,
         root / "components" / "ToolUpdatesPage.qml": 2,
     }
     for path, count in expected.items():

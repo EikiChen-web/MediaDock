@@ -333,11 +333,9 @@ def test_redownload_keeps_distinct_qml_delegate_identity_and_progress(
             )
             if delegate is not None and str(delegate.property("taskId")) == old_id
         )
-        redownload_button = next(
-            item
-            for item in visual_items(old_delegate)
-            if item.objectName() == "taskRedownloadButton"
-        )
+        old_delegate.findChild(QObject, "taskMoreButton").click()
+        settle_qt_events(qapp)
+        redownload_button = old_delegate.findChild(QObject, "taskRedownloadButton")
         redownload_button.click()
         settle_qt_events(qapp)
         new_id = next(
@@ -494,7 +492,7 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
         assert settings_navigation is not None
         assert tool_updates_page is not None
         settings_dialog.open()
-        settings_navigation.setProperty("currentIndex", 4)
+        settings_navigation.setProperty("currentIndex", 5)
         backend.toggleTheme()
         settle_qt_events(qapp)
         assert tool_updates_page.property("visible") is True
@@ -532,8 +530,11 @@ def test_qml_scene_loads_and_renders_a_task_delegate(
         filename_item = find_visual(visual_root, "taskFilenameText")
         thumbnail_item = find_visual(visual_root, "taskThumbnailImage")
         placeholder_item = find_visual(visual_root, "taskThumbnailPlaceholder")
-        open_file_button = find_visual(visual_root, "taskOpenFileButton")
-        redownload_button = find_visual(visual_root, "taskRedownloadButton")
+        more_button = find_visual(visual_root, "taskMoreButton")
+        more_button.click()
+        settle_qt_events(qapp)
+        open_file_button = more_button.findChild(QObject, "taskOpenFileButton")
+        redownload_button = more_button.findChild(QObject, "taskRedownloadButton")
         missing_warning = find_visual(visual_root, "taskFileMissingWarning")
         assert title_item is not None
         assert title_item.property("text") == "yt-dlp 返回的视频真实标题"
@@ -651,7 +652,7 @@ def test_tool_updates_page_layout_scrolls_at_small_size_and_stays_stable(
         assert settings_dialog is not None
         assert navigation is not None
         settings_dialog.open()
-        navigation.setProperty("currentIndex", 4)
+        navigation.setProperty("currentIndex", 5)
         settle()
 
         page = window.findChild(QObject, "toolUpdatesPage")

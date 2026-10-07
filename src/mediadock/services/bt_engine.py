@@ -188,6 +188,7 @@ class BtEngine(QObject):
         if not task or "bt" not in (task.get("raw_options") or {}):
             return False
         bt = deepcopy(task["raw_options"]["bt"])
+        bt.setdefault("creation_profile", deepcopy(bt.get("profile", {})))
         bt.update(profile=deepcopy(self._profile), network=self._profile["mode"], peers=[], share=False)
         self.queue.update_bt(task_id, bt)
         self._message = "已确认任务的新 profile；历史尝试记录保留，恢复时重新校验"
@@ -250,15 +251,24 @@ class BtEngine(QObject):
         config = configuration(bt)
         active = self.attempts.get(task_id)
         matched = active and config["applied_revision"] == config["revision"]
-        states = bt.get("tracker_status", []) if matched else status_rows(config, [], bt["profile"])
+        # ACK may arrive before the next status frame. Build row identity and
+        # labels from the effective revision, never from an older cached frame.
+        states = status_rows(config, [], bt["profile"])
+        if matched and bt.get("tracker_status_revision") == config["revision"]:
+            cached = {row["id"]: row for row in bt.get("tracker_status", [])}
+            for row in states:
+                previous = cached.get(row["id"], {})
+                row.update({key: previous[key] for key in ("state", "error_code", "next_allowed") if key in previous})
         return {"task_id": task_id, "rows": states, "revision": config["revision"],
                 "applied_revision": config["applied_revision"], "private": bool(bt.get("private")),
+                "editable": not bool(bt.get("private")) and (bt.get("private") is False or bool(bt.get("public_tracker_consent")))
+                    and not self.blocked() and not self._switching and not self.closed.is_set(),
                 "can_announce": bool(matched and not active.stop.is_set() and not self.blocked() and not self._switching),
-                "application": "宿主已确认" if matched else "已保存；活动宿主待确认" if active else "已保存；恢复时应用"}
+                "application": "运行配置已确认生效" if matched else "已保存；等待运行配置确认" if active else "已保存；开始或恢复时应用"}
 
     @Slot(str, str, str, str, result=bool)
     def editTracker(self, task_id, action, identity, text):
-        if self.closed.is_set() or self._switching:
+        if self.closed.is_set() or self._switching or self.blocked():
             return False
         try:
             task = self.queue.get_task(task_id)
@@ -276,6 +286,41 @@ class BtEngine(QObject):
             self.stateChanged.emit()
             return True
         except Exception as error:
+            self._message = str(error)
+            self.stateChanged.emit()
+            return False
+
+    def trackerUrl(self, task_id, revision, identity):
+        snapshot = self.tracker_snapshot(task_id)
+        if not snapshot.get("editable") or snapshot.get("revision") != revision:
+            return ""
+        bt = self.queue.get_task(task_id)["raw_options"]["bt"]
+        return next((row["url"] for row in configuration(bt)["effective"] if row["id"] == identity), "")
+
+    def saveTaskOptions(self, task_id, changes):
+        if self.closed.is_set() or self.blocked() or self.busy or self.is_running(task_id):
+            self._message = "请先暂停任务并等待保存完成，再修改任务设置"
+            self.stateChanged.emit()
+            return False
+        try:
+            task = self.queue.get_task(task_id)
+            if not task or "bt" not in task["raw_options"]:
+                return False
+            bt = deepcopy(task["raw_options"]["bt"])
+            selected = changes.get("priorities", bt["priorities"])
+            if selected != bt["priorities"] and bt.get("attempt", 0) != 0:
+                raise ValueError("已经开始的任务文件选择只读")
+            selected = priorities(bt["files"], selected)
+            down, up = changes.get("download_limit", 0), changes.get("upload_limit", 0)
+            if any(type(n) is not int or not 0 <= n <= 1024**3 for n in (down, up)):
+                raise ValueError("限速范围为 0–1048576 KiB/s")
+            bt.update(priorities=selected, download_limit=down, upload_limit=up)
+            self.queue.update_bt(task_id, bt)
+            self.queue.update_progress(task_id, total_bytes=sum(f["size"] for f, p in zip(bt["files"], selected) if p))
+            self._message = "任务设置已保存；开始或恢复时生效"
+            self.stateChanged.emit()
+            return True
+        except (TypeError, ValueError, KeyError, OSError) as error:
             self._message = str(error)
             self.stateChanged.emit()
             return False
@@ -444,7 +489,7 @@ class BtEngine(QObject):
             raise ValueError("BT 暂不能启动")
         bt = deepcopy(task["raw_options"]["bt"])
         if task_profile(bt) != self._profile:
-            raise ValueError("BT 任务 profile 与当前网络不一致；请在详情明确确认后重试")
+            raise ValueError("BT 任务 profile 与当前网络不一致；请在任务设置 → BT 中明确确认后重试")
         assert_unique(bt["hashes"], self.queue.tasks, task["id"])
         bt["attempt"] = int(bt.get("attempt", 0)) + 1
         if "trackers" in bt:
@@ -556,7 +601,7 @@ class BtEngine(QObject):
                     failure = "BT 网络设置未能保存；未启用新网络，请重启后确认"
             self._next_profile = None
             self._switching = False
-            self._message = failure or "BT 网络已应用；旧任务需要在详情中明确确认新 profile"
+            self._message = failure or "BT 网络已应用；旧任务需要在任务设置 → BT 中明确确认新 profile"
             self.stateChanged.emit()
             return
         if kind == "preview_stop_uncertain":
@@ -638,7 +683,7 @@ class BtEngine(QObject):
             config = configuration(bt) if "trackers" in bt else value.get("tracker_config")
             if config is not None and value.get("tracker_revision") == config["revision"]:
                 config["applied_revision"] = config["revision"]
-                bt.update(trackers=config, tracker_status=value.get("trackers", []))
+                bt.update(trackers=config, tracker_status=value.get("trackers", []), tracker_status_revision=config["revision"])
             self._network_status = dict(value.get("network_status", {}))
             self.stateChanged.emit()
             self.queue.update_bt(attempt.task, bt, phase=value["phase"])

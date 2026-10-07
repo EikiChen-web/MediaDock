@@ -139,7 +139,8 @@ def test_source_cache_failure_and_304_preserve_last_valid(backend, qapp):
     with server() as (url, requests):
         assert service.fetchSource(url+"/304")
         until(qapp, lambda: not service.source_cancel)
-        assert service.sourcePreview == {"valid": 1, "duplicate": 1, "invalid": 0, "unavailable": 0}
+        assert {key: service.sourcePreview[key] for key in ("valid", "duplicate", "invalid", "unavailable")} == {"valid": 1, "duplicate": 1, "invalid": 0, "unavailable": 0}
+        assert service.sourcePreview["labels"] and service.sourcePreview["etag_cached"]
         assert service.saveSource()
         original = service.sources_data[0].copy()
         assert not original["auto"] and not original["template"]
@@ -177,7 +178,8 @@ def test_invalid_source_counts_visible_but_cannot_replace_valid_cache(backend, q
         original = service.sources_data[0].copy()
         assert service.fetchSource(url+"/invalid-line")
         until(qapp, lambda: not service.source_cancel)
-        assert service.sourcePreview == {"valid": 1, "duplicate": 1, "invalid": 1, "unavailable": 0}
+        assert {key: service.sourcePreview[key] for key in ("valid", "duplicate", "invalid", "unavailable")} == {"valid": 1, "duplicate": 1, "invalid": 1, "unavailable": 0}
+        assert service.sourcePreview["labels"]
         assert not service.saveSource() and not service.applySource(["unrelated"])
         assert service.sources_data == [original]
 

@@ -187,6 +187,7 @@ def make_bt_task(metadata, parent, selected, mode, down_limit=0, up_limit=0):
           "phase": "queued", "attempt": 0, "resume_generation": 0,
           "uploaded": 0, "selected_complete": False}
     bt.update(profile=profile, private=bool(metadata.get("private", False)), network_history=[])
+    bt["creation_profile"] = dict(profile)
     from .bt_trackers import initial
     bt["trackers"] = initial(metadata.get("trackers", []))
     if metadata.get("tracker_config"):

@@ -8,16 +8,24 @@ Item {
     required property var theme
     required property var service
     property var btComponent: null
+    property var backend: null
     property bool preferencesReady: false
+    readonly property var pathDraft: ({ytDlpPath: ytDlpPath.text, ffmpegPath: ffmpegPath.text, denoPath: denoPath.text})
     clip: true
 
-    Component.onCompleted: {
+    function load() {
         startupCheck.checked = service.checkOnStartup
         autoInstallCheck.checked = service.autoInstall
         frequencyCombo.currentIndex = Math.max(0, frequencyCombo.values.indexOf(service.checkFrequency))
         channelCombo.currentIndex = Math.max(0, channelCombo.values.indexOf(service.ytDlpChannel))
+        if (backend) {
+            ytDlpPath.text = backend.settings.ytDlpPath || ""
+            ffmpegPath.text = backend.settings.ffmpegPath || ""
+            denoPath.text = backend.settings.denoPath || ""
+        }
         preferencesReady = true
     }
+    Component.onCompleted: load()
 
     function savePreferences() {
         if (!preferencesReady)
@@ -134,7 +142,6 @@ Item {
                 ToolTip.text: "启动后在后台检查受支持组件的 stable 更新"
                 onToggled: {
                     if (!checked) autoInstallCheck.checked = false
-                    root.savePreferences()
                 }
             }
 
@@ -149,7 +156,6 @@ Item {
                 ToolTip.text: "仅自动安装支持在线更新的应用内组件；任务使用中时跳过"
                 onToggled: {
                     if (checked) startupCheck.checked = true
-                    root.savePreferences()
                 }
             }
 
@@ -170,7 +176,6 @@ Item {
                     Layout.fillWidth: true
                     property var values: ["daily", "weekly", "never"]
                     model: ["每天", "每周", "从不"]
-                    onActivated: root.savePreferences()
                 }
             }
 
@@ -191,13 +196,13 @@ Item {
                     property var values: ["keep", "stable", "nightly"]
                     model: ["保持当前", "stable", "nightly"]
                     enabled: false
-                    onActivated: root.savePreferences()
                     ToolTip.visible: hovered
                     ToolTip.text: "在线检查仅支持 yt-dlp stable；暂不支持 nightly。工具来源保持不变。"
                 }
             }
         }
 
+        PrimaryButton { objectName: "toolPreferencesSave"; theme: root.theme; text: "保存更新偏好"; onClicked: root.savePreferences() }
         ScrollView {
             id: toolUpdatesScroll
             objectName: "toolUpdatesScroll"
@@ -407,6 +412,15 @@ Item {
                     }
                 }
 
+                ColumnLayout {
+                    visible: root.backend !== null; Layout.fillWidth: true
+                    LabeledField { id: ytDlpPath; theme: root.theme; label: "yt-dlp 路径"; Layout.fillWidth: true }
+                    LabeledField { id: ffmpegPath; theme: root.theme; label: "FFmpeg 路径"; Layout.fillWidth: true }
+                    LabeledField { id: denoPath; theme: root.theme; label: "Deno 路径"; Layout.fillWidth: true }
+                    Text { text: root.backend ? root.backend.toolStatusText : ""; textFormat: Text.PlainText; color: root.theme.muted; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+                    Text { text: root.backend ? root.backend.diagnosticsSummary : ""; textFormat: Text.PlainText; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    PrimaryButton { theme: root.theme; text: "重新检测"; onClicked: root.backend.runDiagnostics() }
+                }
                 Item {
                     objectName: "toolUpdatesBottomPadding"
                     Layout.fillWidth: true

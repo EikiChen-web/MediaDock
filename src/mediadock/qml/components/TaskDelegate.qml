@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 Rectangle {
     id: root
+    objectName: "taskDelegate"
     required property var theme
     required property string taskId
     required property string title
@@ -29,6 +30,7 @@ Rectangle {
 
     signal pauseRequested(string taskId)
     signal resumeRequested(string taskId)
+    signal startRequested(string taskId)
     signal cancelRequested(string taskId)
     signal retryRequested(string taskId)
     signal removeRequested(string taskId)
@@ -36,6 +38,8 @@ Rectangle {
     signal redownloadRequested(string taskId)
     signal openFolderRequested(string taskId)
     signal detailsRequested(string taskId)
+    signal settingsRequested(string taskId)
+    signal copyUrlRequested(string taskId)
     signal shareRequested(string taskId)
 
     function basename(path) {
@@ -62,7 +66,7 @@ Rectangle {
         spacing: 14
 
         Rectangle {
-            Layout.preferredWidth: 150
+            Layout.preferredWidth: root.width < 820 ? 90 : 150
             Layout.fillHeight: true
             Layout.maximumHeight: 96
             radius: theme.radiusSmall
@@ -193,18 +197,40 @@ Rectangle {
                 id: taskActions
                 Layout.fillWidth: true
                 spacing: 6
+                PrimaryButton { objectName: "taskPrimaryAction"; theme: root.theme; compact: true;
+                    readonly property bool active: ["downloading", "merging", "checking", "sharing", "analyzing"].indexOf(root.status) >= 0
+                    text: active ? "暂停" : root.status === "pending" ? "开始" : "恢复"; visible: ["completed", "skipped", "failed", "cancelled"].indexOf(root.status) < 0
+                    onClicked: active ? root.pauseRequested(root.taskId) : root.status === "pending" ? root.startRequested(root.taskId) : root.resumeRequested(root.taskId) }
+                PrimaryButton { objectName: "taskOpenFolderButton"; theme: root.theme; compact: true; text: "打开目录"; onClicked: root.openFolderRequested(root.taskId) }
+                PrimaryButton { objectName: "taskSettingsButton"; theme: root.theme; compact: true; text: "⚙ 任务设置"; onClicked: root.settingsRequested(root.taskId) }
                 PrimaryButton { objectName: "taskDetailsButton"; theme: root.theme; compact: true; text: "详情"; onClicked: root.detailsRequested(root.taskId) }
-                PrimaryButton { theme: root.theme; compact: true; text: root.status === "sharing" ? "停止分享" : "暂停"; visible: ["downloading", "merging", "checking", "sharing"].indexOf(root.status) >= 0; onClicked: root.pauseRequested(root.taskId) }
-                PrimaryButton { theme: root.theme; compact: true; text: "继续分享"; visible: root.resolution === "BT / 磁力" && ["completed", "paused"].indexOf(root.status) >= 0; onClicked: root.shareRequested(root.taskId) }
-                PrimaryButton { theme: root.theme; compact: true; text: "恢复"; visible: root.status === "paused" || root.status === "waiting_network"; onClicked: root.resumeRequested(root.taskId) }
-                PrimaryButton { theme: root.theme; compact: true; text: "取消"; visible: ["pending","analyzing","waiting_network","downloading","merging","paused"].indexOf(root.status) >= 0; onClicked: root.cancelRequested(root.taskId) }
-                PrimaryButton { theme: root.theme; compact: true; text: "重试"; visible: root.status === "failed" || root.status === "cancelled"; onClicked: root.retryRequested(root.taskId) }
-                PrimaryButton { theme: root.theme; compact: true; text: "从头新下载（保留旧断点）"; visible: root.resolution === "普通文件" && ["failed", "paused", "cancelled"].indexOf(root.status) >= 0; onClicked: root.redownloadRequested(root.taskId) }
-                PrimaryButton { objectName: "taskOpenFileButton"; theme: root.theme; compact: true; text: "打开文件"; visible: ["普通文件", "BT / 磁力"].indexOf(root.resolution) < 0 && root.status === "completed" && root.finalFilepath.length > 0; enabled: root.fileExists; onClicked: root.openFileRequested(root.taskId) }
-                PrimaryButton { objectName: "taskRedownloadButton"; theme: root.theme; compact: true; text: "重新下载"; visible: ["普通文件", "BT / 磁力"].indexOf(root.resolution) < 0 && (root.status === "completed" || root.status === "skipped"); onClicked: root.redownloadRequested(root.taskId) }
-                PrimaryButton { theme: root.theme; compact: true; text: "打开目录"; visible: root.status === "completed" || root.status === "skipped"; onClicked: root.openFolderRequested(root.taskId) }
-                PrimaryButton { theme: root.theme; compact: true; danger: true; text: "删除"; visible: ["downloading","merging","analyzing"].indexOf(root.status) < 0; onClicked: root.removeRequested(root.taskId) }
+                PrimaryButton {
+                    objectName: "taskMoreButton"; theme: root.theme; compact: true; text: "⋯"; onClicked: more.open()
+                    Menu {
+                        id: more
+                        MenuItem { text: "复制 URL（脱敏）"; onTriggered: root.copyUrlRequested(root.taskId) }
+                        MenuItem { text: "取消任务"; visible: ["pending", "analyzing", "waiting_network", "downloading", "merging", "paused"].indexOf(root.status) >= 0; onTriggered: root.cancelRequested(root.taskId) }
+                        MenuItem { text: "重试"; visible: root.status === "failed" || root.status === "cancelled"; onTriggered: root.retryRequested(root.taskId) }
+                        MenuItem { text: "从头新下载（保留旧断点）"; visible: root.resolution === "普通文件" && ["failed", "paused", "cancelled"].indexOf(root.status) >= 0; onTriggered: root.redownloadRequested(root.taskId) }
+                        MenuItem { objectName: "taskOpenFileButton"; text: "打开文件"; visible: ["普通文件", "BT / 磁力"].indexOf(root.resolution) < 0 && root.status === "completed" && root.finalFilepath.length > 0; enabled: root.fileExists; onTriggered: root.openFileRequested(root.taskId) }
+                        MenuItem { objectName: "taskRedownloadButton"; text: "重新下载"; visible: ["普通文件", "BT / 磁力"].indexOf(root.resolution) < 0 && (root.status === "completed" || root.status === "skipped"); onTriggered: root.redownloadRequested(root.taskId) }
+                        MenuSeparator {}
+                        MenuItem { objectName: "taskRemoveMenuItem"; text: "删除任务"; visible: ["downloading", "merging", "analyzing"].indexOf(root.status) < 0; onTriggered: removeConfirmation.open() }
+                    }
+                }
             }
         }
+    }
+    Dialog {
+        id: removeConfirmation; parent: Overlay.overlay; anchors.centerIn: parent; modal: true; title: "删除任务"
+        objectName: "taskRemoveConfirmation"
+        property string boundTaskId: ""
+        width: Math.min(440, parent.width - 32)
+        implicitHeight: 220
+        standardButtons: Dialog.Yes | Dialog.No
+        contentItem: Text { text: "确认删除此任务？现有下载文件与断点保持原处理规则。"; color: root.theme.text; wrapMode: Text.Wrap; textFormat: Text.PlainText; font.pixelSize: 13; verticalAlignment: Text.AlignVCenter }
+        onAboutToShow: boundTaskId = root.taskId
+        onAccepted: if (boundTaskId) root.removeRequested(boundTaskId)
+        onClosed: boundTaskId = ""
     }
 }

@@ -7,6 +7,7 @@ Dialog {
     required property var theme
     required property var backend
     readonly property var controller: backend.btController
+    property bool batchExpanded: false
     modal: true
     title: "BT / 磁力"
     width: Math.min(850, parent.width - 36)
@@ -16,37 +17,39 @@ Dialog {
     background: Rectangle { color: root.theme.surface; border.color: root.theme.border; radius: 12 }
     onClosed: { backend.btImports.cancelBatch(); controller.cancelPreview() }
     onOpened: { if (!directory.text) directory.text = backend.currentDownloadDirectory }
-    BtNetworkDialog { id: networkDialog; parent: root.parent; theme: root.theme; controller: root.controller }
-    TrackerSourcesDialog { id: trackerSources; parent: root.parent; theme: root.theme; backend: root.backend }
     contentItem: ColumnLayout {
         spacing: 8
+        ScrollView {
+            id: importScroll; objectName: "btImportScroll"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; contentWidth: availableWidth
+            ColumnLayout {
+                width: importScroll.availableWidth; spacing: 8
         Text { text: "BT 下载期间也可能上传分片；默认所选内容完成后停止分享。"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
         RowLayout {
-            TextField { id: source; objectName: "btSource"; placeholderText: "本地 .torrent、种子 URL 或 magnet:?…"; Layout.fillWidth: true; enabled: !root.controller.busy; onTextChanged: { if (root.controller && root.controller.ready) root.controller.cancelPreview() } }
+            TextField { id: source; objectName: "btSource"; placeholderText: "本地 .torrent、种子 URL 或 magnet:?…"; Layout.fillWidth: true; enabled: !root.controller.busy; onTextChanged: { publicMagnet.checked = false; discloseMagnet.checked = false; if (root.controller && root.controller.ready) root.controller.cancelPreview() } }
             PrimaryButton { theme: root.theme; compact: true; text: "打开 torrent"; enabled: !root.controller.busy; onClicked: { var path = root.controller.chooseTorrent(); if (path) source.text = path } }
         }
         RowLayout {
-            Text { text: "活动 BT profile：" + root.controller.networkProfile.mode; color: root.theme.text; Layout.fillWidth: true }
-            PrimaryButton { objectName: "btNetworkSettings"; theme: root.theme; text: "BT 网络设置"; enabled: !root.controller.busy; onClicked: networkDialog.open() }
+            Text { text: "当前 BT 默认 profile：" + ({loopback: "Loopback", direct: "Direct", socks5: "SOCKS5"})[root.controller.networkProfile.mode]; color: root.theme.text; Layout.fillWidth: true }
+            PrimaryButton { objectName: "btGlobalSettingsLink"; theme: root.theme; text: "查看全局 BT 设置"; onClicked: root.backend.openSettings("bt") }
         }
         RowLayout {
             PrimaryButton { objectName: "btReadMetadata"; theme: root.theme; text: "读取文件清单"; enabled: source.text.length > 0 && !root.controller.busy && !root.backend.btImports.busy; onClicked: { if (/^https?:/.test(source.text)) root.backend.btImports.importText(source.text, true); else if (/^magnet:/.test(source.text)) root.controller.readMagnet(source.text, root.controller.networkProfile.mode, supplements.text, publicMagnet.checked, discloseMagnet.checked); else root.controller.readSource(source.text, root.controller.networkProfile.mode) } }
             PrimaryButton { theme: root.theme; text: "取消读取"; enabled: root.controller.busy || root.backend.btImports.busy; onClicked: { root.backend.btImports.cancelBatch(); root.controller.cancelPreview() } }
             BusyIndicator { running: root.controller.busy; visible: running; Layout.preferredHeight: 28; Layout.preferredWidth: 28 }
-            PrimaryButton { theme: root.theme; compact: true; text: "批量导入"; onClicked: batch.visible = !batch.visible }
-            PrimaryButton { theme: root.theme; compact: true; text: "Tracker 来源"; onClicked: trackerSources.open() }
+            PrimaryButton { theme: root.theme; compact: true; text: "批量导入"; onClicked: root.batchExpanded = !root.batchExpanded }
         }
         ColumnLayout {
-            visible: /^magnet:/.test(source.text); Layout.fillWidth: true
+            visible: /^magnet:/.test(source.text) && !root.controller.ready; Layout.fillWidth: true
             TextArea { id: supplements; Layout.fillWidth: true; Layout.preferredHeight: 48; placeholderText: "可选：本次 Magnet 补充 Tracker（一行一个）"; wrapMode: Text.Wrap; enabled: !root.controller.busy }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true; spacing: 4
                 CheckBox { id: publicMagnet; text: "我声明此 Magnet 为公开资源"; enabled: !root.controller.busy }
                 CheckBox { id: discloseMagnet; text: "确认将内容身份发送给补充 Tracker"; enabled: !root.controller.busy }
             }
             Text { text: "未知 Magnet 不自动套用模板；发现 private 后停止后续补充，已发生的披露无法撤销。"; textFormat: Text.PlainText; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
         }
         ColumnLayout {
-            id: batch; visible: root.backend.btImports.entries.length > 0; Layout.fillWidth: true
+            id: batch; visible: root.batchExpanded || root.backend.btImports.entries.length > 0; Layout.fillWidth: true
             TextArea { id: batchInput; Layout.fillWidth: true; Layout.preferredHeight: 60; placeholderText: "多行文本中的 Magnet / 种子 URL"; wrapMode: Text.Wrap }
             RowLayout {
                 CheckBox { id: explicitUrls; text: "按种子 URL 导入（含无后缀链接）" }
@@ -76,7 +79,7 @@ Dialog {
         }
         ListView {
             id: files
-            Layout.fillWidth: true; Layout.fillHeight: true; clip: true; reuseItems: true
+            Layout.fillWidth: true; Layout.preferredHeight: 200; Layout.minimumHeight: 120; clip: true; reuseItems: true
             model: root.controller.fileModel
             ScrollBar.vertical: ScrollBar {}
             delegate: CheckDelegate {
@@ -97,6 +100,8 @@ Dialog {
             Text { text: "下载 / 上传限速（KiB/s，0 不限速）"; color: root.theme.text }
             SpinBox { id: down; from: 0; to: 1048576; editable: true }
             SpinBox { id: up; from: 0; to: 1048576; editable: true }
+        }
+            }
         }
         RowLayout {
             PrimaryButton { theme: root.theme; text: "加入队列"; enabled: root.controller.ready; onClicked: root.controller.enqueue(directory.text, false, down.value * 1024, up.value * 1024) }

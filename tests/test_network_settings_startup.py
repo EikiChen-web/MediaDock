@@ -263,7 +263,7 @@ def test_update_checkboxes_click_and_persist(qapp, tmp_path, monkeypatch, theme)
         engine.load(QUrl.fromLocalFile(str(Path(__file__).parents[1] / "src/mediadock/qml/Main.qml")))
         window = engine.rootObjects()[0]
         window.findChild(QObject, "settingsDialog").open()
-        window.findChild(QObject, "settingsNavigation").setProperty("currentIndex", 4)
+        window.findChild(QObject, "settingsNavigation").setProperty("currentIndex", 5)
         settle_qt_events(qapp)
         startup = window.findChild(QObject, "toolStartupCheck")
         auto = window.findChild(QObject, "toolAutoInstallCheck")
@@ -276,11 +276,14 @@ def test_update_checkboxes_click_and_persist(qapp, tmp_path, monkeypatch, theme)
             settle_qt_events(qapp)
         click(auto)
         assert auto.property("checked") and startup.property("checked")
+        assert SettingsService(backend._settings_service.path).get("tool_updates.auto_install") is False
+        click(window.findChild(QObject, "toolPreferencesSave"))
         restored = SettingsService(backend._settings_service.path)
         assert restored.get("tool_updates.auto_install") is True
         assert restored.get("tool_updates.check_on_startup") is True
         click(startup)
         assert not startup.property("checked") and not auto.property("checked")
+        click(window.findChild(QObject, "toolPreferencesSave"))
         assert SettingsService(backend._settings_service.path).get("tool_updates.auto_install") is False
     finally:
         backend.prepareExit()

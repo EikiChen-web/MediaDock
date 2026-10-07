@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from bt_demo import process_handle
 from btux_support import atomic_json
+from btux_human import human_sanity
 from verify_bt_dependency import Child
 from verify_bt_public import finish_job
 from mediadock.services.owned_process_job import OwnedProcessJob
@@ -35,7 +36,7 @@ def package(binding, expected):
     value = json.loads(path.read_text(encoding="utf-8"))
     candidate = Path(value["candidate"]).resolve()
     if (candidate.parent != (ROOT / "dist/candidates").resolve()
-            or not candidate.name.startswith("MediaDock-BT-UX-Beta2-RC1-")):
+            or not re.fullmatch(r"MediaDock-BT-UX-Beta2-RC[12]-[a-z0-9]{4,20}", candidate.name)):
         raise ValueError("Only this Beta2 candidate family is allowed")
     seen = set()
     for record in value["files"]:
@@ -160,6 +161,9 @@ def run(args, work):
         fixture.process.stdin.write("GO\n"); fixture.process.stdin.flush()
         ready = fixture.until(lambda e: e["event"] == "ready", timeout=90)
         record.update(state="running", demo=ready)
+        human_path = human_sanity(work, ready, candidate=candidate or "source", binding_sha256=args.binding_sha256, demo_id=args.id)
+        record["human_sanity"] = str(human_path)
+        print("HUMAN-SANITY: " + str(human_path), flush=True)
         start_gui(); publish()
         deadline = time.monotonic()+1800
         with (work / "timeline.jsonl").open("x", encoding="utf-8") as timeline:

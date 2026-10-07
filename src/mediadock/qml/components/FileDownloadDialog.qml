@@ -16,7 +16,6 @@ Popup {
     readonly property bool batch: urls.text.trim().split(/\n+/).length > 1
     readonly property var tool: backend.fileToolStatus || ({})
     function submit(immediate) {
-        if (!backend.saveFileDownloadSettings(Number(connections.currentText), route.currentIndex === 1, proxy.text)) return
         if (backend.addFileDownloads(urls.text, directory.text, filename.text, Number(connections.currentText), route.currentIndex === 1, immediate)) close()
     }
     onOpened: {
@@ -24,7 +23,6 @@ Popup {
         var settings = backend.fileDownloadSettings
         connections.currentIndex = [1, 4, 8].indexOf(settings.default_connections)
         route.currentIndex = settings.proxy_mode === "configured" ? 1 : 0
-        proxy.text = settings.http_proxy
     }
     contentItem: ScrollView {
         id: formScroll
@@ -61,12 +59,12 @@ Popup {
             TextArea { text: root.backend.fileDownloadPreview(urls.text); readOnly: true; textFormat: TextEdit.PlainText; color: root.theme.text; wrapMode: TextEdit.WrapAnywhere }
         }
         RowLayout {
-            Text { text: "每文件连接数"; color: root.theme.muted }
+            Text { text: "本任务连接数"; color: root.theme.muted }
             ThemedComboBox { id: connections; objectName: "fileConnections"; theme: root.theme; model: ["1", "4", "8"]; currentIndex: 1 }
             ThemedComboBox { id: route; objectName: "fileProxyMode"; theme: root.theme; model: ["直连", "使用代理规则"] }
         }
-        TextField { id: proxy; objectName: "fileHttpProxy"; Accessible.name: "普通文件 HTTP 代理"; visible: route.currentIndex === 1; Layout.fillWidth: true; placeholderText: "http://host:port（不支持账号密码）"; color: root.theme.text; selectByMouse: true; background: Rectangle { color: root.theme.surfaceAlt; border.color: root.theme.border; radius: 6 } }
-        Text { Layout.fillWidth: true; text: "代理地址与默认网络策略和视频下载共用；已有任务保持创建时设置。"; color: root.theme.muted; wrapMode: Text.Wrap }
+        Text { Layout.fillWidth: true; text: "连接数与路由只应用到本次任务。代理地址使用全局网络设置；导入不会修改默认值。"; color: root.theme.muted; wrapMode: Text.Wrap }
+        PrimaryButton { objectName: "fileGlobalSettingsLink"; theme: root.theme; compact: true; text: "查看全局网络设置"; onClicked: root.backend.openSettings("network") }
         Text { Layout.fillWidth: true; text: "已存在的目标不会覆盖。暂停后保留断点；服务器无法可靠续传时会停止并保留工作文件。"; color: root.theme.muted; wrapMode: Text.Wrap }
         Item { Layout.fillHeight: true }
         RowLayout {

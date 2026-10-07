@@ -53,7 +53,7 @@ def make_task(task_id: str, site: str, status: str = "pending", *, route: str = 
 @pytest.mark.parametrize("trigger", [
     "pump", "start_pending", "enqueue", "network_restored", "remove",
     "set_max_concurrent", "process_stopped", "complete", "fail", "skip",
-    "pause", "cancel", "resume", "retry",
+    "pause", "cancel", "resume", "retry", "start",
 ])
 def test_scheduling_gate_blocks_every_queue_start_path(trigger):
     manager = FakeProcessManager()
@@ -84,6 +84,7 @@ def test_scheduling_gate_blocks_every_queue_start_path(trigger):
         "cancel": lambda: queue.cancel("first"),
         "resume": lambda: queue.resume("paused"),
         "retry": lambda: queue.retry("failed"),
+        "start": lambda: queue.start("pending"),
     }
     events = []
     queue.subscribe(lambda event, task: events.append(event))
@@ -94,6 +95,31 @@ def test_scheduling_gate_blocks_every_queue_start_path(trigger):
     assert "started" not in events
     assert queue.set_scheduling_blocked(False)
     assert queue.pump()[0] == "pending"
+
+
+def test_start_selected_pending_uses_admission_without_starting_other_tasks():
+    manager = FakeProcessManager()
+    queue = TaskQueue(process_manager=manager, restore=False, max_concurrent=1)
+    queue.enqueue(make_task("other", "bilibili"))
+    queue.enqueue(make_task("chosen", "bilibili"))
+    queue.enqueue(make_task("later", "bilibili"))
+    assert queue.start("chosen")["status"] == "downloading"
+    assert manager.started == ["chosen"]
+    assert queue.get_task("other")["status"] == "pending"
+    assert queue.start("other")["status"] == "pending"
+    assert manager.started == ["chosen"]
+    queue.pause("chosen", schedule=False)
+    assert queue.resume("chosen")["status"] == "pending"
+    # Resume retains the existing queue-order contract.
+    assert manager.started == ["chosen", "other"]
+
+
+def test_start_selected_failure_does_not_admit_another_task():
+    queue = TaskQueue(process_manager=lambda task: False, restore=False, max_concurrent=2)
+    queue.enqueue(make_task("other", "bilibili"))
+    queue.enqueue(make_task("chosen", "bilibili"))
+    assert queue.start("chosen")["status"] == "failed"
+    assert queue.get_task("other")["status"] == "pending"
 
 
 def test_scheduling_gate_blocks_replenishment_after_synchronous_start_failure():

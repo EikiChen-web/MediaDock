@@ -221,6 +221,8 @@ class AppBackend(QObject):
     queueEvent = Signal(str, dict)
     playlistInspectorRequested = Signal()
     btDetailsRequested = Signal()
+    settingsRequested = Signal(str)
+    taskSettingsRequested = Signal()
 
     def __init__(
         self,
@@ -300,6 +302,8 @@ class AppBackend(QObject):
         self._bt_engine.blocked = lambda: self._exit_prepared or (hasattr(self, "_tool_updates") and self._tool_updates.updating)
         self._bt_engine.toastRequested.connect(lambda message: self.toastRequested.emit(message, "info"))
         self._bt_details_id = ""
+        self._task_settings_id = ""
+        self._task_settings_generation = 0
         self._bt_detail_files = BtFileModel(self)
         self._engine_router = DownloadEngineRouter(self._coordinator, self._file_engine, self._bt_engine)
         self._queue = TaskQueue(
@@ -676,7 +680,11 @@ class AppBackend(QObject):
         if not task or not is_bt_task(task):
             return {}
         bt = task["raw_options"]["bt"]
+        from mediadock.services.task_details import redact_text
         return {"task_id": task["id"], "name": task["title"], "hashes": bt["hashes"],
+                "downloaded": task.get("downloaded_bytes", 0), "error": redact_text(task.get("error_message", "")),
+                "tracker_revision": bt.get("trackers", {}).get("revision", 0),
+                "tracker_applied": bt.get("trackers", {}).get("applied_revision"),
                 "phase": bt.get("phase", "paused"), "version": "2.1.1.0",
                 "uploaded": bt.get("uploaded", 0), "resume": bt.get("resume_state", "未运行"),
                 "tracker_error": bt.get("tracker_error", 0), "network": bt["network"],
@@ -692,6 +700,117 @@ class AppBackend(QObject):
     @Property("QVariantMap", notify=stateChanged)
     def btTrackers(self):
         return self._bt_engine.tracker_snapshot(self._bt_details_id)
+
+    @Slot(str)
+    def openSettings(self, section="general"):
+        if section not in {"general", "downloads", "network", "bt", "video", "components"}:
+            section = "general"
+        self.settingsRequested.emit(section)
+
+    @Property("QVariantMap", notify=stateChanged)
+    def taskSettings(self):
+        task = self._queue.get_task(self._task_settings_id)
+        if not task:
+            return {}
+        result = {"task_id": task["id"], "generation": self._task_settings_generation,
+                  "name": task["title"], "directory": task.get("output_path", ""),
+                  "status": task["status"], "is_bt": is_bt_task(task)}
+        if is_bt_task(task):
+            bt = task["raw_options"]["bt"]
+            running = self._bt_engine.is_running(task["id"])
+            result.update(files=[{**f, "selected": bool(p)} for f, p in zip(bt["files"], bt["priorities"])],
+                priorities=list(bt["priorities"]), download_limit=bt.get("download_limit", 0),
+                upload_limit=bt.get("upload_limit", 0), profile=deepcopy(bt.get("profile", {})),
+                creation_profile=deepcopy(bt.get("creation_profile", bt.get("profile", {}))),
+                global_profile=self._bt_engine.networkProfile,
+                profile_matches=bt.get("profile", {}) == self._bt_engine.networkProfile,
+                can_adopt=not running and not self._bt_engine.busy and not self._bt_engine.blocked(),
+                can_save=not running and not self._bt_engine.busy and not self._bt_engine.blocked(),
+                files_editable=not running and bt.get("attempt", 0) == 0,
+                can_share=not running and bool(bt.get("selected_complete")), private=bool(bt.get("private")),
+                options_revision=json.dumps([bt["priorities"], bt.get("download_limit", 0),
+                    bt.get("upload_limit", 0), bt.get("attempt", 0), bt.get("profile", {})], sort_keys=True))
+        else:
+            result["summary"] = "此任务沿用创建时参数；当前合同未开放原任务参数修改。全局默认值在设置中修改。"
+        return result
+
+    @Property("QVariantMap", notify=stateChanged)
+    def taskTrackers(self):
+        return self._bt_engine.tracker_snapshot(self._task_settings_id)
+
+    def _matches_task_settings(self, task_id, generation):
+        return task_id == self._task_settings_id and generation == self._task_settings_generation and bool(self._queue.get_task(task_id))
+
+    @Slot(str)
+    def openTaskSettings(self, task_id):
+        self._task_settings_generation += 1
+        self._task_settings_id = task_id if self._queue.get_task(task_id) else ""
+        self.stateChanged.emit()
+        if self._task_settings_id:
+            self.taskSettingsRequested.emit()
+
+    @Slot(str, int)
+    def closeTaskSettings(self, task_id, generation):
+        if self._matches_task_settings(task_id, generation):
+            self._task_settings_id = ""
+            self._task_settings_generation += 1
+            self.stateChanged.emit()
+
+    @Slot(str, int, str, "QVariantMap", result=bool)
+    def saveTaskSettings(self, task_id, generation, revision, changes):
+        snapshot = self.taskSettings
+        if (not self._matches_task_settings(task_id, generation) or not snapshot.get("is_bt")
+                or snapshot.get("options_revision") != revision):
+            self.toastRequested.emit("任务参数已变化，请重新打开任务设置", "warning")
+            return False
+        saved = self._bt_engine.saveTaskOptions(task_id, changes)
+        message = "任务设置已保存；开始或恢复时生效" if saved else "任务设置未保存：" + self._bt_engine.message
+        self.toastRequested.emit(message, "info" if saved else "error")
+        return saved
+
+    @Slot(str, int, int, str, result=str)
+    def taskTrackerUrl(self, task_id, generation, revision, identity):
+        if not self._matches_task_settings(task_id, generation):
+            return ""
+        return self._bt_engine.trackerUrl(task_id, revision, identity)
+
+    @Slot(str, int, int, str, str, str, result=bool)
+    def editTaskTracker(self, task_id, generation, revision, action, identity, text):
+        if (not self._matches_task_settings(task_id, generation)
+                or self.taskTrackers.get("revision") != revision):
+            self.toastRequested.emit("Tracker 列表已变化，请重新选择", "warning")
+            return False
+        return self._bt_engine.editTracker(task_id, action, identity, text)
+
+    @Slot(str, int, str, bool, result=bool)
+    def adoptTaskProfile(self, task_id, generation, profile_generation, consent):
+        return bool(consent and self._matches_task_settings(task_id, generation)
+                    and profile_generation == self._bt_engine.networkProfile["generation"]
+                    and self._bt_engine.adoptCurrentProfile(task_id))
+
+    @Slot(str, int, str, bool, result=bool)
+    def applyTaskTrackerSource(self, task_id, generation, source_id, consent):
+        return bool(consent and self._matches_task_settings(task_id, generation)
+                    and self._bt_imports.applySavedSource(task_id, source_id))
+
+    @Slot(str, int, int, result=bool)
+    def announceTaskTrackers(self, task_id, generation, revision):
+        return bool(self._matches_task_settings(task_id, generation) and self.taskTrackers.get("revision") == revision
+                    and self._bt_engine.announceTrackers(task_id))
+
+    @Slot(str, int, bool)
+    def shareTask(self, task_id, generation, consent):
+        if consent and self._matches_task_settings(task_id, generation):
+            self._bt_engine.share(task_id)
+
+    @Slot(str)
+    def copyTaskUrl(self, task_id):
+        task = self._queue.get_task(task_id)
+        if task:
+            from mediadock.services.task_details import _share_url
+            from mediadock.core.file_transfer import display_url
+            value = display_url(task["raw_options"][NAMESPACE]["original_url"]) if is_file_task(task) else _share_url(task)
+            QGuiApplication.clipboard().setText(value)
 
     @Slot()
     def copyBtDiagnostics(self):
@@ -856,6 +975,7 @@ class AppBackend(QObject):
             "restoreTasks": model.general.restore_incomplete_tasks,
             "proxyUrl": model.network.proxy_url,
             "defaultRoute": model.network.default_route.value,
+            "fileDefaultConnections": model.file_downloads.default_connections,
             "socketTimeout": model.network.connection_timeout,
             "retries": model.network.retries,
             "fragmentRetries": model.network.fragment_retries,
@@ -2003,6 +2123,19 @@ class AppBackend(QObject):
             self.toastRequested.emit(str(exc), "warning")
 
     @Slot(str)
+    def startTask(self, task_id: str) -> None:
+        if self._exit_prepared or self._tool_updates.updating:
+            self.toastRequested.emit("正在退出或更新组件，请稍后启动任务", "warning")
+            return
+        if self._engine_router.is_running(task_id):
+            self.toastRequested.emit("原进程仍在结束，请稍后再启动", "warning")
+            return
+        try:
+            self._queue.start(task_id)
+        except (KeyError, ValueError) as exc:
+            self.toastRequested.emit(str(exc), "warning")
+
+    @Slot(str)
     def resumeTask(self, task_id: str) -> None:
         if self._tool_updates.updating:
             self.toastRequested.emit("媒体工具正在更新，请稍后恢复任务", "warning")
@@ -2302,6 +2435,10 @@ class AppBackend(QObject):
             if route not in {"proxy", "direct"} or (route == "proxy" and not model.network.proxy_url):
                 raise ValueError("请选择直连或配置 HTTP 代理")
             model.network.default_route = ProxyMode(route)
+            connections = changes.get("fileDefaultConnections", model.file_downloads.default_connections)
+            if type(connections) not in {int, float} or connections not in {1, 4, 8}:
+                raise ValueError("普通文件默认连接数只能为 1、4 或 8")
+            model.file_downloads.default_connections = int(connections)
             model.network.connection_timeout = max(5, int(changes.get("socketTimeout", 60)))
             model.network.retries = max(0, int(changes.get("retries", 5)))
             model.network.fragment_retries = max(0, int(changes.get("fragmentRetries", 10)))
@@ -2324,6 +2461,16 @@ class AppBackend(QObject):
             model.advanced.deno_path = str(changes.get("denoPath") or "deno")
             model.advanced.archive_directory = str(changes.get("archiveDirectory") or self._data_dir / "archives")
             model.advanced.concurrent_downloads = max(1, int(changes.get("maxConcurrent", 1)))
+            if "queuePolicy" in changes:
+                from mediadock.core.queue_policy import validate_policy
+                policy = validate_policy(changes["queuePolicy"])
+                if policy["mode"] == "independent" and not self._settings_model.queue["independent_confirmed"]:
+                    if not changes.get("queueConsent", False):
+                        raise ValueError("首次启用分类独立并发需要明确确认")
+                    policy["independent_confirmed"] = True
+                if not 1 <= model.advanced.concurrent_downloads <= 8:
+                    raise ValueError("共享并发需为 1–8")
+                model.queue = policy
             model.advanced.fragment_concurrency = max(1, int(changes.get("fragmentConcurrent", 1)))
             model.advanced.custom_yt_dlp_args = _parse_custom_arguments(str(changes.get("customArgs") or ""))
             self._settings_service.save_model(model)

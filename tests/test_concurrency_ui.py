@@ -18,9 +18,10 @@ def test_main_entry_and_same_settings_dialog_live_policy(backend, qapp, theme):
     engine.load(QUrl.fromLocalFile(str(ROOT / "src/mediadock/qml/Main.qml")))
     try:
         root = engine.rootObjects()[0]
-        assert root.findChild(QObject, "concurrencyEntry")
-        dialog = root.findChild(QObject, "concurrencyDialog")
-        dialog.open(); qapp.processEvents()
+        assert root.findChild(QObject, "concurrencySummary")
+        assert root.findChild(QObject, "concurrencyEntry") is None
+        dialog = root.findChild(QObject, "settingsDialog")
+        backend.openSettings("downloads"); qapp.processEvents()
         assert dialog.property("visible")
         assert root.findChild(QObject, "btConcurrency").property("value") == 4
         assert "BT 0/4" in backend.concurrencyUsage
@@ -31,7 +32,7 @@ def test_main_entry_and_same_settings_dialog_live_policy(backend, qapp, theme):
         settings = root.findChild(QObject, "settingsDialog")
         settings.open(); qapp.processEvents()
         nav = root.findChild(QObject, "settingsNavigation")
-        nav.setProperty("currentIndex", 5); qapp.processEvents()
+        nav.setProperty("currentIndex", 1); qapp.processEvents()
         assert settings.property("visible")
         assert not warnings, warnings
     finally:
@@ -66,25 +67,25 @@ def test_tracker_views_private_and_invalid_source_controls(backend, qapp, tmp_pa
     engine.load(QUrl.fromLocalFile(str(ROOT / "src/mediadock/qml/Main.qml")))
     try:
         root = engine.rootObjects()[0]
-        backend.openTaskDetails(public["id"]); qapp.processEvents()
-        details = next(o for o in root.findChildren(QObject) if o.property("title") == "BT 任务详情")
-        details.setProperty("showTrackers", True); qapp.processEvents()
-        field = root.findChild(QObject, "trackerInput")
+        backend.openTaskSettings(public["id"]); qapp.processEvents()
+        details = root.findChild(QObject, "taskSettingsDialog")
+        root.findChild(QObject, "taskSettingsTabs").setProperty("currentIndex", 2); qapp.processEvents()
+        field = root.findChild(QObject, "trackerAdd")
         assert field.property("visible") and field.property("enabled")
         assert backend.btController.editTracker(public["id"], "add", "", "http://127.0.0.1/secret?passkey=private")
         qapp.processEvents()
-        assert backend.btTrackers["revision"] == 1
-        assert "passkey" not in str(backend.btTrackers["rows"])
+        assert backend.taskTrackers["revision"] == 1
+        assert "passkey" not in str(backend.taskTrackers["rows"])
         assert backend._bt_engine.owner.process is None
         details.close()
-        backend.openTaskDetails(private_task["id"]); qapp.processEvents()
-        details.setProperty("showTrackers", True); qapp.processEvents()
+        backend.openTaskSettings(private_task["id"]); qapp.processEvents()
+        root.findChild(QObject, "taskSettingsTabs").setProperty("currentIndex", 2); qapp.processEvents()
         assert not field.property("enabled")
         details.close()
-        sources = next(o for o in root.findChildren(QObject) if o.property("title") == "Tracker 来源")
+        sources = root.findChild(QObject, "settingsDialog")
         backend.btImports._source_preview = {"valid": 1, "duplicate": 1, "invalid": 1, "unavailable": 0}
         backend.btImports.stateChanged.emit()
-        sources.open(); qapp.processEvents()
+        backend.openSettings("bt"); qapp.processEvents()
         save = next(o for o in sources.findChildren(QObject) if o.property("text") == "保存来源" and o.property("enabled") is not None)
         assert not save.property("enabled")
         assert not warnings, warnings

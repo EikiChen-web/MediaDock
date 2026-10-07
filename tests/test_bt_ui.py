@@ -67,7 +67,6 @@ def test_ready_preview_is_invalidated_when_displayed_input_changes(backend, qapp
         source = root.findChild(QObject, "btSource")
         network = root.findChild(QObject, "btNetwork")
         source.setProperty("text", "A.torrent")
-        network.setProperty("currentIndex", 1)
         controller = backend.btController
         controller.network = "direct"
         controller.preview = metadata()
@@ -79,7 +78,9 @@ def test_ready_preview_is_invalidated_when_displayed_input_changes(backend, qapp
         if changed == "source":
             source.setProperty("text", "B.torrent")
         else:
-            network.setProperty("currentIndex", 0)
+            # A draft editor no longer changes global state. Only Settings Apply
+            # triggers the existing preview cancellation/profile switch contract.
+            assert controller.applyNetwork("loopback", "", 0, 0, False, False, False, False)
         qapp.processEvents()
         assert not controller.ready
         assert not root.findChild(QObject, "btStart").property("enabled")

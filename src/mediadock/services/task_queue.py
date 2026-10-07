@@ -418,7 +418,7 @@ class TaskQueue:
         self._persist(task)
         return deepcopy(task)
 
-    def pump(self) -> list[str]:
+    def pump(self, *, only_task_id: str | None = None) -> list[str]:
         """Start as many runnable tasks as concurrency permits.
 
         A waiting YouTube job is skipped rather than occupying a concurrency
@@ -431,12 +431,16 @@ class TaskQueue:
         with self._lock:
             if self._scheduling_blocked:
                 for task in self._tasks.values():
+                    if only_task_id is not None and task["id"] != only_task_id:
+                        continue
                     if task["status"] == "pending" and task.get("wait_reason") != "等待更新结束":
                         task["wait_reason"] = "等待更新结束"
                         self._emit("waiting", task)
                 return []
             slots = self.max_concurrent - len(self._running)
             for task in self._tasks.values():
+                if only_task_id is not None and task["id"] != only_task_id:
+                    continue
                 if task["status"] not in {"pending", "waiting_network"}:
                     continue
                 if task["id"] in self._running:
@@ -497,10 +501,22 @@ class TaskQueue:
                 )
         # Fill slots made available by synchronous start failures.
         if len(successfully_started) < len(to_start):
-            successfully_started.extend(self.pump())
+            successfully_started.extend(self.pump(only_task_id=only_task_id))
         return successfully_started
 
     start_pending = pump
+
+    def start(self, task_id: str) -> dict[str, Any]:
+        """Admit only the selected pending task through the usual queue gates."""
+        task_id = str(task_id)
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise KeyError(task_id)
+            if task["status"] != "pending":
+                raise InvalidTaskTransition(f"Cannot start task in {task['status']} state")
+        self.pump(only_task_id=task_id)
+        return self.get_task(task_id)
 
     def _start_process(self, task: Mapping[str, Any]) -> Any:
         manager = self.process_manager

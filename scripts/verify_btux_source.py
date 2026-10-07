@@ -142,7 +142,7 @@ def main():
         service.cancelBatch()
         assert service.fetchSource(demo["base"]+"/trackers.txt")
         until(lambda: not service.busy)
-        assert service.sourcePreview == {"valid": 1, "duplicate": 1, "invalid": 0, "unavailable": 0}
+        assert {key: service.sourcePreview[key] for key in ("valid", "duplicate", "invalid", "unavailable")} == {"valid": 1, "duplicate": 1, "invalid": 0, "unavailable": 0}
         assert service.saveSource()
         chosen = bt_ids[1]
         original = deepcopy(queue.get_task(chosen)["raw_options"]["bt"]["trackers"])

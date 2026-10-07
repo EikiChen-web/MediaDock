@@ -133,7 +133,7 @@ def test_settings_download_directory_controls_align_in_both_themes(
         assert field_container is not None
         assert browse_button is not None
         assert content_item is not None
-        navigation.setProperty("currentIndex", 0)
+        navigation.setProperty("currentIndex", 1)
         dialog.open()
         settle()
         text_field = find_text_field(field_container)

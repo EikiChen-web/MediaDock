@@ -189,7 +189,13 @@ try {
     exit 1
 } finally {
     if ($FixtureRoot -and (Test-Path -LiteralPath $FixtureRoot)) {
-        Remove-Item -LiteralPath $FixtureRoot -Recurse -Force
+        $ResolvedFixture = [IO.Path]::GetFullPath($FixtureRoot)
+        $AllowedTempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+        if (-not $ResolvedFixture.StartsWith($AllowedTempRoot, [StringComparison]::OrdinalIgnoreCase) -or
+            (Split-Path -Leaf $ResolvedFixture) -notmatch '^MediaDock-dev-shell-test-[0-9a-f]{32}$') {
+            throw "Refusing cleanup outside the owned test fixture"
+        }
+        Remove-Item -LiteralPath $ResolvedFixture -Recurse -Force
     }
 }
 

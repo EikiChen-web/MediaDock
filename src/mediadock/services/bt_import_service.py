@@ -13,7 +13,7 @@ from uuid import uuid4
 from PySide6.QtCore import QObject, Property, Signal, Slot, Qt, QTimer
 
 from mediadock.core.bt_transfer import MAX_METADATA, no_reparse
-from mediadock.core.bt_trackers import configuration, edit, parse_list
+from mediadock.core.bt_trackers import configuration, edit, parse_list, safe_label
 from mediadock.services.bt_import_fetch import fetch, checked_url
 
 
@@ -94,12 +94,17 @@ class BtImportService(QObject):
     def sources(self):
         return [{"id": item["id"], "label": "Tracker 来源 " + str(i+1), "count": len(item.get("urls", [])),
                  "fetched_at": item.get("fetched_at", 0), "auto": item.get("auto", False),
+                 "etag_cached": bool(item.get("etag")), "cache_valid": bool(item.get("urls")),
+                 "valid": item.get("valid", len(item.get("urls", []))), "duplicate": item.get("duplicate", 0),
+                 "invalid": item.get("invalid", 0),
                  "template": item.get("template", False)} for i, item in enumerate(self.sources_data)]
 
     @Property("QVariantMap", notify=stateChanged)
     def sourcePreview(self):
         value = self._source_preview
-        return {key: value[key] for key in ("valid", "duplicate", "invalid", "unavailable")} if value else {}
+        return {**{key: value[key] for key in ("valid", "duplicate", "invalid", "unavailable")},
+                "labels": [safe_label(url) for url in value.get("urls", [])],
+                "etag_cached": bool(value.get("etag")), "fetched_at": value.get("fetched_at", 0)} if value else {}
 
     @Property(str, notify=stateChanged)
     def message(self):
@@ -301,7 +306,16 @@ class BtImportService(QObject):
 
     @Slot("QVariantList", result=bool)
     def applySource(self, identities):
-        if not self._source_preview or not self._source_preview["valid"] or self._source_preview["invalid"]:
+        return self._apply_source_to(identities, self._source_preview)
+
+    def applySavedSource(self, task_id, source_id):
+        source = next((item for item in self.sources_data if item["id"] == source_id), None)
+        return self._apply_source_to([task_id], source)
+
+    def _apply_source_to(self, identities, source):
+        if self.closed or self.engine.blocked() or self.engine.switching:
+            return False
+        if not source or not source["valid"] or source["invalid"]:
             return False
         try:
             prepared = []
@@ -310,7 +324,7 @@ class BtImportService(QObject):
                 if not task or "bt" not in task["raw_options"] or task["raw_options"]["bt"].get("private") is not False:
                     raise ValueError("Tracker 列表只能应用到已确认 public BT 任务")
                 bt = deepcopy(task["raw_options"]["bt"])
-                bt["trackers"] = edit(bt, "add", text="\n".join(self._source_preview["urls"]), source="imported")
+                bt["trackers"] = edit(bt, "add", text="\n".join(source["urls"]), source="imported")
                 prepared.append((identity, bt))
             for identity, bt in prepared:
                 self.engine.queue.update_bt(identity, bt)

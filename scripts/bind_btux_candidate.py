@@ -10,11 +10,12 @@ from build_bt_candidate import run, snapshot
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--id", required=True)
+    parser.add_argument("--rc", choices=["RC1", "RC2"], default="RC1")
     args = parser.parse_args()
     if not re.fullmatch("[a-z0-9]{4,20}", args.id): raise ValueError("Fresh candidate ID required")
     result_path = ROOT / ".cache/btux" / ("build"+args.id) / "result.json"
     result = json.loads(result_path.read_text(encoding="utf-8"))
-    candidate = ROOT / "dist/candidates" / ("MediaDock-BT-UX-Beta2-RC1-"+args.id)
+    candidate = ROOT / "dist/candidates" / ("MediaDock-BT-UX-Beta2-"+args.rc+"-"+args.id)
     assert result["status"] == "BUILD_STAGING_PASS" and result["candidate"] == str(candidate)
     assert run(["git", "rev-parse", "HEAD"]) == result["commit"]
     assert not run(["git", "status", "--porcelain"])
@@ -40,6 +41,11 @@ def main():
     with path.open("x", encoding="utf-8") as stream: json.dump(binding, stream, indent=2)
     expected = digest(path)
     package(path, expected)
+    if args.rc == "RC2":
+        launcher = path.parent / (args.id + "-human-launcher.cmd")
+        command = '@echo off\r\n"' + str(ROOT / ".venv/Scripts/python.exe") + '" -B "' + str(ROOT / "scripts/btux_human_launcher.py") + '" --binding "' + str(path) + '" --binding-sha256 ' + expected + '\r\npause\r\n'
+        with launcher.open("x", encoding="utf-8", newline="") as stream:
+            stream.write(command)
     print(json.dumps({"binding": str(path), "sha256": expected, "files": len(records)}))
 
 

@@ -50,6 +50,8 @@ ApplicationWindow {
 
     Connections {
         target: backend
+        function onSettingsRequested(section) { settingsDialog.openSection(section) }
+        function onTaskSettingsRequested() { taskSettingsDialog.open() }
         function onToastRequested(message, kind) {
             toast.message = message
             toast.kind = kind || "info"
@@ -66,7 +68,7 @@ ApplicationWindow {
 
     BtDownloadDialog { id: btDownloadDialog; parent: Overlay.overlay; theme: window.appTheme; backend: window.backend }
     BtDetailsDialog { id: btDetailsDialog; parent: Overlay.overlay; theme: window.appTheme; backend: window.backend }
-    ConcurrencyDialog { id: concurrencyDialog; objectName: "concurrencyDialog"; parent: Overlay.overlay; theme: window.appTheme; backend: window.backend }
+    TaskSettingsDialog { id: taskSettingsDialog; objectName: "taskSettingsDialog"; parent: Overlay.overlay; theme: window.appTheme; backend: window.backend }
     Connections { target: backend; function onBtDetailsRequested() { btDetailsDialog.open() } }
     FileDownloadDialog {
         id: fileDownloadDialog
@@ -201,22 +203,22 @@ ApplicationWindow {
                     text: "3 个媒体组件中有 " + backend.toolUpdateService.availableUpdateCount + " 个可更新"
                     statusColor: theme.warning
                 }
-                ToolButton {
-                    text: backend.darkTheme ? "浅色" : "深色"
-                    font.pixelSize: 12
-                    ToolTip.visible: hovered
-                    ToolTip.text: backend.darkTheme ? "切换浅色主题" : "切换深色主题"
-                    onClicked: backend.toggleTheme()
+                PrimaryButton {
+                    objectName: "addDownloadEntry"; theme: window.appTheme; compact: true; text: "添加下载"
+                    onClicked: addDownloadMenu.open()
+                    Menu {
+                        id: addDownloadMenu
+                        MenuItem { text: "视频"; onTriggered: urlField.forceActiveFocus() }
+                        MenuItem { objectName: "fileDownloadEntry"; text: "普通文件"; onTriggered: fileDownloadDialog.open() }
+                        MenuItem { objectName: "btDownloadEntry"; text: "BT / 磁力"; onTriggered: btDownloadDialog.open() }
+                    }
                 }
-                PrimaryButton { objectName: "fileDownloadEntry"; theme: window.appTheme; compact: true; text: "普通文件下载"; onClicked: fileDownloadDialog.open() }
-                PrimaryButton { objectName: "btDownloadEntry"; theme: window.appTheme; compact: true; text: "BT / 磁力"; onClicked: btDownloadDialog.open() }
-                PrimaryButton { objectName: "concurrencyEntry"; theme: window.appTheme; compact: true; text: "并发设置"; onClicked: concurrencyDialog.open() }
-                PrimaryButton { theme: window.appTheme; compact: true; text: "设置"; onClicked: settingsDialog.open() }
+                PrimaryButton { objectName: "settingsEntry"; theme: window.appTheme; compact: true; text: "设置"; onClicked: backend.openSettings("general") }
             }
         }
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
-        Text { text: backend.concurrencyUsage; color: theme.muted; Layout.fillWidth: true; Layout.leftMargin: 24; wrapMode: Text.Wrap }
+        ToolButton { objectName: "concurrencySummary"; text: backend.concurrencyUsage; Layout.leftMargin: 20; font.pixelSize: 12; onClicked: backend.openSettings("downloads") }
 
         Rectangle {
             Layout.fillWidth: true
@@ -232,7 +234,7 @@ ApplicationWindow {
                 Text { text: "环境提示"; color: theme.warning; font.weight: Font.DemiBold; font.pixelSize: 12 }
                 Text { Layout.fillWidth: true; text: backend.diagnosticsSummary || "正在检查 yt-dlp、FFmpeg、ffprobe、Deno、代理和下载目录…"; color: theme.text; font.pixelSize: 12; elide: Text.ElideRight }
                 PrimaryButton { theme: window.appTheme; compact: true; text: "重新检测"; onClicked: backend.runDiagnostics() }
-                PrimaryButton { theme: window.appTheme; compact: true; text: "查看设置"; onClicked: settingsDialog.open() }
+                PrimaryButton { theme: window.appTheme; compact: true; text: "查看设置"; onClicked: backend.openSettings("components") }
             }
         }
 
@@ -453,6 +455,7 @@ ApplicationWindow {
                                 recoveryText: model.recoveryText
                                 onPauseRequested: function(id) { backend.pauseTask(id) }
                                 onResumeRequested: function(id) { backend.resumeTask(id) }
+                                onStartRequested: function(id) { backend.startTask(id) }
                                 onCancelRequested: function(id) { backend.cancelTask(id) }
                                 onRetryRequested: function(id) { backend.retryTask(id) }
                                 onRemoveRequested: function(id) { backend.removeTask(id) }
@@ -460,6 +463,8 @@ ApplicationWindow {
                                 onRedownloadRequested: function(id) { backend.redownloadTask(id) }
                                 onOpenFolderRequested: function(id) { backend.openTaskFolder(id) }
                                 onDetailsRequested: function(id) { backend.openTaskDetails(id) }
+                                onSettingsRequested: function(id) { backend.openTaskSettings(id) }
+                                onCopyUrlRequested: function(id) { backend.copyTaskUrl(id) }
                                 onShareRequested: function(id) { backend.btController.share(id) }
                             }
 

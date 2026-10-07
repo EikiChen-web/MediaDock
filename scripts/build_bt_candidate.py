@@ -84,12 +84,13 @@ def compile_owned(command, env, output):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--id", required=True)
+    parser.add_argument("--rc", choices=["RC1", "RC2"], default="RC1")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch("[a-z0-9]{4,20}", args.id):
         raise ValueError("Fresh 4-20 character alphanumeric ID required")
     evidence = ROOT / ".cache/btux" / ("build" + args.id)
-    candidate = ROOT / "dist/candidates" / ("MediaDock-BT-UX-Beta2-RC1-" + args.id)
+    candidate = ROOT / "dist/candidates" / ("MediaDock-BT-UX-Beta2-" + args.rc + "-" + args.id)
     if evidence.exists() or candidate.exists():
         raise FileExistsError("Fresh build/evidence/candidate paths required")
     if run(["git", "branch", "--show-current"]) != "feature/bt-download-ux":
@@ -98,9 +99,10 @@ def main():
     if run(["git", "status", "--porcelain"]):
         raise RuntimeError("A clean committed Beta2 tree is required")
     head = run(["git", "rev-parse", "HEAD"])
-    run(["git", "merge-base", "--is-ancestor", BASELINE, head])
+    baseline = "ff98098673ac10b0c375336942d0e7be466a4f57" if args.rc == "RC2" else BASELINE
+    run(["git", "merge-base", "--is-ancestor", baseline, head])
     source_manifest = ROOT / "tools/manifest.json"
-    baseline_manifest = run(["git", "show", BASELINE + ":tools/manifest.json"])
+    baseline_manifest = run(["git", "show", baseline + ":tools/manifest.json"])
     if json.loads(baseline_manifest) != json.loads(source_manifest.read_text(encoding="utf-8")):
         raise RuntimeError("Existing bundled tool metadata changed")
     prepared = _prepare_tools(ROOT / "tools", source_manifest)
@@ -135,7 +137,7 @@ def main():
             raise RuntimeError("Frozen native runtime input changed")
     save("source-before.json", before)
     save("runtime-inputs.json", runtime_inputs)
-    state = {"status": "BUILDING", "baseline_commit": BASELINE, "commit": head,
+    state = {"status": "BUILDING", "baseline_commit": baseline, "commit": head,
         "gui_source_snapshot_sha256": before["sha256"], "host_source_snapshot_sha256": before["sha256"],
         "started_utc": datetime.now(timezone.utc).isoformat(), "candidate": str(candidate), "toolchain": toolchain,
         "native_extension_sha256": lock["native_extension_sha256"], "native_extension_bytes": lock["native_extension_bytes"]}
