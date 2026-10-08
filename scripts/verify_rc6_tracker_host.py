@@ -60,17 +60,19 @@ def main():
                 raise TimeoutError('Original metadata preview deadline exceeded')
             metadata = snapshot['metadata']
             assert len(metadata['files']) == 47 and metadata['hashes'] == {'v1': '9afb63ff7b49ec4090da0bfb9f1b34af8250994a'}
+            tree_sha = hashlib.sha256(json.dumps(metadata['files'], sort_keys=True).encode()).hexdigest()
+            assert tree_sha == 'fa911fda2e8fe8132e94e020f70d7258591b280b75e7af2ab546c8cc7bd1a8d3'
             assert len(metadata['tracker_config']['original']) == 163
             assert metadata['tracker_diagnostics']['supported_tracker'] == 0
             assert snapshot['payload'] == snapshot['payload_upload'] == snapshot['peers'] == 0
             assert snapshot['network_status']['dht_nodes'] == 0
-            assert (work / 'host/metadata' / (spec['sha256'] + '.torrent')).read_bytes() == blob
+            assert (owner.root / 'metadata' / (spec['sha256'] + '.torrent')).read_bytes() == blob
             owner.stop_converged(task, attempt)
             assert not owner.request('inspect', task, attempt)['present']
-            checks.append({'original_preview_attempt': attempt, 'files': 47, 'payload': 0, 'peers': 0, 'dht_nodes': 0})
+            checks.append({'original_preview_attempt': attempt, 'files': 47, 'file_tree_sha256': tree_sha, 'payload': 0, 'peers': 0, 'dht_nodes': 0})
         assert owner.request('hello')['pid'] == hello['pid']
         assert original.read_bytes() == blob
-        assert not list((work / 'host/preview').rglob('*.mkv'))
+        assert not any(path.is_file() for path in (owner.root / 'preview').rglob('*'))
         owner.close()
         assert owner.exit_reason == 'normal_close' and owner.diagnostics()['exit_code'] == 0
         status = 'PASS'
