@@ -30,8 +30,8 @@ ApplicationWindow {
     function revealFocus() {
         var focus = activeFocusItem
         if (!visible || !focus) return
-        var pages = [generalScroll, downloadsScroll, networkScroll, btScroll, videoScroll]
-        var scroll = pages[nav.currentIndex]
+        var pages = {general: generalScroll, file: fileScroll, network: networkScroll, bt: btScroll, video: videoScroll}
+        var scroll = pages[currentSection]
         if (!scroll || !scroll.contentItem) return
         var flick = scroll.contentItem
         var ancestor = focus.parent
@@ -42,16 +42,18 @@ ApplicationWindow {
         else if (top + focus.height > flick.contentY + flick.height)
             flick.contentY = Math.min(flick.contentHeight - flick.height, top + focus.height - flick.height + 8)
     }
-    readonly property var sections: ["general", "downloads", "network", "bt", "video", "components"]
+    readonly property var sections: ["general", "network", "video", "file", "bt", "components"]
     readonly property string currentSection: sections[nav.currentIndex]
     function openSection(section) {
-        var position = sections.indexOf(section)
+        var position = sections.indexOf(section === "downloads" ? "general" : section)
         nav.currentIndex = position < 0 ? 0 : position
         if (!visible) open()
     }
     onVisibleChanged: if (visible) {
         var s = backend.settings || {}
-        directoryField.text = s.downloadDirectory || ""
+        videoDefaults.load(s.videoDirectory || "", s.videoDownloadLimit || 0, 0)
+        fileDefaults.load(s.fileDirectory || "", s.fileDownloadLimit || 0, 0)
+        btDefaults.load(s.btDirectory || "", s.btDownloadLimit || 0, s.btUploadLimit || 0)
         fileConnections.currentIndex = Math.max(0, fileConnections.model.indexOf(String(s.fileDefaultConnections || 4)))
         qualityCombo.currentIndex = Math.max(0, qualityCombo.model.indexOf(s.defaultQuality || "原始最高"))
         containerCombo.currentIndex = Math.max(0, containerCombo.model.indexOf((s.defaultContainer || "mkv").toUpperCase()))
@@ -67,7 +69,7 @@ ApplicationWindow {
         genericCookie.currentIndex = Math.max(0, genericCookie.values.indexOf(s.genericCookie || "none"))
         cookieFile.text = s.cookieFile || ""; toolsPage.load()
         archivePath.text = s.archiveDirectory || ""; fragmentConcurrency.value = s.fragmentConcurrent || 1; customArgs.text = s.customArgs || ""
-        queuePane.load(); btPane.load(); globalTrackers.load()
+        queuePane.load(); btPolicy.load(); btPane.load(); globalTrackers.load()
     }
     onClosing: { backend.saveSettingsGeometry(x, y, width, height); backend.btImports.cancelSources() }
     background: Rectangle { color: root.theme.surface; radius: root.theme.radiusLarge; border.width: 1; border.color: root.theme.border }
@@ -88,7 +90,7 @@ ApplicationWindow {
                 id: nav; objectName: "settingsNavigation"
                 Layout.preferredWidth: root.width < 800 ? 132 : 172; Layout.minimumWidth: Layout.preferredWidth; Layout.maximumWidth: Layout.preferredWidth
                 Layout.fillHeight: true; clip: true; currentIndex: 0
-                model: ["常规", "下载与队列", "网络", "BT / Magnet", "视频", "组件与诊断"]
+                model: ["常规", "网络", "视频下载", "普通下载", "BT / Magnet", "组件与诊断"]
                 Rectangle { anchors.fill: parent; z: -1; color: root.theme.background }
                 delegate: ItemDelegate {
                     id: navDelegate
@@ -103,7 +105,7 @@ ApplicationWindow {
             Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: root.theme.border }
             StackLayout {
                 id: settingsPages; objectName: "settingsPages"
-                Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumWidth: 0; Layout.minimumHeight: 0; clip: true; currentIndex: nav.currentIndex
+                Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumWidth: 0; Layout.minimumHeight: 0; clip: true; currentIndex: ({general: 0, file: 1, network: 2, bt: 3, video: 4, components: 5})[root.currentSection]
                 SettingsScrollView {
                     id: generalScroll; objectName: "generalSettingsScroll"; clip: true; contentWidth: availableWidth; contentHeight: generalContent.implicitHeight + 36
                     ColumnLayout {
@@ -117,26 +119,22 @@ ApplicationWindow {
                         CheckBox { id: notificationCheck; text: "显示系统通知" }
                         CheckBox { id: awakeCheck; text: "下载时保持屏幕唤醒" }
                         CheckBox { id: restoreCheck; text: "启动时恢复未完成任务" }
-                    }
-                }
-                SettingsScrollView {
-                    id: downloadsScroll; objectName: "downloadsSettingsScroll"; clip: true; contentWidth: availableWidth; contentHeight: downloadsContent.implicitHeight + 36
-                    ColumnLayout {
-                        id: downloadsContent; height: implicitHeight
-                        width: downloadsScroll.availableWidth - 40; x: 20; y: 18; spacing: 16
-                        Text { text: "下载与队列"; color: root.theme.text; font.pixelSize: 17 }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            LabeledField { id: directoryField; objectName: "settingsDownloadDirectoryField"; theme: root.theme; label: "默认下载目录"; Layout.fillWidth: true }
-                            PrimaryButton { objectName: "settingsBrowseDownloadDirectoryButton"; theme: root.theme; text: "浏览"; Layout.alignment: Qt.AlignBottom; onClicked: { var chosen = backend.chooseDownloadDirectory(directoryField.text); if (chosen) directoryField.text = chosen } }
-                        }
-                        Text { text: "普通文件默认连接数"; color: root.theme.muted }
-                        ThemedComboBox { id: fileConnections; objectName: "settingsFileDefaultConnections"; theme: root.theme; model: ["1", "4", "8"] }
                         ConcurrencySettingsPane { id: queuePane; theme: root.theme; backend: root.backend; Layout.fillWidth: true }
                     }
                 }
                 SettingsScrollView {
-                    id: networkScroll; clip: true; contentWidth: availableWidth; contentHeight: networkContent.implicitHeight + 36
+                    id: fileScroll; objectName: "fileSettingsScroll"; clip: true; contentWidth: availableWidth; contentHeight: fileContent.implicitHeight + 36
+                    ColumnLayout {
+                        id: fileContent; height: implicitHeight
+                        width: fileScroll.availableWidth - 40; x: 20; y: 18; spacing: 16
+                        Text { text: "普通下载 · HTTP / HTTPS"; color: root.theme.text; font.pixelSize: 17 }
+                        TransferDefaultsPane { id: fileDefaults; kind: "file"; theme: root.theme; backend: root.backend; Layout.fillWidth: true }
+                        Text { text: "普通文件默认连接数"; color: root.theme.muted }
+                        ThemedComboBox { id: fileConnections; objectName: "settingsFileDefaultConnections"; theme: root.theme; model: ["1", "4", "8"] }
+                    }
+                }
+                SettingsScrollView {
+                    id: networkScroll; objectName: "networkSettingsScroll"; clip: true; contentWidth: availableWidth; contentHeight: networkContent.implicitHeight + 36
                     ColumnLayout {
                         id: networkContent; height: implicitHeight
                         width: networkScroll.availableWidth - 40; x: 20; y: 18; spacing: 14
@@ -153,7 +151,7 @@ ApplicationWindow {
                         Flow {
                             Layout.fillWidth: true; spacing: 8
                             PrimaryButton { theme: root.theme; text: "测试代理"; onClicked: backend.testProxyConnectivity(proxyField.text) }
-                            PrimaryButton { theme: root.theme; text: "测试直连"; onClicked: backend.testDirectConnectivity() }
+                            PrimaryButton { objectName: "networkLastSetting"; theme: root.theme; text: "测试直连"; onClicked: backend.testDirectConnectivity() }
                         }
                     }
                 }
@@ -162,9 +160,11 @@ ApplicationWindow {
                     ColumnLayout {
                         id: btContent; height: implicitHeight
                         width: btScroll.availableWidth - 40; x: 20; y: 18; spacing: 22
+                        TransferDefaultsPane { id: btDefaults; kind: "bt"; theme: root.theme; backend: root.backend; Layout.fillWidth: true }
                         BtSettingsPane { id: btPane; theme: root.theme; controller: root.backend.btController; Layout.fillWidth: true }
                         Rectangle { Layout.fillWidth: true; height: 1; color: root.theme.border }
                         TrackerSourcesPane { id: globalTrackers; theme: root.theme; backend: root.backend; Layout.fillWidth: true }
+                        BtQueuePolicyPane { id: btPolicy; theme: root.theme; backend: root.backend; Layout.fillWidth: true }
                     }
                 }
                 SettingsScrollView {
@@ -173,6 +173,7 @@ ApplicationWindow {
                         id: videoContent; height: implicitHeight
                         width: videoScroll.availableWidth - 40; x: 20; y: 18; spacing: 14
                         Text { text: "视频 · yt-dlp 默认设置"; color: root.theme.text; font.pixelSize: 17 }
+                        TransferDefaultsPane { id: videoDefaults; kind: "video"; theme: root.theme; backend: root.backend; Layout.fillWidth: true }
                         Text { text: "默认画质"; color: root.theme.muted }
                         ThemedComboBox { id: qualityCombo; objectName: "settingsQualityCombo"; theme: root.theme; Layout.fillWidth: true; model: ["原始最高", "最高 4K", "最高 2K", "最高 1080p", "最高 720p", "仅音频", "自定义格式"] }
                         Text { text: "默认容器"; color: root.theme.muted }
@@ -208,14 +209,15 @@ ApplicationWindow {
             PrimaryButton { theme: root.theme; text: "取消"; onClicked: root.close() }
             PrimaryButton {
                 objectName: "settingsSave"; theme: root.theme; primary: true; text: "保存设置"; enabled: queuePane.valid
-                onClicked: if (backend.saveSettings({downloadDirectory: directoryField.text, defaultQuality: qualityCombo.currentText,
+                onClicked: if (backend.saveSettings({videoDirectory: videoDefaults.directory, fileDirectory: fileDefaults.directory, btDirectory: btDefaults.directory,
+                    videoDownloadLimit: videoDefaults.downloadLimit, fileDownloadLimit: fileDefaults.downloadLimit, btDownloadLimit: btDefaults.downloadLimit, btUploadLimit: btDefaults.uploadLimit, defaultQuality: qualityCombo.currentText,
                     defaultContainer: containerCombo.currentText.toLowerCase(), theme: themeCombo.values[themeCombo.currentIndex], completionAction: completionCombo.values[completionCombo.currentIndex],
                     showNotifications: notificationCheck.checked, keepAwake: awakeCheck.checked, restoreTasks: restoreCheck.checked,
                     proxyUrl: proxyField.text, defaultRoute: genericRoute.values[genericRoute.currentIndex], socketTimeout: timeoutField.value, retries: retriesField.value,
                     sleepMin: sleepMin.value, sleepMax: sleepMax.value, fragmentRetries: fragmentRetries.value,
                     youtubeCookie: ytCookie.values[ytCookie.currentIndex], bilibiliCookie: biliCookie.values[biliCookie.currentIndex], genericCookie: genericCookie.values[genericCookie.currentIndex],
                     cookieFile: cookieFile.text, ytDlpPath: toolsPage.pathDraft.ytDlpPath, ffmpegPath: toolsPage.pathDraft.ffmpegPath, denoPath: toolsPage.pathDraft.denoPath,
-                    archiveDirectory: archivePath.text, fileDefaultConnections: Number(fileConnections.currentText), queuePolicy: queuePane.policy(),
+                    archiveDirectory: archivePath.text, fileDefaultConnections: Number(fileConnections.currentText), queuePolicy: queuePane.policy(btPolicy.policy()),
                     fragmentConcurrent: fragmentConcurrency.value, customArgs: customArgs.text, globalTrackers: globalTrackers.draft()})) root.close()
             }
         }

@@ -48,7 +48,7 @@ class DownloadCoordinator(QObject):
 
         settings = self._settings_provider()
         task_model = DownloadTask.from_dict(task)
-        output = Path(task_model.output_path or settings.general.download_directory)
+        output = Path(task_model.output_path or settings.directory_for("video"))
         output.mkdir(parents=True, exist_ok=True)
         if settings.advanced.archive_enabled:
             Path(settings.advanced.archive_path(task_model.site)).parent.mkdir(parents=True, exist_ok=True)

@@ -17,6 +17,7 @@ ENGINE = "libtorrent_bt"
 MAX_METADATA = 2 * 1024 * 1024
 MAX_FILES = 10000
 MAX_PATH = 220
+MAX_NATIVE_PATH = 1024  # UTF-16 units; fixed native Windows long-path support.
 
 
 def is_bt_task(task):
@@ -52,7 +53,8 @@ def safe_relative(value):
         raise ValueError("BT 文件路径必须是安全相对路径")
     parts = value.split("/")
     for part in parts:
-        if (not part or part in {".", ".."} or part[-1] in " ."
+        if (not part or len(part.encode("utf-16-le")) // 2 > 255
+                or part in {".", ".."} or part[-1] in " ."
                 or re.search(r'[<>:"\\|?*\x00-\x1f\x7f]', part)
                 or re.match(r"(?i)^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)", part)
                 or part.casefold().startswith(".mediadock")):
@@ -92,17 +94,30 @@ def priorities(files, selected):
     return selected
 
 
+def filesystem_path(path):
+    """Use Windows extended paths for I/O, keeping ordinary task identities."""
+    path = Path(path).absolute()
+    if os.name == "nt" and not str(path).startswith("\\\\"):
+        return Path("\\\\?\\" + str(path))
+    return path
+
+
 def no_reparse(path):
     path = Path(path).absolute()
     for entry in [path, *path.parents]:
-        if entry.exists() or entry.is_symlink():
-            info = entry.lstat()
-            if entry.is_symlink() or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                raise ValueError("BT 不支持链接或 reparse 路径")
+        candidate = filesystem_path(entry)
+        try:
+            info = candidate.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("BT 不支持链接或 reparse 路径")
     return path
 
 
 def local_directory(path):
+    if str(path).startswith("\\\\"):
+        raise ValueError("BT 目标必须是本机已有目录")
     path = no_reparse(path)
     if not path.is_dir() or str(path).startswith("\\\\"):
         raise ValueError("BT 目标必须是本机已有目录")
@@ -113,14 +128,49 @@ def local_directory(path):
     return path
 
 
-def reserve_root(parent, task_id, identities):
+def validate_targets(root, files):
+    root = Path(root).absolute()
+    for entry in validate_files(files):
+        target = no_reparse(root / entry["path"])
+        if (len(str(target).encode("utf-16-le")) // 2 > MAX_NATIVE_PATH
+                or not target.is_relative_to(root)):
+            raise ValueError("BT 目标路径超限")
+
+
+def reserve_root(parent, task_id, identities, files=None):
     parent = local_directory(parent)
     root = parent / ("MediaDock-BT-" + task_id)
     if len(str(root)) > 150:
         raise ValueError("请选择更短的 BT 保存目录")
+    if files is not None:
+        validate_targets(root, files)
     root.mkdir()
-    with (root / ".mediadock-owner.json").open("x", encoding="utf-8") as stream:
-        json.dump({"schema": 1, "task": task_id, "hashes": hashes(identities)}, stream)
+    marker = root / ".mediadock-owner.json"
+    directory_identity = root.lstat()
+    marker_identity = None
+    try:
+        with marker.open("x", encoding="utf-8") as stream:
+            marker_identity = os.fstat(stream.fileno())
+            json.dump({"schema": 1, "task": task_id, "hashes": hashes(identities)}, stream)
+    except Exception:
+        # Only remove our own newly created, unchanged, empty directory/file.
+        # No recursive operation, and no cleanup of a historical reservation.
+        try:
+            no_reparse(root)
+            current = root.lstat()
+            if (current.st_dev, current.st_ino) == (directory_identity.st_dev, directory_identity.st_ino):
+                children = list(root.iterdir())
+                if children == [marker] and marker_identity is not None:
+                    no_reparse(marker)
+                    current_marker = marker.lstat()
+                    if (current_marker.st_dev, current_marker.st_ino) == (marker_identity.st_dev, marker_identity.st_ino):
+                        marker.unlink()
+                        children = list(root.iterdir())
+                if not children:
+                    root.rmdir()
+        except (OSError, ValueError):
+            pass  # Keep unexpected content/identity; never remove it for cleanup.
+        raise
     return str(root)
 
 
@@ -131,15 +181,35 @@ def verify_root(root, task_id, identities, files):
     record = json.loads(marker.read_text(encoding="utf-8"))
     if record != {"schema": 1, "task": task_id, "hashes": hashes(identities)}:
         raise ValueError("BT 目录所有权不匹配")
-    for entry in validate_files(files):
-        target = no_reparse(root / entry["path"])
-        if len(str(target)) > 240 or not target.is_relative_to(root):
-            raise ValueError("BT 目标路径超限")
+    validate_targets(root, files)
     # Check unexpected reparse points too, including partfile and empty folders.
-    for base, dirs, names in os.walk(root, followlinks=False):
+    for base, dirs, names in os.walk(filesystem_path(root), followlinks=False):
         for name in dirs + names:
             no_reparse(Path(base) / name)
     return root
+
+
+def discard_empty_reservation(task):
+    """Undo only this fresh task's empty owned reservation; never delete payload."""
+    bt = task["raw_options"]["bt"]
+    root = local_directory(bt["root"])
+    marker = root / ".mediadock-owner.json"
+    no_reparse(marker)
+    expected = {"schema": 1, "task": task["id"], "hashes": hashes(bt["hashes"])}
+    if json.loads(marker.read_text(encoding="utf-8")) != expected:
+        raise ValueError("BT 目录所有权不匹配")
+    if list(root.iterdir()) != [marker]:
+        return False
+    marker.unlink()
+    try:
+        root.rmdir()  # Nonrecursive; an unexpected new file prevents removal.
+    except OSError:
+        # Preserve ownership if a concurrent file prevents empty-root removal.
+        no_reparse(root)
+        with marker.open("x", encoding="utf-8") as stream:
+            json.dump(expected, stream)
+        raise
+    return True
 
 
 def validate_network(mode, magnet="", trackers=()):
@@ -179,7 +249,8 @@ def make_bt_task(metadata, parent, selected, mode, down_limit=0, up_limit=0):
     if any(type(n) is not int or not 0 <= n <= 1024**3 for n in (down_limit, up_limit)):
         raise ValueError("BT 限速无效（0 表示不限速）")
     task_id = str(uuid4())
-    root = reserve_root(parent, task_id, identities)
+    # Validate all metadata before reserving a directory.
+    root = ""
     bt = {"schema": 1, "engine": ENGINE, "task_id": task_id, "hashes": identities,
           "files": files, "priorities": selected, "root": root, "network": mode,
           "peers": metadata.get("peers", []), "metadata_key": metadata["metadata_key"],
@@ -198,8 +269,15 @@ def make_bt_task(metadata, parent, selected, mode, down_limit=0, up_limit=0):
     if metadata.get("global_trackers_snapshot"):
         from copy import deepcopy
         bt["global_trackers_snapshot"] = deepcopy(metadata["global_trackers_snapshot"])
-    verify_root(root, task_id, identities, files)
-    return {"id": task_id, "url": "bt:" + next(iter(identities.values())), "site": "bt",
+    root = reserve_root(parent, task_id, identities, files)
+    bt["root"] = root
+    task = {"id": task_id, "url": "bt:" + next(iter(identities.values())), "site": "bt",
             "title": metadata["name"], "output_path": root, "status": "pending",
             "total_bytes": sum(f["size"] for f, v in zip(files, selected) if v),
             "proxy_mode": "direct", "cookie_mode": "none", "raw_options": {"bt": bt}}
+    try:
+        verify_root(root, task_id, identities, files)
+    except Exception:
+        discard_empty_reservation(task)
+        raise
+    return task

@@ -75,6 +75,9 @@ def test_preview_failure_reaches_ui_and_retry_never_creates_task(tmp_path, monke
     def request(op, *args, **kwargs):
         if op == 'hello': return {}
         if op == 'inspect': return {'present': False}
+        if op == 'limits':
+            calls.append(op)
+            return {**kwargs['data'], 'applied': False}
         calls.append(op)
         raise BtRemoteError('metainfo 具体错误', code)
     monkeypatch.setattr(engine.owner, 'request', request)
@@ -85,7 +88,7 @@ def test_preview_failure_reaches_ui_and_retry_never_creates_task(tmp_path, monke
         assert 'metainfo 具体错误' in engine.message
         assert engine.preview is None and not engine.ready
         assert not backend._queue.tasks
-    assert calls == ['preview', 'preview']
+    assert calls == ['limits', 'preview', 'limits', 'preview']
 
 
 # Fixture imports are test-only; native libtorrent remains outside the GUI.

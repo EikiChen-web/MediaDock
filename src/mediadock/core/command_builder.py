@@ -232,6 +232,7 @@ def _validate_custom_args(custom_args: Sequence[str]) -> list[str]:
         "--batch-file",
         "-a",
         "--config-locations",
+        "--alias",
         "--load-info-json",
         "--proxy",
         "--cookies",
@@ -285,6 +286,37 @@ def validate_custom_arguments(custom_args: Sequence[str]) -> list[str]:
     """Public validator shared by settings UI and command construction."""
 
     return _validate_custom_args(custom_args)
+
+
+def _without_legacy_rate(arguments: Sequence[str]) -> list[str]:
+    """Project validated history into argv using the single video default."""
+    from mediadock.core.ytdlp_custom_options import CUSTOM_OPTION_ARITY
+    result: list[str] = []
+    index = 0
+    while index < len(arguments):
+        token = arguments[index]
+        name, equal, inline = token.partition("=")
+        # Accept the verified attached short rate form, but do not interpret
+        # arbitrary short clusters or long abbreviations. Unknown forms fail
+        # visibly rather than keeping an undiscoverable per-task cap.
+        if token.startswith("-r") and not token.startswith("--") and len(token) > 2:
+            name, equal, inline = "-r", "=", token[2:]
+        if name not in CUSTOM_OPTION_ARITY:
+            raise UnsafeCustomArgumentError("自定义参数需要使用当前支持的完整选项名称：" + name)
+        count = CUSTOM_OPTION_ARITY[name]
+        if equal:
+            if count != 1 or not inline:
+                raise UnsafeCustomArgumentError("自定义参数的内联数值格式无效：" + name)
+            end = index + 1
+        else:
+            end = index + 1 + count
+            if end > len(arguments):
+                raise UnsafeCustomArgumentError("自定义参数缺少数值：" + name)
+        if name not in {"--limit-rate", "--rate-limit", "-r"}:
+            # Values are opaque, including regexes beginning with '-r'.
+            result.extend(arguments[index:end])
+        index = end
+    return result
 
 
 class CommandBuilder:
@@ -414,7 +446,7 @@ class CommandBuilder:
             options.container, self.settings.general.container
         )
         output_directory = _path_argument(
-            options.output_directory or self.settings.general.download_directory,
+            options.output_directory or self.settings.directory_for("video"),
             "下载目录",
         )
 
@@ -565,10 +597,14 @@ class CommandBuilder:
 
         # App-level and per-task custom arguments are kept as separate list
         # values and are never shell-split.
-        arguments.extend(
-            _validate_custom_args(self.settings.advanced.custom_yt_dlp_args)
-        )
-        arguments.extend(_validate_custom_args(options.custom_args))
+        arguments.extend(_without_legacy_rate(
+            _validate_custom_args(self.settings.advanced.custom_yt_dlp_args)))
+        arguments.extend(_without_legacy_rate(_validate_custom_args(options.custom_args)))
+        # The fixed yt-dlp requires a positive rate. Omit it for unlimited,
+        # after removing legacy aliases from the effective argv only.
+        video_limit = self.settings.limit_for("video")
+        if video_limit:
+            arguments.extend(["--limit-rate", str(video_limit)])
         # ``--print`` (used above for the machine lifecycle records) implies
         # yt-dlp quiet mode.  Keep the human-readable archive/already-downloaded
         # result visible to Downloader, and place this after custom arguments so

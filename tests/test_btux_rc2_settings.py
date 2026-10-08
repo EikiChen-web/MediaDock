@@ -39,7 +39,7 @@ def test_global_authority_navigation_import_and_readonly_details(backend, qapp, 
         dialog = window.findChild(QObject, "settingsDialog")
         for section in ("downloads", "network", "bt", "video", "components", "general"):
             backend.openSettings(section); settle(qapp)
-            assert dialog.property("currentSection") == section and dialog.property("visible")
+            assert dialog.property("currentSection") == ("general" if section == "downloads" else section) and dialog.property("visible")
         dialog.close(); settle(qapp)
         imports = window.findChild(QObject, "btInputArea")
         backend.setWorkspace("bt"); settle(qapp)
@@ -53,7 +53,7 @@ def test_global_authority_navigation_import_and_readonly_details(backend, qapp, 
         backend.setWorkspace("http"); settle(qapp)
         assert not files.findChild(QObject, "fileHttpProxy")
         click(window, window.findChild(QObject, "fileGlobalSettingsLink"), qapp)
-        assert dialog.property("currentSection") == "network"
+        assert dialog.property("currentSection") == "file"
         dialog.close(); settle(qapp)
         task = new_task(backend, tmp_path)
         backend.openTaskDetails(task["id"]); settle(qapp)
@@ -79,7 +79,9 @@ def test_task_save_never_crosses_session_and_preserves_contract(backend, tmp_pat
     assert backend._queue.get_task(first["id"])["raw_options"]["bt"]["download_limit"] == 0
     backend.openTaskSettings(first["id"]); snapshot = backend.taskSettings
     assert backend.saveTaskSettings(first["id"], snapshot["generation"], snapshot["options_revision"], options)
-    assert backend._queue.get_task(first["id"])["raw_options"]["bt"]["download_limit"] == 2048
+    adopted = backend._queue.get_task(first["id"])["raw_options"]["bt"]
+    assert adopted["download_limit"] == 0 and adopted["upload_limit"] == 0
+    assert adopted["rate_policy"]["historical_requested"] == {"download_limit": 2048, "upload_limit": 1024}
     assert backend._queue.get_task(first["id"])["total_bytes"] == 300
     assert not backend.saveTaskSettings(first["id"], snapshot["generation"], snapshot["options_revision"], options)
     assert backend._queue.get_task(second["id"])["raw_options"]["bt"]["download_limit"] == 0
@@ -164,7 +166,8 @@ def test_tracker_and_limits_reload_from_database(backend, tmp_path):
         raw = json.loads(connection.execute("SELECT raw_options_json FROM tasks WHERE id=?", (identity,)).fetchone()[0])
     assert raw["bt"]["trackers"] == expected["trackers"]
     assert raw["bt"]["trackers"]["effective"][-1]["id"] == added
-    assert raw["bt"]["download_limit"] == 1024 and raw["bt"]["upload_limit"] == 2048
+    assert raw["bt"]["download_limit"] == raw["bt"]["upload_limit"] == 0
+    assert raw["bt"]["rate_policy"]["historical_requested"] == {"download_limit": 1024, "upload_limit": 2048}
 
 
 def test_profile_adoption_needs_explicit_per_task_consent(backend, tmp_path):

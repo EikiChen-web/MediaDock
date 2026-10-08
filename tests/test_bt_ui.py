@@ -48,7 +48,10 @@ def test_bt_dialog_tree_and_details_render(backend, qapp, theme, tmp_path):
         backend.copyBtDiagnostics()
         copied = qapp.clipboard().text()
         assert str(tmp_path) not in copied
-        assert "peer" not in copied
+        import json
+        diagnostic = json.loads(copied)
+        assert diagnostic["global_rates"]["bt"]["scope"] == "session_including_local_peers"
+        assert "manual_peers" not in copied and "peer_address" not in copied
         details.close()
         assert not warnings, warnings
     finally:
@@ -121,7 +124,8 @@ def test_flush_error_after_complete_status_prevents_delivery(backend, monkeypatc
     from types import SimpleNamespace
     from mediadock.services.bt_engine import BtAttempt
     events = []
-    owner = SimpleNamespace(request=lambda *a: {"error": "", "complete": True},
+    owner = SimpleNamespace(request=lambda op, *a, **kwargs:
+        {**kwargs['data'], 'applied': True} if op == 'limits' else {"error": "", "complete": True},
         add_converged=lambda *a: {}, stop_converged=lambda *a: {"resume_saved": True, "error": "BT 磁盘错误"})
     with monkeypatch.context() as patch:
         patch.setattr(backend._bt_engine, "owner", owner)

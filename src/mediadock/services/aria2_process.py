@@ -56,6 +56,20 @@ class Aria2Process:
         self._rpc_errors = 0
         self._exit_observation = None
         self._capacity = 0
+        self.download_limit = 0
+
+    def set_download_limit(self, value):
+        from mediadock.models.settings import rate_limit
+        value = rate_limit(value)
+        with self.mutex:
+            self.download_limit = value
+            if self.process is None:
+                return {"state": "pending", "download": value, "scope": "aria2_daemon"}
+            self.rpc("changeGlobalOption", {"max-overall-download-limit": str(value)})
+            actual = self.rpc("getGlobalOption")
+            if int(actual.get("max-overall-download-limit", -1)) != value:
+                raise RpcError(code="rpc_rate_unconfirmed")
+            return {"state": "applied", "download": value, "scope": "aria2_daemon"}
 
     def _observe_exit(self):
         with self._health_lock:
@@ -254,6 +268,7 @@ class Aria2Process:
                     "--rpc-listen-all=false", "--rpc-allow-origin-all=false", "--disable-ipv6=true",
                     f"--rpc-listen-port={self.port}", f"--rpc-secret={self.secret}",
                     f"--stop-with-process={os.getpid()}", f"--max-concurrent-downloads={cap}",
+                    f"--max-overall-download-limit={self.download_limit}",
                     "--follow-torrent=false", "--follow-metalink=false", "--enable-dht=false",
                     "--enable-dht6=false", "--enable-peer-exchange=false", "--bt-enable-lpd=false",
                     "--check-certificate=true", "--auto-save-interval=1",
@@ -292,6 +307,7 @@ class Aria2Process:
                             raise FileTransferError("engine", "引擎不可用：需要固定版本 aria2 1.37.0")
                         self.relay = HttpFileSource()
                         self._capacity = cap
+                        self.set_download_limit(self.download_limit)
                         return
                     except RpcError:
                         time.sleep(.05)

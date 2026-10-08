@@ -20,10 +20,9 @@ Dialog {
     anchors.centerIn: parent; closePolicy: Popup.CloseOnEscape
     function load() {
         boundTask = taskId; boundGeneration = generation; optionsRevision = details.options_revision || ""
-        choices = (details.priorities || []).slice(); down.value = (details.download_limit || 0) / 1024; up.value = (details.upload_limit || 0) / 1024
+        choices = (details.priorities || []).slice()
         confirmProfile.checked = false; confirmSharing.checked = false; tabs.currentIndex = 0; trackerPanel.clearSelection()
         httpConnections.currentIndex = [1, 4, 8].indexOf(details.connections || 4)
-        httpLimit.value = (details.download_limit || 0) / 1024
         adoptHttpRoute.checked = false
     }
     onOpened: load()
@@ -36,7 +35,7 @@ Dialog {
         Text { text: "更改仅作用于此任务；全局默认值在全局设置中修改。"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
         TabBar {
             id: tabs; objectName: "taskSettingsTabs"; visible: root.details.is_bt || false; Layout.fillWidth: true
-            TabButton { text: "文件" } TabButton { text: "速度" } TabButton { text: "Tracker" } TabButton { text: "BT" }
+            TabButton { text: "文件" } TabButton { text: "限速来源" } TabButton { text: "Tracker" } TabButton { text: "BT" }
         }
         StackLayout {
             visible: root.details.is_bt || false; currentIndex: tabs.currentIndex; Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 0
@@ -47,26 +46,25 @@ Dialog {
                 ListView {
                     id: files; objectName: "taskSettingsFiles"; model: root.details.files || []; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; reuseItems: true
                     ScrollBar.vertical: ScrollBar {}
-                    delegate: CheckDelegate {
+                    delegate: Item {
                         id: fileRow
                         required property var modelData
                         required property int index
                         width: files.width; height: Math.max(38, fileText.implicitHeight + 12)
-                        checked: !!root.choices[index]; enabled: !!root.details.files_editable && !modelData.pad
-                        onClicked: { var changed = root.choices.slice(); changed[index] = checked ? 4 : 0; root.choices = changed }
-                        contentItem: Text { id: fileText; text: fileRow.modelData.path + " · " + fileRow.modelData.size + " B"; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; color: root.theme.text; leftPadding: 34 }
+                        RowLayout {
+                            anchors.fill: parent
+                            CheckBox { Layout.preferredWidth: 32; checked: !!root.choices[fileRow.modelData.index]; enabled: !!root.details.files_editable && !fileRow.modelData.pad; onClicked: { var changed = root.choices.slice(); changed[fileRow.modelData.index] = checked ? 4 : 0; root.choices = changed } }
+                            Text { id: fileText; Layout.fillWidth: true; text: fileRow.modelData.path + " · " + fileRow.modelData.size + " B"; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; color: root.theme.text }
+                        }
                     }
                 }
             }
             ColumnLayout {
                 spacing: 16
-                Text { text: "单任务限速（KiB/s，0 不限速）"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                GridLayout {
-                    columns: 2
-                    Text { text: "下载"; color: root.theme.text } SpinBox { id: down; objectName: "taskDownloadLimit"; from: 0; to: 1048576; editable: true; enabled: root.details.can_save || false }
-                    Text { text: "上传"; color: root.theme.text } SpinBox { id: up; objectName: "taskUploadLimit"; from: 0; to: 1048576; editable: true; enabled: root.details.can_save || false }
-                }
-                Text { text: root.details.can_save ? "保存后在开始 / 恢复时生效。" : "请先暂停任务并等待保存完成，再修改限速。"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { text: "采用 BT 全局会话限制，含本地节点；0 不限速。"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { text: "全局下载 " + (root.details.effective_download_limit || 0) / 1024 + " KiB/s · 上传 " + (root.details.effective_upload_limit || 0) / 1024 + " KiB/s"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { text: "历史单任务请求（只读，已采用全局策略）：" + JSON.stringify(root.details.historical_rate_request || {}); color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                PrimaryButton { theme: root.theme; text: "查看全局 BT 限速"; onClicked: root.backend.openSettings("bt") }
                 Item { Layout.fillHeight: true }
             }
             BtTrackersPanel { id: trackerPanel; theme: root.theme; backend: root.backend; taskId: root.taskId; generation: root.generation; Layout.fillWidth: true; Layout.fillHeight: true }
@@ -90,12 +88,13 @@ Dialog {
         ColumnLayout {
             visible: root.details.is_http || false; Layout.fillWidth: true; Layout.fillHeight: true; spacing: 14
             Text { text: "普通文件 · 任务参数"; color: root.theme.text }
-            Text { text: "单任务下载限速（KiB/s，0 不限速）"; color: root.theme.muted }
-            SpinBox { id: httpLimit; objectName: "httpTaskDownloadLimit"; from: 0; to: 1048576; editable: true; enabled: root.details.can_save || false }
+            Text { text: "采用普通下载整体限速：" + (root.details.effective_download_limit || 0) / 1024 + " KiB/s（0 不限速）"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Text { text: "历史单任务请求（只读，已采用全局策略）：" + JSON.stringify(root.details.historical_rate_request || {}); color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            PrimaryButton { theme: root.theme; text: "查看普通下载限速"; onClicked: root.backend.openSettings("file") }
             Text { text: "单文件连接数"; color: root.theme.muted }
             ThemedComboBox { id: httpConnections; objectName: "httpTaskConnections"; theme: root.theme; model: ["1", "4", "8"]; enabled: root.details.can_save || false }
             TextEdit { text: root.details.directory || ""; readOnly: true; selectByMouse: true; color: root.theme.text; textFormat: TextEdit.PlainText; wrapMode: TextEdit.WrapAnywhere; Layout.fillWidth: true }
-            Text { text: "目标与断点目录在创建时绑定；当前安全合同不允许修改原任务目录。更改连接数或限速前请暂停并等待停止确认。"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Text { text: "目标与断点目录在创建时绑定。更改连接数前请暂停并等待停止确认；整体限速在全局设置修改。"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
             Text { text: "本任务网络策略：" + ((root.details.network || {}).mode || "未知"); color: root.theme.text }
             CheckBox { id: adoptHttpRoute; objectName: "httpTaskAdoptRoute"; property string revision: ""; text: "确认本任务采用当前全局网络策略"; enabled: root.details.can_save || false; onToggled: revision = checked ? root.backend.httpRouteRevision : "" }
             PrimaryButton { theme: root.theme; text: "查看全局网络设置"; onClicked: root.backend.openSettings("network") }
@@ -108,12 +107,12 @@ Dialog {
             Item { Layout.fillWidth: true }
             PrimaryButton { objectName: "httpTaskSettingsSave"; theme: root.theme; primary: true; text: "保存任务设置"; visible: root.details.is_http || false; enabled: root.details.can_save || false; onClicked: {
                 if (root.backend.saveHttpTaskSettings(root.boundTask, root.boundGeneration, root.optionsRevision,
-                    {connections: Number(httpConnections.currentText), download_limit: httpLimit.value * 1024,
+                    {connections: Number(httpConnections.currentText),
                      adopt_route: adoptHttpRoute.checked, route_revision: adoptHttpRoute.revision})) root.load()
             } }
-            PrimaryButton { objectName: "taskSettingsSave"; theme: root.theme; primary: true; text: "保存任务设置"; visible: !!root.details.is_bt && tabs.currentIndex < 2; enabled: root.details.can_save || false; onClicked: {
+            PrimaryButton { objectName: "taskSettingsSave"; theme: root.theme; primary: true; text: "保存任务设置"; visible: !!root.details.is_bt && tabs.currentIndex === 0; enabled: root.details.can_save || false; onClicked: {
                 if (root.backend.saveTaskSettings(root.boundTask, root.boundGeneration, root.optionsRevision,
-                    {priorities: root.choices, download_limit: down.value * 1024, upload_limit: up.value * 1024})) root.load()
+                    {priorities: root.choices})) root.load()
             } }
             PrimaryButton { theme: root.theme; text: "关闭"; onClicked: root.close() }
         }

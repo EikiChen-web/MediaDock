@@ -7,7 +7,7 @@ without coupling them to a particular version of a dataclass.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
@@ -477,7 +477,8 @@ class Database:
                 result["playlist_index"] = raw_options.get("playlist_index")
         return result
 
-    def upsert_task(self, task: Mapping[str, Any] | Any) -> dict[str, Any]:
+    def upsert_task(self, task: Mapping[str, Any] | Any, *,
+                    before_commit: Callable[[dict[str, Any]], Any] | None = None) -> dict[str, Any]:
         record = self._task_record(task)
         placeholders = ", ".join("?" for _ in TASK_COLUMNS)
         updates = ", ".join(
@@ -501,8 +502,11 @@ class Database:
                 ).fetchone()
                 record["enqueue_seq"] = int(row["next_seq"] if row else 1)
             connection.execute(sql, tuple(record[column] for column in TASK_COLUMNS))
-        saved = self.get_task(record["id"])
-        assert saved is not None
+            saved = self._decode_task(connection.execute(
+                "SELECT * FROM tasks WHERE id = ?", (record["id"],)).fetchone())
+            assert saved is not None
+            if before_commit is not None:
+                before_commit(saved)
         return saved
 
     # Common service naming used by callers and older prototypes.

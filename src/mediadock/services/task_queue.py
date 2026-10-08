@@ -272,6 +272,10 @@ class TaskQueue:
             return self.database.upsert_task(task)
         return dict(task)
 
+    def _register_task(self, record):
+        self._tasks[record["id"]] = record
+        return deepcopy(record)
+
     def enqueue(
         self,
         task: Mapping[str, Any] | Any,
@@ -288,15 +292,23 @@ class TaskQueue:
             if is_bt_task(record):
                 assert_unique(record["raw_options"]["bt"]["hashes"], self._tasks.values(), record["id"])
             if self.database is not None:
-                record.update(self._persist(record))
+                # Register while the existing SQLite write transaction is open.
+                # A registration or commit failure rolls back both representations.
+                try:
+                    saved = self.database.upsert_task(record, before_commit=lambda row:
+                        self._register_task({**record, **row}))
+                    record.update(saved)
+                except Exception:
+                    self._tasks.pop(record["id"], None)
+                    raise
                 self._next_enqueue_seq = max(
                     self._next_enqueue_seq, int(record.get("enqueue_seq") or 0)
                 )
             else:
                 self._next_enqueue_seq += 1
                 record["enqueue_seq"] = self._next_enqueue_seq
-            self._tasks[record["id"]] = record
-            snapshot = deepcopy(record)
+                self._register_task(record)
+            snapshot = deepcopy(self._tasks[record["id"]])
         self._emit("added", snapshot)
         if start:
             self.pump()
@@ -479,11 +491,17 @@ class TaskQueue:
                     # Still scan the rest of the queue so every YouTube task
                     # reflects a lost required proxy even while slots are full.
                     continue
+                before_admission = deepcopy(task)
                 task["wait_reason"] = ""
                 if is_bt_task(task):
                     task["raw_options"]["bt"]["phase"] = "checking"
                     task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
-                snapshot = self._set_status(task, "checking" if is_bt_task(task) else "downloading")
+                try:
+                    snapshot = self._set_status(task, "checking" if is_bt_task(task) else "downloading")
+                except Exception:
+                    task.clear()
+                    task.update(before_admission)
+                    raise
                 self._running.add(task["id"])
                 self._yield_cooldown.pop(task["id"], None)
                 to_start.append(snapshot)

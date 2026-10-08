@@ -11,7 +11,7 @@ import re
 from threading import Event, Thread
 import time
 
-from PySide6.QtCore import QObject, Qt, Signal, Slot
+from PySide6.QtCore import QObject, Qt, Signal, Slot, Property
 
 from mediadock.core.file_transfer import HTTP_RETRY_POLICY, NAMESPACE, assert_target_available
 from mediadock.services.aria2_process import Aria2Process, RpcError
@@ -56,6 +56,8 @@ class Attempt:
 class Aria2Engine(QObject):
     eventReady = Signal(object, str, object)
     engineUnavailable = Signal(str)
+    rateChanged = Signal()
+    rateReady = Signal(int, object)
 
     def __init__(self, executable: str, data_root: Path, parent=None):
         super().__init__(parent)
@@ -64,6 +66,11 @@ class Aria2Engine(QObject):
         self.attempts = {}
         self._closed = Event()
         self.closed = False
+        self._rate_revision = 0
+        self._download_limit = 0
+        self._rate_status = {"state": "pending", "download": 0, "scope": "aria2_daemon"}
+        self._rate_threads = []
+        self.rateReady.connect(self._rate_ack, Qt.ConnectionType.QueuedConnection)
         self.eventReady.connect(self._apply, Qt.ConnectionType.QueuedConnection)
         self.engineUnavailable.connect(self._engine_unavailable, Qt.ConnectionType.QueuedConnection)
         self.owner.failure_callback = self.engineUnavailable.emit
@@ -87,6 +94,42 @@ class Aria2Engine(QObject):
     def set_queue(self, queue):
         self.queue = queue
 
+    @Property("QVariantMap", notify=rateChanged)
+    def rateStatus(self):
+        return dict(self._rate_status)
+
+    def set_global_limit(self, value):
+        from mediadock.models.settings import rate_limit
+        value = rate_limit(value)
+        if self._rate_revision and value == self._download_limit and self._rate_status.get("state") != "failed":
+            return
+        self._download_limit = value
+        self._rate_revision += 1
+        revision = self._rate_revision
+        self._rate_status = {"state": "pending", "download": value, "scope": "aria2_daemon"}
+        self.rateChanged.emit()
+        if self.owner.process is None:
+            self.owner.download_limit = value
+            return
+        def apply_live():
+            with self.owner.mutex:
+                current, limit = self._rate_revision, self._download_limit
+                try:
+                    ack = self.owner.set_download_limit(limit)
+                except Exception:
+                    ack = {"state": "failed", "download": limit, "scope": "aria2_daemon"}
+                self.rateReady.emit(current, ack)
+        thread = Thread(target=apply_live, daemon=True, name="aria2-global-limit")
+        self._rate_threads = [t for t in self._rate_threads if t.is_alive()]
+        self._rate_threads.append(thread)
+        thread.start()
+
+    @Slot(int, object)
+    def _rate_ack(self, revision, value):
+        if not self.closed and revision == self._rate_revision:
+            self._rate_status = value
+            self.rateChanged.emit()
+
     @Slot(str)
     def _engine_unavailable(self, code):
         if not self.closed:
@@ -97,7 +140,8 @@ class Aria2Engine(QObject):
         if self.closed or task["id"] in self.attempts:
             raise ValueError("文件引擎正在停止，暂不能启动")
         assert_target_available(task, self.queue.tasks)
-        transfer = deepcopy(task["raw_options"][NAMESPACE])
+        from mediadock.core.rate_policy import adopt_global_rates
+        transfer = adopt_global_rates(task["raw_options"][NAMESPACE], "file")
         if not re.fullmatch(r"[0-9a-f]{16}", transfer.get("gid", "")) or transfer["gid"] == "0" * 16:
             raise ValueError("文件任务 GID 无效")
         transfer["attempt"] = number(transfer.get("attempt")) + 1
@@ -149,6 +193,8 @@ class Aria2Engine(QObject):
     def _run(self, attempt):
         try:
             self.owner.start(attempt.cap)
+            with self.owner.mutex:
+                self.rateReady.emit(self._rate_revision, self.owner.set_download_limit(self._download_limit))
             while not self.closed and not attempt.stopped.is_set():
                 try:
                     self._transfer_once(attempt)
@@ -239,7 +285,7 @@ class Aria2Engine(QObject):
                                "http_range", task_id=attempt.task_id, attempt=generation, **summary))
             relay_url = self.owner.relay.register(deepcopy(transfer), relay_stopped, state)
             options = {"dir": str(part.parent), "out": part.name,
-                       "max-download-limit": str(transfer.get("download_limit", 0)),
+                       "max-download-limit": "0",
                        "split": str(transfer["connections"] if info["ranges"] else 1),
                        "max-connection-per-server": str(transfer["connections"] if info["ranges"] else 1),
                        "min-split-size": "1M", "http-accept-gzip": "false", "always-resume": "true",
@@ -433,3 +479,5 @@ class Aria2Engine(QObject):
         for attempt in self.attempts.values():
             attempt.thread.join(timeout=.1)
         self.attempts.clear()
+        for thread in self._rate_threads:
+            thread.join(timeout=.2)

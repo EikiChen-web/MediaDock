@@ -47,6 +47,7 @@ ApplicationWindow {
 
     property bool logsExpanded: false
     readonly property bool compactMode: width < 1050
+    readonly property bool compactBtHeight: backend.workspace === "bt" && height < 600
 
     Connections {
         target: backend
@@ -152,7 +153,7 @@ ApplicationWindow {
 
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 68
+            Layout.preferredHeight: backend.workspace === "bt" && window.height < 680 ? 42 : 68
             color: theme.surface
             border.width: 0
 
@@ -202,23 +203,23 @@ ApplicationWindow {
         }
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
-        ToolButton { objectName: "concurrencySummary"; text: backend.concurrencyUsage; Layout.leftMargin: 20; font.pixelSize: 12; onClicked: backend.openSettings("downloads") }
+        ToolButton { objectName: "concurrencySummary"; visible: !window.compactBtHeight; text: backend.concurrencyUsage; implicitHeight: backend.workspace === "bt" ? 26 : 40; Layout.leftMargin: 20; font.pixelSize: 12; onClicked: backend.openSettings("general") }
 
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: backend.diagnosticsOk ? 0 : diagnosticContent.implicitHeight + 22
+            Layout.preferredHeight: backend.diagnosticsOk ? 0 : diagnosticContent.implicitHeight + (backend.workspace === "bt" ? 4 : 22)
             visible: !backend.diagnosticsOk
             color: Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, theme.dark ? 0.08 : 0.12)
             clip: true
-            Behavior on Layout.preferredHeight { NumberAnimation { duration: 180 } }
+            Behavior on Layout.preferredHeight { enabled: backend.workspace !== "bt"; NumberAnimation { duration: 180 } }
             RowLayout {
                 id: diagnosticContent
                 anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                 anchors.leftMargin: 24; anchors.rightMargin: 24
                 Text { text: "环境提示"; color: theme.warning; font.weight: Font.DemiBold; font.pixelSize: 12 }
                 Text { Layout.fillWidth: true; text: backend.diagnosticsSummary || "正在检查 yt-dlp、FFmpeg、ffprobe、Deno、代理和下载目录…"; color: theme.text; font.pixelSize: 12; elide: Text.ElideRight }
-                PrimaryButton { theme: window.appTheme; compact: true; text: "重新检测"; onClicked: backend.runDiagnostics() }
-                PrimaryButton { theme: window.appTheme; compact: true; text: "查看设置"; onClicked: backend.openSettings("components") }
+                PrimaryButton { theme: window.appTheme; compact: true; implicitHeight: window.compactBtHeight ? 24 : 32; text: "重新检测"; onClicked: backend.runDiagnostics() }
+                PrimaryButton { theme: window.appTheme; compact: true; implicitHeight: window.compactBtHeight ? 24 : 32; text: "查看设置"; onClicked: backend.openSettings("components") }
             }
         }
 
@@ -231,17 +232,17 @@ ApplicationWindow {
             contentWidth: availableWidth
             property real inputHeight: backend.workspace === "video" ? (mixWarning.visible ? 218 : 190)
                 : backend.workspace === "http" ? Math.min(360, window.height * 0.42) : Math.min(400, window.height * 0.44)
-            contentHeight: Math.max(availableHeight, inputHeight + 220 + (logsExpanded ? 190 : 44) + 28 + workspaceContent.spacing * 3 + 28)
+            contentHeight: backend.workspace === "bt" ? availableHeight : Math.max(availableHeight, inputHeight + 220 + (logsExpanded ? 190 : 44) + 28 + workspaceContent.spacing * 3 + 28)
         ColumnLayout {
             id: workspaceContent
-            x: 22; y: 18
+            x: 22; y: window.compactBtHeight ? 0 : backend.workspace === "bt" ? 6 : 18
             width: workspaceScroll.availableWidth - 44
-            height: workspaceScroll.contentHeight - 28
+            height: workspaceScroll.contentHeight - (window.compactBtHeight ? 0 : backend.workspace === "bt" ? 12 : 28)
             Layout.leftMargin: 22
             Layout.rightMargin: 22
             Layout.topMargin: 18
             Layout.bottomMargin: 10
-            spacing: 14
+            spacing: backend.workspace === "bt" ? 6 : 14
 
             SectionCard {
                 objectName: "videoInputArea"
@@ -262,6 +263,7 @@ ApplicationWindow {
                         spacing: 9
                         TextField {
                             id: urlField
+                            objectName: "videoSource"
                             Layout.fillWidth: true
                             implicitHeight: 44
                             placeholderText: "粘贴 YouTube、Bilibili 或其他 yt-dlp 可解析链接"
@@ -291,14 +293,14 @@ ApplicationWindow {
                             onClicked: backend.analysisBusy ? backend.cancelAnalysis() : backend.analyze(urlField.text, window.selectedDownloadScope)
                         }
                         PrimaryButton {
-                            theme: window.appTheme; primary: true; text: "立即下载"
+                            objectName: "videoStart"; theme: window.appTheme; primary: true; text: "立即下载"
                             enabled: !backend.toolUpdateService.updating
                                 && urlField.text.trim().length > 0
                                 && (window.selectedDownloadScope !== "playlist" || window.analysisMatchesSelection)
                             onClicked: backend.addDownload(urlField.text, true, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text, window.selectedDownloadScope)
                         }
                         PrimaryButton {
-                            theme: window.appTheme; text: "加入视频队列"
+                            objectName: "videoEnqueue"; theme: window.appTheme; text: "加入视频队列"
                             enabled: !backend.toolUpdateService.updating
                                 && urlField.text.trim().length > 0
                                 && (window.selectedDownloadScope !== "playlist" || window.analysisMatchesSelection)
@@ -391,16 +393,17 @@ ApplicationWindow {
             }
             SectionCard {
                 objectName: "btInputArea"; visible: backend.workspace === "bt"
-                Layout.fillWidth: true; Layout.preferredHeight: Math.min(400, window.height * 0.44)
+                Layout.fillWidth: true; Layout.minimumHeight: workspaceContent.width < 736 ? 236 : 204
+                Layout.preferredHeight: Math.max(Layout.minimumHeight, Math.min(workspaceContent.height * 0.58, workspaceContent.height - (window.compactBtHeight ? 190 : 300)))
                 theme: window.appTheme
-                BtImportPane { anchors.fill: parent; anchors.margins: 14; theme: window.appTheme; backend: window.backend }
+                BtImportPane { anchors.fill: parent; anchors.margins: 8; theme: window.appTheme; backend: window.backend }
             }
 
             RowLayout {
                 objectName: "workspaceTaskArea"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumHeight: 220
+                Layout.minimumHeight: window.compactBtHeight ? 184 : 220
                 spacing: 14
 
                 SectionCard {
@@ -411,8 +414,8 @@ ApplicationWindow {
 
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 14
-                        spacing: 10
+                        anchors.margins: window.compactBtHeight ? 4 : 14
+                        spacing: window.compactBtHeight ? 4 : 10
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -429,6 +432,7 @@ ApplicationWindow {
                             }
                             PrimaryButton { theme: window.appTheme; compact: true; text: "全部开始"; enabled: !backend.toolUpdateService.updating; onClicked: backend.startAll() }
                             PrimaryButton { theme: window.appTheme; compact: true; text: "清理已完成"; onClicked: backend.clearCompleted() }
+                            PrimaryButton { visible: window.compactBtHeight; theme: window.appTheme; compact: true; text: "日志"; onClicked: btLogDialog.open() }
                         }
 
                         StackLayout {
@@ -456,7 +460,8 @@ ApplicationWindow {
 
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: logsExpanded ? 190 : 44
+                visible: !window.compactBtHeight
+                Layout.preferredHeight: backend.workspace === "bt" ? 32 : logsExpanded ? 190 : 44
                 radius: theme.radius
                 color: theme.surface
                 border.width: 1
@@ -469,20 +474,20 @@ ApplicationWindow {
                     spacing: 0
                     RowLayout {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 43
+                        Layout.preferredHeight: backend.workspace === "bt" ? 32 : 43
                         Layout.leftMargin: 14; Layout.rightMargin: 10
                         Text { text: logsExpanded ? "⌄  运行日志" : "›  运行日志"; color: theme.text; font.pixelSize: 13; font.weight: Font.Medium }
                         Text { text: backend.lastLogLine || "日志默认折叠，敏感 URL 会自动脱敏"; color: theme.subtle; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight }
                         CheckBox { text: "详细"; checked: backend.verboseLogging; onToggled: backend.setVerboseLogging(checked) }
                         PrimaryButton { theme: window.appTheme; compact: true; text: "复制"; visible: logsExpanded; onClicked: { logText.selectAll(); logText.copy(); logText.deselect() } }
                         PrimaryButton { theme: window.appTheme; compact: true; text: "清空"; visible: logsExpanded; onClicked: backend.clearLogs() }
-                        PrimaryButton { theme: window.appTheme; compact: true; text: logsExpanded ? "收起" : "展开"; onClicked: logsExpanded = !logsExpanded }
+                        PrimaryButton { theme: window.appTheme; compact: true; text: logsExpanded ? "收起" : "展开"; onClicked: { if (backend.workspace === "bt") btLogDialog.open(); else logsExpanded = !logsExpanded } }
                     }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: logsExpanded ? 1 : 0; color: theme.border }
                     ScrollView {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        visible: logsExpanded
+                        visible: logsExpanded && backend.workspace !== "bt"
                         TextArea {
                             id: logText
                             text: backend.logsText
@@ -500,7 +505,8 @@ ApplicationWindow {
 
             RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 28
+                visible: !window.compactBtHeight
+                Layout.preferredHeight: backend.workspace === "bt" ? 18 : 28
                 spacing: 16
                 Text { text: "等待 " + backend.waitingCount; color: theme.muted; font.pixelSize: 11 }
                 Text { text: "下载中 " + backend.activeCount; color: theme.info; font.pixelSize: 11 }
@@ -513,6 +519,14 @@ ApplicationWindow {
         }
     }
 
+    Dialog {
+        id: btLogDialog; title: "运行日志"; modal: true; parent: Overlay.overlay; anchors.centerIn: parent
+        width: Math.min(900, window.width - 40); height: Math.min(600, window.height - 40)
+        contentItem: ScrollView {
+            TextArea { text: backend.logsText; readOnly: true; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere; color: theme.text }
+        }
+        standardButtons: Dialog.Close
+    }
     Component.onCompleted: {
         window.refreshUrlContext()
         window.backend.uiReady()

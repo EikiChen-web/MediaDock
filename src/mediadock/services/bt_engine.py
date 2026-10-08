@@ -4,15 +4,17 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
-from threading import Event, Thread
+import json
+import logging
+from threading import Event, Thread, RLock
 import time
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, Qt, QTimer
 from PySide6.QtWidgets import QFileDialog
 
-from mediadock.core.bt_transfer import assert_unique, make_bt_task, priorities
-from mediadock.core.bt_errors import BtRemoteError
+from mediadock.core.bt_transfer import assert_unique, make_bt_task, priorities, discard_empty_reservation
+from mediadock.core.bt_errors import BtInputError, BtRemoteError
 from mediadock.core.bt_network import default_profile, new_profile, task_profile, validate_profile, HOST_VERSION
 from mediadock.core.bt_component import verify_component
 from mediadock.core.bt_trackers import configuration, edit as edit_trackers, status_rows
@@ -75,6 +77,11 @@ class BtEngine(QObject):
         self._switch_thread = None
         self._next_profile = None
         self._network_status = {}
+        self._rate_lock = RLock()
+        self._rate_revision = 0
+        self._rate_limits = {"download": 0, "upload": 0}
+        self._rate_status = {"state": "pending", "scope": "session_including_local_peers"}
+        self._rate_threads = []
         self.owner = BtProcess(command, root, source_root=source_root, component_directory=component_directory)
         self._owners = [self.owner]
         self.queue = None
@@ -86,6 +93,9 @@ class BtEngine(QObject):
         self.preview_generation = 0
         self.preview_active = False
         self.creating = False
+        self._reserved = None
+        self._submission = {"operation_id": "", "phase": "idle", "result": "", "task_id": ""}
+        self.submission_trace = []
         self.preview = None
         self.network = self._profile["mode"]
         self._message = "请选择本地 torrent 或粘贴磁力链接"
@@ -120,6 +130,45 @@ class BtEngine(QObject):
     @Property("QVariantMap", notify=stateChanged)
     def componentStatus(self):
         return dict(self._component_status)
+
+    @Property("QVariantMap", notify=stateChanged)
+    def rateStatus(self):
+        return {**self._rate_status, **self._rate_limits}
+
+    def set_global_limits(self, download, upload):
+        from mediadock.models.settings import rate_limit
+        checked = {"download": rate_limit(download), "upload": rate_limit(upload)}
+        if checked == self._rate_limits and self._rate_revision and self._rate_status.get("state") != "failed":
+            return
+        self._rate_limits = checked
+        self._rate_revision += 1
+        self._rate_status = {"state": "pending", "scope": "session_including_local_peers"}
+        self.stateChanged.emit()
+        owner = self.owner
+        if owner.process is not None and not self.closed.is_set():
+            def apply_live():
+                try:
+                    self._sync_limits(owner)
+                except Exception:
+                    pass  # Failure is reported through the revision-bound ACK.
+            thread = Thread(target=apply_live, daemon=True, name="bt-session-limits")
+            self._rate_threads = [t for t in self._rate_threads if t.is_alive()]
+            self._rate_threads.append(thread)
+            thread.start()
+
+    def _sync_limits(self, owner):
+        with self._rate_lock:
+            if not self._rate_revision or owner is not self.owner or self.closed.is_set():
+                return
+            revision, limits = self._rate_revision, dict(self._rate_limits)
+            try:
+                ack = owner.request("limits", data={"revision": revision, **limits})
+                if ack.get("revision") != revision or any(ack.get(k) != limits[k] for k in limits):
+                    raise BtRemoteError("BT 会话速度限制未确认")
+                self.eventReady.emit((owner, revision), "limits", {"state": "applied" if ack.get("applied") else "pending", **ack})
+            except Exception:
+                self.eventReady.emit((owner, revision), "limits", {"state": "failed", "scope": "session_including_local_peers"})
+                raise
 
     @Property("QVariantMap", notify=stateChanged)
     def networkProfile(self):
@@ -220,7 +269,9 @@ class BtEngine(QObject):
     def selectedSummary(self):
         count = sum(bool(v) for v in self.files.choices)
         size = sum(f["size"] for f, v in zip(self.files.files, self.files.choices) if v)
-        return f"已选 {count} 个文件 · {size:,} 字节"
+        total = sum(not f.get("pad") for f in self.files.files)
+        kind = f"多文件种子：{total} 个文件" if total > 1 else "单文件种子" if total == 1 else "未加载文件"
+        return f"{kind} · 已选 {count} 个文件 · {size:,} 字节"
 
     def set_queue(self, queue):
         self.queue = queue
@@ -316,6 +367,8 @@ class BtEngine(QObject):
             if any(type(n) is not int or not 0 <= n <= 1024**3 for n in (down, up)):
                 raise ValueError("限速范围为 0–1048576 KiB/s")
             bt.update(priorities=selected, download_limit=down, upload_limit=up)
+            from mediadock.core.rate_policy import adopt_global_rates
+            bt = adopt_global_rates(bt, "bt")
             self.queue.update_bt(task_id, bt)
             self.queue.update_progress(task_id, total_bytes=sum(f["size"] for f, p in zip(bt["files"], selected) if p))
             self._message = "任务设置已保存；开始或恢复时生效"
@@ -401,11 +454,13 @@ class BtEngine(QObject):
             began = time.monotonic()
             try:
                 self.owner.request("hello")
+                self._sync_limits(self.owner)
                 data = {"network": mode, "profile": profile, "magnet": source if source.startswith("magnet:") else "",
                         "path": "" if source.startswith("magnet:") else source}
                 data.update(extra)
                 self.owner.add_converged("preview", task, generation, data)
                 added = True
+                self._sync_limits(self.owner)
                 deadline = time.monotonic() + 60
                 while not cancel.wait(.15) and not self.closed.is_set():
                     snapshot = self.owner.request("status", task, generation)
@@ -460,27 +515,91 @@ class BtEngine(QObject):
         self._message = "正在取消元数据读取" if self.preview_active else "已关闭预览"
         self.stateChanged.emit()
 
+    @Property("QVariantMap", notify=stateChanged)
+    def submission(self):
+        return dict(self._submission)
+
+    def _submission_step(self, stage, result="", error_type="", task_id=""):
+        self._submission.update(phase=stage, result=result, error_type=error_type)
+        if task_id:
+            self._submission["task_id"] = str(task_id)
+        receipt = dict(self._submission)
+        self.submission_trace.append(receipt)
+        self.submission_trace = self.submission_trace[-64:]
+        logging.getLogger(__name__).info("BT submission %s", json.dumps(receipt, ensure_ascii=False))
+
+    def _submission_failure(self, error):
+        message = str(error) if isinstance(error, (BtInputError, BtRemoteError)) else (
+            "BT 任务未创建：保存或注册失败（" + type(error).__name__ + "）；请纠正后重试")
+        self._message = message
+        self._submission_step("rejected", "FAIL", type(error).__name__)
+        self.toastRequested.emit(message)
+
+    def _discard_reservation(self, task):
+        if not task or (self.queue and self.queue.get_task(task["id"])):
+            return
+        try:
+            discard_empty_reservation(task)
+        except Exception as error:
+            self._submission_step("reservation_cleanup", "FAIL", type(error).__name__)
+        if self._reserved is task:
+            self._reserved = None
+
+    def task_visible(self, task_id):
+        if self._submission.get("task_id") == str(task_id) and not self._submission.get("workspace_visible"):
+            self._submission["workspace_visible"] = True
+            if self._submission["phase"] in {"database_queue", "start_requested"}:
+                self._submission_step("workspace_visible", "PASS", task_id=task_id)
+            self.stateChanged.emit()
+
     @Slot(str, bool, int, int, result=bool)
     def enqueue(self, directory, start, down_limit, up_limit):
-        if not self.ready or self.blocked() or self.closed.is_set():
+        if self.creating:
+            self._message = "正在创建 BT 任务，请等待本次提交完成"
+            self._submission_step("duplicate_click", "BUSY")
+            self.stateChanged.emit()
             return False
+        self._submission = {"operation_id": uuid4().hex, "phase": "clicked", "result": "",
+                            "generation": self.preview_generation, "task_id": "",
+                            "selected_files": sum(bool(v) for v in self.files.choices),
+                            "action": "start" if start else "enqueue"}
+        self._submission_step("qml_slot")
         try:
+            if self.closed.is_set() or self.blocked():
+                raise BtInputError("应用正在退出或组件正在更新，暂不能创建 BT 任务")
+            if not self.ready:
+                raise BtInputError("文件清单未就绪或预览已失效，请重新读取后提交")
             assert_unique(self.preview["hashes"], self.queue.tasks)
+            self._submission_step("preview_identity", "PASS")
             selected = priorities(self.preview["files"], list(self.files.choices))
+            self._submission_step("file_selection", "PASS")
             metadata = deepcopy(self.prepare_metadata(self.preview))
+            if validate_profile(metadata.get("profile", default_profile())) != self._profile:
+                raise BtInputError("BT 网络模式尚未确认，请应用网络设置并重新读取文件清单")
+            self._submission_step("confirmed_metadata", "PASS")
         except Exception as error:
-            self._message = str(error)
+            self._submission_failure(error)
             self.stateChanged.emit()
             return False
         self.creating = True
         mode = self.network
         generation = self.preview_generation
+        operation_id = self._submission["operation_id"]
+        self._message = "正在创建 BT 任务并保存到队列"
         def work():
             try:
                 task = make_bt_task(metadata, directory, selected, mode, down_limit, up_limit)
-                self.emit_event(generation, "created", {"task": task, "start": start})
+                from mediadock.core.rate_policy import adopt_global_rates
+                task["raw_options"]["bt"] = adopt_global_rates(task["raw_options"]["bt"], "bt")
+                self._reserved = task
+                if self.closed.is_set():
+                    self._discard_reservation(task)
+                    return
+                self.emit_event(generation, "created", {"task": task, "start": start, "operation_id": operation_id})
             except Exception as error:
-                self.emit_event(generation, "created", {"error": str(error)})
+                message = str(error) if isinstance(error, BtInputError) else "BT 保存目录不可用；请检查目录和写入权限后重试"
+                self.emit_event(generation, "created", {"error": message, "error_type": type(error).__name__,
+                    "operation_id": operation_id})
         self.preview_thread = Thread(target=work, daemon=True, name="bt-reserve")
         self.preview_thread.start()
         self.stateChanged.emit()
@@ -489,7 +608,8 @@ class BtEngine(QObject):
     def start_task(self, task):
         if self.closed.is_set() or self.blocked() or self._switching or task["id"] in self.attempts:
             raise ValueError("BT 暂不能启动")
-        bt = deepcopy(task["raw_options"]["bt"])
+        from mediadock.core.rate_policy import adopt_global_rates
+        bt = adopt_global_rates(task["raw_options"]["bt"], "bt")
         if task_profile(bt) != self._profile:
             raise ValueError("BT 任务 profile 与当前网络不一致；请在任务设置 → BT 中明确确认后重试")
         assert_unique(bt["hashes"], self.queue.tasks, task["id"])
@@ -523,9 +643,11 @@ class BtEngine(QObject):
         added = False
         try:
             self.owner.request("hello")
+            self._sync_limits(self.owner)
             self.owner.add_converged("add", attempt.task, attempt.attempt,
                                     {"bt": attempt.bt, "network": attempt.bt["network"], "profile": task_profile(attempt.bt)})
             added = True
+            self._sync_limits(self.owner)
             self.emit_event(attempt, "network_bound", {"bound_at": time.time()})
             while not attempt.stop.wait(.25) and not self.closed.is_set():
                 config = attempt.tracker_config
@@ -581,6 +703,13 @@ class BtEngine(QObject):
     @Slot(object, str, object)
     def _apply(self, token, kind, value):
         if self.closed.is_set():
+            if kind == "created":
+                self._discard_reservation(value.get("task"))
+            return
+        if kind == "limits":
+            if token == (self.owner, self._rate_revision):
+                self._rate_status = value
+                self.stateChanged.emit()
             return
         if kind == "component":
             self._component_status["state"] = value
@@ -599,6 +728,7 @@ class BtEngine(QObject):
                                            component_directory=self._component_directory)
                     self._owners.append(self.owner)
                     self._network_status = {}
+                    self._rate_status = {"state": "pending", "scope": "session_including_local_peers"}
                 except Exception:
                     failure = "BT 网络设置未能保存；未启用新网络，请重启后确认"
             self._next_profile = None
@@ -634,15 +764,38 @@ class BtEngine(QObject):
             self.metadataFinished.emit(deepcopy(self.preview), "" if self.preview is not None else self._message)
             return
         if kind == "created":
+            if value.get("operation_id", self._submission["operation_id"]) != self._submission["operation_id"]:
+                self._discard_reservation(value.get("task"))
+                return
             self.creating = False
             if token != self.preview_generation or self.preview_cancel.is_set():
+                self._discard_reservation(value.get("task"))
+                self._submission_failure(BtInputError("本次预览已取消或输入已改变，任务未创建；请重新读取"))
                 self.stateChanged.emit()
                 return
             try:
                 if value.get("error"):
-                    raise ValueError(value["error"])
-                self.queue.enqueue(value["task"], start=bool(value["start"] and not self.blocked()))
+                    raise BtInputError(value["error"])
+                self._submission_step("directory_profile", "PASS", task_id=value["task"]["id"])
+                if self.blocked():
+                    raise BtInputError("组件正在更新或应用正在退出，本次任务未提交；请稍后重试")
+                value["task"]["raw_options"]["bt"]["submission_id"] = self._submission["operation_id"]
+                self.queue.enqueue(value["task"], start=False)
+                self._reserved = None
                 self.preview = None
+                self._submission_step("database_queue", "PASS", task_id=value["task"]["id"])
+                if value["start"]:
+                    try:
+                        self.queue.start(value["task"]["id"])
+                    except Exception as error:
+                        self._message = "BT 任务已加入队列，但启动请求失败（" + type(error).__name__ + "）；请在任务卡中重试"
+                        self._submission_step("start_failed", "FAIL", type(error).__name__)
+                        self.toastRequested.emit(self._message)
+                        self.stateChanged.emit()
+                        return
+                    self._submission_step("start_requested", "PASS")
+                if self._submission.get("workspace_visible"):
+                    self._submission_step("workspace_visible", "PASS")
                 self._message = "BT 任务已加入队列"
                 snapshot = value["task"]["raw_options"]["bt"].get("global_trackers_snapshot", {})
                 if snapshot.get("url_status") == "NO_VALID_CACHE":
@@ -652,7 +805,8 @@ class BtEngine(QObject):
                 if snapshot.get("skipped_unavailable"):
                     self._message += "；按任务 profile 跳过不可用 Tracker " + str(snapshot["skipped_unavailable"]) + " 项"
             except Exception as error:
-                self._message = str(error)
+                self._discard_reservation(value.get("task"))
+                self._submission_failure(error)
             self.stateChanged.emit()
             return
         attempt = token
@@ -734,8 +888,9 @@ class BtEngine(QObject):
         for attempt in self.attempts.values():
             attempt.stop.set()
         deadline = time.monotonic() + 15
-        for thread in [self.preview_thread, self._switch_thread, self._component_thread, *(a.thread for a in self.attempts.values())]:
+        for thread in [self.preview_thread, self._switch_thread, self._component_thread, *self._rate_threads, *(a.thread for a in self.attempts.values())]:
             if thread is not None:
                 thread.join(timeout=max(0, deadline - time.monotonic()))
+        self._discard_reservation(self._reserved)
         for owner in self._owners:
             owner.close()

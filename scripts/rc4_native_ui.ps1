@@ -15,6 +15,7 @@ try {
 $window = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$WindowHandle)
 if ($null -eq $window -or $window.Current.ProcessId -ne $ProcessId -or $window.Current.Name -notlike 'MediaDock*') { throw 'Owned MediaDock window identity mismatch' }
 $requestData = Get-Content -LiteralPath $Request -Raw -Encoding UTF8 | ConvertFrom-Json
+$invokeCalls = 0
 $nodes = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
 if ($nodes.Count -gt 3000) { throw 'Unexpected accessibility tree size' }
 if ($requestData.action -eq 'capture') {
@@ -63,6 +64,12 @@ public static class Rc4OwnedWindowCapture {
         if ([Rc4OwnedWindowCapture]::SetThreadDpiAwarenessContext($previousDpiContext) -eq [IntPtr]::Zero) { throw 'Capture DPI context restore failed' }
     }
 } elseif ($requestData.action -ne 'snapshot') {
+    if ($requestData.PSObject.Properties.Name -contains 'task_id') {
+        if ([string]$requestData.task_id -cnotmatch '^[0-9a-f-]{36}$') { throw 'Invalid scoped task identity' }
+        $cards = @($nodes | Where-Object { $_.Current.AutomationId.StartsWith('task_id=' + $requestData.task_id + ';', [StringComparison]::Ordinal) })
+        if ($cards.Count -ne 1) { throw 'Expected exactly one owned task card' }
+        $nodes = @($cards[0].FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
+    }
     $namedNodes = @(if ($requestData.PSObject.Properties.Name -contains 'id_suffix') {
         $nodes | Where-Object { $_.Current.AutomationId.EndsWith('.' + $requestData.id_suffix, [StringComparison]::Ordinal) }
     } else { $nodes | Where-Object { $_.Current.Name -ceq $requestData.name } })
@@ -74,6 +81,19 @@ public static class Rc4OwnedWindowCapture {
         'invoke' {
             if (-not $target.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { throw 'Invoke pattern unavailable' }
             $pattern.Invoke()
+            $invokeCalls++
+        }
+        'double_invoke' {
+            if (-not $target.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { throw 'Invoke pattern unavailable' }
+            $pattern.Invoke()
+            $invokeCalls++
+            if ($target.Current.IsEnabled) { $pattern.Invoke(); $invokeCalls++ }
+        }
+        'number' {
+            if (-not $target.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern, [ref]$pattern)) { throw 'Editable range pattern unavailable' }
+            $number = [double]$requestData.value
+            if ($pattern.Current.IsReadOnly -or $number -lt $pattern.Current.Minimum -or $number -gt $pattern.Current.Maximum -or [double]::IsNaN($number)) { throw 'Requested number outside editable UI range' }
+            $pattern.SetValue($number)
         }
         'value' {
             if (-not $target.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) { throw 'Editable value pattern unavailable' }
@@ -114,7 +134,7 @@ $rows = if ($requestData.action -eq 'snapshot') { foreach ($node in $nodes) {
     if ($current.ControlType -isnot [System.Windows.Automation.ControlType]) { continue }
     $value = $null; $pattern = $null
     if ($node.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) { $value = $pattern.Current.Value }
-    [ordered]@{name=$current.Name; id=$current.AutomationId; type=$current.ControlType.ProgrammaticName; enabled=$current.IsEnabled; offscreen=$current.IsOffscreen; value=$value}
+    [ordered]@{name=$current.Name; id=$current.AutomationId; type=$current.ControlType.ProgrammaticName; enabled=$current.IsEnabled; offscreen=$current.IsOffscreen; value=$value; description=$current.HelpText}
 } }
-[ordered]@{window=$window.Current.Name; pid=$ProcessId; action=$requestData.action; nodes=@($rows)} | ConvertTo-Json -Depth 5 -Compress
+[ordered]@{window=$window.Current.Name; pid=$ProcessId; action=$requestData.action; invoke_calls=$invokeCalls; nodes=@($rows)} | ConvertTo-Json -Depth 5 -Compress
 } finally { $identity.Dispose() }

@@ -22,7 +22,12 @@ Dialog {
                 TextEdit { text: JSON.stringify(root.details.hashes || {}); readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText; color: root.theme.muted; wrapMode: TextEdit.WrapAnywhere; Layout.fillWidth: true }
                 Text { text: "恢复：" + (root.details.resume || "—") + " · Tracker：" + (root.details.tracker_state || "idle") + " · 最后错误码：" + (root.details.tracker_error || 0); color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 Text { text: "payload 下载：" + (root.details.downloaded || 0) + " B · 累计上传：" + (root.details.uploaded || 0) + " B"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                Text { text: "下载限速：" + (root.details.download_limit || "不限") + " · 上传限速：" + (root.details.upload_limit || "不限") + "（B/s）"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text {
+                    objectName: "btGlobalRateDetails"
+                    text: "BT 全局会话设定 · 下载：" + (root.details.download_limit || "不限") + " · 上传：" + (root.details.upload_limit || "不限") + "（B/s）· "
+                        + ((root.details.rate_status || {}).state === "applied" ? "引擎已确认" : (root.details.rate_status || {}).state === "failed" ? "应用失败，请到 BT 设置重试" : "待引擎确认；启动时应用")
+                    color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true
+                }
                 Text { text: root.details.full_seed ? "完整内容可用；是否上传由当前任务状态决定" : "仅所选内容；不是完整 seed"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 Text { text: "已连接下载方 " + (root.details.connected_downloaders || 0) + " · 已连接做种方 " + (root.details.connected_seeds || 0) + "（不是全网数量）"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 Text { text: "任务 profile：" + JSON.stringify(root.details.profile || {}); textFormat: Text.PlainText; color: root.theme.muted; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }

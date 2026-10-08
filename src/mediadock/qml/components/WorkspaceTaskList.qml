@@ -17,6 +17,7 @@ ListView {
         required property var model
         width: root.width - (root.ScrollBar.vertical.visible ? 14 : 0)
         theme: root.theme
+        backend: root.backend
         taskId: model.taskId; title: model.title; mediaTitle: model.mediaTitle
         author: model.author; site: model.site; status: model.status; statusText: model.statusText
         progress: model.progress; speed: model.speed; sizeText: model.sizeText; eta: model.eta

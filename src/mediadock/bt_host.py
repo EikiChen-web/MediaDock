@@ -85,6 +85,7 @@ class Host:
         self.stopped = {}
         self.sequence = 0
         self.closing = False
+        self.limits = {"revision": 0, "download": 0, "upload": 0}
         self.lock = (self.root / "host.lock").open("a+b")
         import msvcrt
         self.lock.seek(0)
@@ -120,6 +121,13 @@ class Host:
                                   | lt.alert.category_t.connect_notification | lt.alert.category_t.tracker_notification
                                   | lt.alert.category_t.dht_notification)}
             self.session = lt.session(settings, flags=0)
+            # Local peers otherwise belong to a class that bypasses session
+            # rates. Apply the global class explicitly to every supported IP.
+            classes = lt.ip_filter()
+            classes.add_rule("0.0.0.0", "255.255.255.255", 1 << lt.session.global_peer_class_id)
+            classes.add_rule("::", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 1 << lt.session.global_peer_class_id)
+            self.session.set_peer_class_filter(classes)
+            self.apply_limits()
             self.session.add_extension("ut_metadata")
             if profile["pex"]:
                 self.session.add_extension("ut_pex")
@@ -134,6 +142,15 @@ class Host:
             self.session.set_ip_filter(f)
             self.network = mode
             self.profile = profile
+
+    def apply_limits(self):
+        if self.session is not None:
+            self.session.apply_settings({"download_rate_limit": self.limits["download"],
+                                         "upload_rate_limit": self.limits["upload"]})
+            actual = self.session.get_settings()
+            if any(actual[direction + "_rate_limit"] != self.limits[direction] for direction in ("download", "upload")):
+                raise BtRemoteError("BT 会话速度限制未确认")
+        return {**self.limits, "applied": self.session is not None, "scope": "session_including_local_peers"}
 
     def resume_path(self, task):
         # Checkpoints never import peer/DNS discovery state from another profile.
@@ -278,6 +295,15 @@ class Host:
         op, task, data = request["op"], request["task"], request["data"]
         if op == "hello":
             return {"version": self.lt.__version__, "pid": os.getpid(), "protocol": PROTOCOL, "host_version": HOST_VERSION}
+        if op == "limits":
+            from mediadock.models.settings import rate_limit
+            if set(data) != {"revision", "download", "upload"} or type(data["revision"]) is not int or data["revision"] < 1:
+                raise BtInputError("BT 速度配置版本无效")
+            checked = {"revision": data["revision"], "download": rate_limit(data["download"]), "upload": rate_limit(data["upload"])}
+            if checked["revision"] < self.limits["revision"] or (checked["revision"] == self.limits["revision"] and checked != self.limits):
+                raise BtInputError("BT 速度配置已过期")
+            self.limits = checked
+            return self.apply_limits()
         if op == "close":
             if self.entries:
                 raise BtInputError("BT 活动尚未停止")
@@ -425,8 +451,8 @@ class Host:
                          "explicit_peer_count": len(peers), "tracker_count": len(params.trackers)}}
             self.entries[task] = entry
             if bt:
-                handle.set_download_limit(bt["download_limit"])
-                handle.set_upload_limit(bt["upload_limit"])
+                handle.set_download_limit(0)
+                handle.set_upload_limit(0)
                 handle.resume()
             if op == "preview":
                 for host, port in peers:

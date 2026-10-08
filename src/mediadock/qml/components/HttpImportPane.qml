@@ -9,11 +9,16 @@ Item {
     required property var theme
     readonly property bool batch: urls.text.trim().split(/\n+/).length > 1
     readonly property var tool: backend.fileToolStatus || ({})
+    property bool directoryEdited: false
+    Connections {
+        target: root.backend
+        function onStateChanged() { if (!root.directoryEdited) directory.text = root.backend.fileDownloadDirectory }
+    }
     function submit(immediate) {
         backend.addFileDownloads(urls.text, directory.text, filename.text, Number(connections.currentText), route.currentIndex === 1, immediate)
     }
     Component.onCompleted: {
-        directory.text = backend.currentDownloadDirectory
+        directory.text = backend.fileDownloadDirectory
         connections.currentIndex = [1, 4, 8].indexOf(backend.fileDownloadSettings.default_connections)
         route.currentIndex = backend.fileDownloadSettings.proxy_mode === "configured" ? 1 : 0
     }
@@ -44,8 +49,8 @@ Item {
                 }
                 RowLayout {
                     Layout.fillWidth: true
-                    TextField { id: directory; objectName: "fileDownloadDirectory"; Layout.fillWidth: true; placeholderText: "保存目录"; color: root.theme.text; selectByMouse: true }
-                    PrimaryButton { theme: root.theme; compact: true; text: "浏览"; onClicked: { var chosen = root.backend.chooseDownloadDirectory(directory.text); if (chosen) directory.text = chosen } }
+                    TextField { id: directory; objectName: "fileDownloadDirectory"; Layout.fillWidth: true; placeholderText: "保存目录"; color: root.theme.text; selectByMouse: true; onTextEdited: root.directoryEdited = true }
+                    PrimaryButton { theme: root.theme; compact: true; text: "浏览"; onClicked: { var chosen = root.backend.chooseDownloadDirectory(directory.text); if (chosen) { root.directoryEdited = true; directory.text = chosen } } }
                     ThemedComboBox { id: route; objectName: "fileProxyMode"; theme: root.theme; model: ["直连", "使用代理规则"] }
                 }
                 Text { Layout.fillWidth: true; text: "任务连接数与路由仅作用本次导入。目标冲突不会覆盖；停止未确认时保留断点与活动名额。"; color: root.theme.muted; wrapMode: Text.Wrap }
@@ -56,7 +61,7 @@ Item {
             PrimaryButton { objectName: "fileEnqueue"; theme: root.theme; text: "加入普通下载队列"; enabled: !!root.tool.available && urls.text.trim().length > 0 && directory.text.length > 0 && (root.batch || filename.text.length > 0); onClicked: root.submit(false) }
             PrimaryButton { objectName: "fileStart"; theme: root.theme; primary: true; text: "开始"; enabled: !!root.tool.available && urls.text.trim().length > 0 && directory.text.length > 0 && (root.batch || filename.text.length > 0); onClicked: root.submit(true) }
             Item { Layout.fillWidth: true }
-            PrimaryButton { objectName: "fileGlobalSettingsLink"; theme: root.theme; compact: true; text: "全局网络设置"; onClicked: root.backend.openSettings("network") }
+            PrimaryButton { objectName: "fileGlobalSettingsLink"; theme: root.theme; compact: true; text: "普通下载设置"; onClicked: root.backend.openSettings("file") }
         }
     }
 }

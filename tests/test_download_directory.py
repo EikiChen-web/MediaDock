@@ -74,29 +74,37 @@ def test_settings_folder_picker_invalid_path_has_safe_fallback(
         backend.prepareExit()
 
 
-def test_settings_qml_browse_updates_draft_and_cancel_does_not_save() -> None:
-    qml = (
-        Path(__file__).parents[1]
-        / "src"
-        / "mediadock"
-        / "qml"
-        / "components"
-        / "SettingsDialog.qml"
-    ).read_text(encoding="utf-8")
-
-    assert 'objectName: "settingsBrowseDownloadDirectoryButton"' in qml
-    assert "backend.chooseDownloadDirectory(directoryField.text)" in qml
-    assert 'if (chosen) directoryField.text = chosen' in qml
-    assert 'PrimaryButton { theme: root.theme; text: "取消"; onClicked: root.close() }' in qml
-    assert 'downloadDirectory: directoryField.text' in qml
+@pytest.mark.parametrize("kind", ["video", "file", "bt"])
+def test_settings_qml_browse_updates_draft_and_cancel_does_not_save(qapp, tmp_path, monkeypatch, kind):
+    from mediadock.app import dispose_qml_engine
+    from test_bt_tracker_selection_qml import click, settle
+    backend = make_backend(tmp_path, monkeypatch)
+    chosen = str(tmp_path / 'chosen')
+    Path(chosen).mkdir()
+    monkeypatch.setattr(QFileDialog, 'getExistingDirectory', lambda *_: chosen)
+    engine = QQmlApplicationEngine(); engine.setInitialProperties({'backend': backend})
+    engine.load(QUrl.fromLocalFile(str(Path(__file__).parents[1] / 'src/mediadock/qml/Main.qml')))
+    try:
+        window = engine.rootObjects()[0]
+        backend.openSettings(kind); settle(qapp)
+        original = backend._settings_service.load_model().transfers
+        click(window.findChild(QObject, 'settingsDialog'), window.findChild(QObject, 'settings' + kind + 'BrowseDirectory'), qapp)
+        assert window.findChild(QObject, 'settings' + kind + 'Directory').property('text') == chosen
+        window.findChild(QObject, 'settingsDialog').close(); settle(qapp)
+        assert backend._settings_service.load_model().transfers == original
+        assert backend._settings_service.load_model().directory_for(kind) != chosen
+    finally:
+        backend.prepareExit(); dispose_qml_engine(engine)
 
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
+@pytest.mark.parametrize("kind", ["video", "file", "bt"])
 def test_settings_download_directory_controls_align_in_both_themes(
     qapp: QApplication,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     theme: str,
+    kind: str,
 ) -> None:
     from mediadock.app import dispose_qml_engine
 
@@ -125,16 +133,15 @@ def test_settings_download_directory_controls_align_in_both_themes(
         root = engine.rootObjects()[0]
         dialog = root.findChild(QObject, "settingsDialog")
         navigation = root.findChild(QObject, "settingsNavigation")
-        field_container = root.findChild(QObject, "settingsDownloadDirectoryField")
-        browse_button = root.findChild(QObject, "settingsBrowseDownloadDirectoryButton")
+        field_container = root.findChild(QObject, "settings" + kind + "Directory")
+        browse_button = root.findChild(QObject, "settings" + kind + "BrowseDirectory")
         content_item = root.property("contentItem")
         assert dialog is not None
         assert navigation is not None
         assert field_container is not None
         assert browse_button is not None
         assert content_item is not None
-        navigation.setProperty("currentIndex", 1)
-        dialog.open()
+        backend.openSettings(kind)
         settle()
         text_field = find_text_field(field_container)
         assert text_field is not None
@@ -161,9 +168,12 @@ def test_settings_save_persists_directory_with_existing_path_semantics(
     backend = make_backend(tmp_path, monkeypatch)
     selected = str(tmp_path / "saved")
     try:
-        assert backend.saveSettings({"downloadDirectory": selected}) is True
+        old_shared = backend._settings_service.load_model().general.download_directory
+        assert backend.saveSettings({"videoDirectory": selected}) is True
         assert backend.downloadDirectory == selected
-        assert backend._settings_service.load_model().general.download_directory == selected
+        assert backend._settings_service.load_model().directory_for('video') == selected
+        assert backend._settings_service.load_model().general.download_directory == old_shared
+        assert backend.fileDownloadDirectory == backend.btDownloadDirectory == old_shared
         assert backend.currentDownloadDirectory == selected
     finally:
         backend.prepareExit()

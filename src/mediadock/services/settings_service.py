@@ -12,7 +12,7 @@ import tempfile
 import threading
 from typing import Any, Callable
 
-from ..models.settings import AppSettings
+from ..models.settings import AppSettings, migrate_transfers
 
 
 _FLAT_MODEL_PATHS: dict[str, tuple[str, str]] = {
@@ -68,6 +68,7 @@ def _model_defaults_as_flat() -> dict[str, Any]:
     flat["schema_version"] = nested.get("schema_version", 1)
     flat["file_downloads"] = nested["file_downloads"]
     flat["queue"] = nested["queue"]
+    flat["transfers"] = migrate_transfers(nested, flat["download_directory"])
     flat["network"] = {key: nested["network"][key] for key in ("proxy_url", "default_route")}
     # AppSettings currently has no dedicated fields for these UI/runtime hints.
     # Keeping them as extensions preserves forwards/backwards compatibility.
@@ -174,6 +175,7 @@ def _flat_payload_to_nested(payload: Mapping[str, Any]) -> dict[str, Any]:
     nested["schema_version"] = int(payload.get("schema_version", 1))
     nested["file_downloads"] = deepcopy(payload.get("file_downloads", nested["file_downloads"]))
     nested["queue"] = deepcopy(payload.get("queue", nested["queue"]))
+    nested["transfers"] = deepcopy(payload.get("transfers", {}))
     return nested
 
 
@@ -197,14 +199,16 @@ def _normalise_payload(
         isinstance(payload.get(group), Mapping)
         for group in ("general", "network", "cookies", "advanced")
     )
-    if not has_model_groups:
-        return _deep_merge(defaults, payload)
-    flat = _nested_payload_to_flat(payload)
+    flat = _nested_payload_to_flat(payload) if has_model_groups else payload
     # If a transitional file contains both representations, explicit flat
     # values win over their nested equivalents.
     for key, value in payload.items():
         if key not in {"general", "network", "cookies", "advanced"}:
             flat[key] = deepcopy(value)
+    # Migrate from the supplied representation before filling model defaults.
+    # A missing type value inherits the user's shared directory, never a new
+    # subdirectory or a previously merged factory value.
+    flat["transfers"] = migrate_transfers(flat, str(flat.get("download_directory", defaults.get("download_directory", ""))))
     return _deep_merge(defaults, flat)
 
 

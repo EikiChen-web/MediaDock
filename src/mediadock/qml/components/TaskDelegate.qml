@@ -5,6 +5,13 @@ import QtQuick.Layouts
 Rectangle {
     id: root
     objectName: "taskDelegate"
+    property var backend: null
+    Accessible.role: Accessible.Grouping
+    Accessible.name: (mediaTitle || title) + " · " + (statusText || status)
+    Accessible.description: "task_id=" + taskId + ";queue=" + queueKind + ";registered=" +
+                            (backend ? backend.queueContainsTask(queueKind, taskId) : "unknown")
+    Accessible.id: "task_id=" + taskId + ";queue=" + queueKind + ";registered=" +
+                           (backend ? backend.queueContainsTask(queueKind, taskId) : "unknown")
     required property var theme
     required property string taskId
     required property string title

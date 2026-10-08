@@ -256,7 +256,7 @@ class AppBackend(QObject):
             self._settings_service.save()
         self._settings_model = self._settings_service.load_model()
         self._current_download_directory = str(
-            self._settings_model.general.download_directory or ""
+            self._settings_model.directory_for("video") or ""
         )
         self._database = Database(self._data_dir / "mediadock.db")
         self._log = LogBuffer(parent=self)
@@ -321,6 +321,21 @@ class AppBackend(QObject):
             auto_resume=False,
         )
         self._engine_router.set_queue(self._queue)
+        from mediadock.core.rate_policy import adopt_global_rates
+        for task in self._queue.tasks:
+            kind = "bt" if is_bt_task(task) else "file" if is_file_task(task) else ""
+            if kind:
+                namespace = "bt" if kind == "bt" else NAMESPACE
+                previous = task["raw_options"][namespace]
+                adopted = adopt_global_rates(previous, kind)
+                if adopted != previous:
+                    if kind == "bt":
+                        self._queue.update_bt(task["id"], adopted)
+                    else:
+                        self._queue.update_file_transfer(task["id"], adopted)
+        self._bt_engine.set_global_limits(self._settings_model.limit_for("bt"), self._settings_model.limit_for("bt", "upload"))
+        self._file_engine.set_global_limit(self._settings_model.limit_for("file"))
+        self._file_engine.rateChanged.connect(self.stateChanged.emit)
         self._bt_imports = BtImportService(self._bt_engine, self._settings_service, self._data_dir, self)
         self._bt_imports.stateChanged.connect(self.stateChanged.emit)
         self._bt_engine.prepare_metadata = self._bt_imports.apply_templates
@@ -557,6 +572,10 @@ class AppBackend(QObject):
     def taskModel(self) -> QObject:
         return self._task_model
 
+    @Slot(str, str, result=bool)
+    def queueContainsTask(self, kind, task_id):
+        return kind in self._workspace_models and self._queue.queue_for(kind).get_task(str(task_id)) is not None
+
     @Property(QObject, constant=True)
     def videoTaskModel(self):
         return self._workspace_models["video"]
@@ -763,7 +782,9 @@ class AppBackend(QObject):
                 "uploaded": bt.get("uploaded", 0), "resume": bt.get("resume_state", "未运行"),
                 "tracker_error": bt.get("tracker_error", 0), "network": bt["network"],
                 "tracker_state": bt.get("tracker_state", "idle"),
-                "download_limit": bt.get("download_limit", 0), "upload_limit": bt.get("upload_limit", 0),
+                "download_limit": self._settings_model.limit_for("bt"),
+                "upload_limit": self._settings_model.limit_for("bt", "upload"),
+                "rate_status": self._bt_engine.rateStatus, "rate_source": "BT 全局会话",
                 "full_seed": bt.get("full_seed", False), "private": bt.get("private", False),
                 "host_version": bt.get("host_version", HOST_VERSION), "profile": bt.get("profile", {}),
                 "connected_downloaders": max(0, bt.get("connected_peers", 0) - bt.get("connected_seeds", 0)),
@@ -777,7 +798,9 @@ class AppBackend(QObject):
 
     @Slot(str)
     def openSettings(self, section="general"):
-        if section not in {"general", "downloads", "network", "bt", "video", "components"}:
+        if section == "downloads":
+            section = "general"
+        if section not in {"general", "file", "network", "bt", "video", "components"}:
             section = "general"
         self.settingsRequested.emit(section)
 
@@ -815,6 +838,11 @@ class AppBackend(QObject):
                     transfer.get("attempt", 0), transfer["network"]], sort_keys=True))
         else:
             result["summary"] = "此任务沿用创建时参数；当前合同未开放原任务参数修改。全局默认值在设置中修改。"
+        kind = "bt" if result["is_bt"] else "file" if result["is_http"] else "video"
+        result["effective_download_limit"] = self._settings_model.limit_for(kind)
+        result["effective_upload_limit"] = self._settings_model.limit_for("bt", "upload") if kind == "bt" else 0
+        namespace = "bt" if kind == "bt" else NAMESPACE
+        result["historical_rate_request"] = deepcopy(task.get("raw_options", {}).get(namespace, {}).get("rate_policy", {}).get("historical_requested", {}))
         return result
 
     @Property("QVariantMap", notify=stateChanged)
@@ -858,7 +886,7 @@ class AppBackend(QObject):
                 or not snapshot.get("can_save") or snapshot.get("options_revision") != revision):
             return False
         try:
-            connections, limit = changes.get("connections"), changes.get("download_limit")
+            connections, limit = changes.get("connections"), changes.get("download_limit", 0)
             if any(type(value) not in (int, float) or not math.isfinite(value) or int(value) != value
                    for value in (connections, limit)):
                 raise ValueError("连接数或限速无效")
@@ -867,7 +895,9 @@ class AppBackend(QObject):
                 raise ValueError("连接数或限速无效")
             task = self._queue.get_task(task_id)
             transfer = deepcopy(task["raw_options"][NAMESPACE])
+            from mediadock.core.rate_policy import adopt_global_rates
             transfer.update(connections=connections, download_limit=limit)
+            transfer = adopt_global_rates(transfer, "file")
             if changes.get("adopt_route"):
                 expected = self._http_default_route()
                 if changes.get("route_revision") != json.dumps(expected, sort_keys=True):
@@ -942,6 +972,9 @@ class AppBackend(QObject):
         profile = details.get("profile", {})
         safe["profile"] = {key: profile.get(key) for key in ("id", "generation", "mode")}
         safe["host_version"] = details.get("host_version")
+        safe["submission"] = self._bt_engine.submission
+        safe["submission_trace"] = deepcopy(self._bt_engine.submission_trace)
+        safe["global_rates"] = {"bt": self._bt_engine.rateStatus, "http": self._file_engine.rateStatus}
         QGuiApplication.clipboard().setText(json.dumps(safe, ensure_ascii=False, indent=2))
 
     @Slot(str)
@@ -1037,7 +1070,15 @@ class AppBackend(QObject):
 
     @Property(str, notify=stateChanged)
     def downloadDirectory(self) -> str:
-        return self._settings_model.general.download_directory
+        return self._settings_model.directory_for("video")
+
+    @Property(str, notify=stateChanged)
+    def btDownloadDirectory(self) -> str:
+        return self._settings_model.directory_for("bt")
+
+    @Property(str, notify=stateChanged)
+    def fileDownloadDirectory(self) -> str:
+        return self._settings_model.directory_for("file")
 
     @Property(str, notify=stateChanged)
     def currentDownloadDirectory(self) -> str:
@@ -1088,6 +1129,15 @@ class AppBackend(QObject):
         custom_text = subprocess.list2cmdline(model.advanced.custom_yt_dlp_args)
         return {
             "downloadDirectory": model.general.download_directory,
+            "videoDirectory": model.directory_for("video"),
+            "fileDirectory": model.directory_for("file"),
+            "btDirectory": model.directory_for("bt"),
+            "videoDownloadLimit": model.limit_for("video"),
+            "fileDownloadLimit": model.limit_for("file"),
+            "btDownloadLimit": model.limit_for("bt"),
+            "btUploadLimit": model.limit_for("bt", "upload"),
+            "btRateStatus": self._bt_engine.rateStatus,
+            "fileRateStatus": self._file_engine.rateStatus,
             "defaultQuality": _QUALITY_TO_LABEL.get(model.general.quality.value, "原始最高"),
             "defaultContainer": model.general.container.value,
             "theme": model.general.theme.value,
@@ -2107,7 +2157,7 @@ class AppBackend(QObject):
                 from mediadock.core.network_routing import resolve_route
                 proxy = resolve_route(url, "proxy" if use_proxy else "direct", self._settings_model.network.proxy_url)
                 name = filename if len(lines) == 1 else suggested_filename(url)
-                task = make_file_task(url, directory, name, connections=connections, proxy=proxy)
+                task = make_file_task(url, directory.strip() or self.fileDownloadDirectory, name, connections=connections, proxy=proxy)
                 assert_target_available(task, self._queue.tasks + staged)
                 staged.append(task)
             for task in staged:
@@ -2450,8 +2500,26 @@ class AppBackend(QObject):
             self._record_service.invalidate(clear_cache=False)
             self._playlist_model.mark_records_pending()
             self._record_refresh_timer.start()
-        self._task_model.apply_event(event, self._task_with_file_state(task))
-        self._workspace_models[task["queue_kind"]].apply_event(event, self._task_with_file_state(task))
+        try:
+            visible_task = self._task_with_file_state(task)
+            self._task_model.apply_event(event, visible_task)
+            self._workspace_models[task["queue_kind"]].apply_event(event, visible_task)
+        except Exception:
+            # Queue/DB remains authoritative: recover the same IDs, never create
+            # a replacement task or restart its writer to repair a view.
+            try:
+                self._task_model.reset_tasks([self._task_with_file_state(row) for row in self._queue.tasks])
+                for kind, model in self._workspace_models.items():
+                    model.reset_tasks([self._task_with_file_state(row)
+                        for row in self._queue.queue_for(kind).tasks])
+                self.toastRequested.emit("任务已保存，任务列表已重新同步", "warning")
+            except Exception:
+                self._status_message = "任务已保存，但列表显示失败；请重新打开应用恢复列表"
+                self.toastRequested.emit(self._status_message, "error")
+                self.stateChanged.emit()
+                return
+        if is_bt_task(task) and event != "removed":
+            self._bt_engine.task_visible(task["id"])
         if event == "removed" and self._workspace_selections[task["queue_kind"]] == task["id"]:
             self._workspace_selections[task["queue_kind"]] = ""
         if is_bt_task(task) and task["id"] == self._bt_details_id:
@@ -2545,12 +2613,27 @@ class AppBackend(QObject):
         try:
             # Validate and mutate an isolated copy.  A rejected custom argument
             # must not partially alter the live in-memory configuration.
-            previous_default_directory = self._settings_model.general.download_directory
+            previous_default_directory = self._settings_model.directory_for("video")
             current_follows_default = (
                 self._current_download_directory == previous_default_directory
             )
             model = AppSettings.from_dict(self._settings_model.to_dict())
             model.general.download_directory = str(changes.get("downloadDirectory") or model.general.download_directory)
+            from mediadock.models.settings import rate_limit
+            for kind in ("video", "file", "bt"):
+                field = kind + "Directory"
+                if field in changes:
+                    text = str(changes[field]).strip()
+                    if not text or "\x00" in text:
+                        raise ValueError("默认下载目录不能为空或包含空字符")
+                    model.transfers[kind]["directory"] = text
+                for direction in (("download", "upload") if kind == "bt" else ("download",)):
+                    field = kind + direction.title() + "Limit"
+                    if field in changes:
+                        amount = changes[field]
+                        if type(amount) not in (int, float) or not math.isfinite(amount) or int(amount) != amount:
+                            raise ValueError("速度限制必须是整数字节/秒")
+                        model.transfers[kind][direction + "_limit"] = rate_limit(int(amount))
             model.general.quality = _QUALITY_FROM_LABEL.get(str(changes.get("defaultQuality")), model.general.quality)
             model.general.container = _CONTAINER_FROM_LABEL.get(str(changes.get("defaultContainer", "mkv")).lower(), model.general.container)
             model.general.theme = Theme(str(changes.get("theme", model.general.theme.value)))
@@ -2602,9 +2685,11 @@ class AppBackend(QObject):
             self._settings_service.save_model(model, extensions=extensions)
             self._bt_imports.stateChanged.emit()
             self._settings_model = self._settings_service.load_model()
+            self._bt_engine.set_global_limits(self._settings_model.limit_for("bt"), self._settings_model.limit_for("bt", "upload"))
+            self._file_engine.set_global_limit(self._settings_model.limit_for("file"))
             if current_follows_default:
                 self._current_download_directory = str(
-                    self._settings_model.general.download_directory or ""
+                    self._settings_model.directory_for("video") or ""
                 )
             self._refresh_current_disk_free()
             self._notifications.set_enabled(self._settings_model.general.show_notifications)
@@ -2617,7 +2702,7 @@ class AppBackend(QObject):
             self._playlist_analyzer.yt_dlp_path = self._current_settings().advanced.yt_dlp_path
             self._record_service.invalidate()
             self.refreshPlaylistRecords()
-            self._status_message = "设置已安全保存"
+            self._status_message = "设置已保存；BT / 普通下载整体限速将经引擎确认生效，未运行时下次启动生效；视频每任务默认限速在下次启动 / 恢复生效"
             self.toastRequested.emit(self._status_message, "info")
             self.runDiagnostics()
             self.stateChanged.emit()

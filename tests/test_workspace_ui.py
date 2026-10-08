@@ -77,7 +77,8 @@ def test_settings_long_pages_scroll_bottom_and_footer(backend, qapp, theme, phys
         logical = [math.floor(value / scale) for value in physical]
         window.resize(*logical); settle(qapp)
         settings = window.findChild(QObject, "settingsDialog")
-        for section, marker in (("downloads", "downloadsLastSetting"), ("bt", "btLastSetting"), ("video", "videoLastSetting")):
+        for section, marker in (("general", "generalLastSetting"), ("bt", "btQueuePolicyLast"), ("video", "videoLastSetting"),
+                                ("file", "settingsFileDefaultConnections"), ("network", "networkLastSetting")):
             backend.openSettings(section); settle(qapp)
             # Offscreen Qt has its own synthetic screen; exercise the requested
             # available area separately from the live-screen clamp test below.
@@ -137,7 +138,8 @@ def test_http_task_settings_bound_revision_stopped_writer_and_route(backend, tmp
     transfer = backend._queue.get_task(task["id"])["raw_options"]["file_transfer"]
     for key in ("target", "directory", "work_dir", "gid", "attempt", "validator"):
         assert transfer[key] == original[key]
-    assert transfer["download_limit"] == 2048 and transfer["connections"] == 8
+    assert transfer["download_limit"] == 0 and transfer["connections"] == 8
+    assert transfer["rate_policy"]["historical_requested"]["download_limit"] == 2048
     assert not backend.saveHttpTaskSettings(task["id"], before["generation"], before["options_revision"], options)
     backend.openTaskSettings(task["id"]); current = backend.taskSettings
     backend._queue.queue_for("http")._running.add(task["id"])
@@ -152,10 +154,10 @@ def test_http_task_settings_real_pointer_saves_qml_numbers(backend, qapp, tmp_pa
     try:
         backend.openTaskSettings(task["id"]); settle(qapp)
         window.findChild(QObject, "httpTaskConnections").setProperty("currentIndex", 2)
-        window.findChild(QObject, "httpTaskDownloadLimit").setProperty("value", 2)
+        assert window.findChild(QObject, "httpTaskDownloadLimit") is None
         click(window, window.findChild(QObject, "httpTaskSettingsSave"), qapp)
         transfer = backend._queue.get_task(task["id"])["raw_options"]["file_transfer"]
-        assert transfer["connections"] == 8 and transfer["download_limit"] == 2048
+        assert transfer["connections"] == 8 and transfer.get("download_limit", 0) == 0
         assert not warnings, warnings
     finally:
         dispose_qml_engine(engine)

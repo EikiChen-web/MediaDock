@@ -263,6 +263,13 @@ class AppSettings:
     file_downloads: FileDownloadSettings = field(default_factory=FileDownloadSettings)
     schema_version: int = 1
     queue: dict[str, Any] = field(default_factory=_recommended_queue)
+    transfers: dict[str, Any] = field(default_factory=dict)
+
+    def directory_for(self, kind: str) -> str:
+        return str(self.transfers.get(kind, {}).get("directory") or self.general.download_directory)
+
+    def limit_for(self, kind: str, direction: str = "download") -> int:
+        return rate_limit(self.transfers.get(kind, {}).get(direction + "_limit", 0))
 
     def to_dict(self) -> dict[str, Any]:
         return _enum_value(asdict(self))
@@ -279,6 +286,7 @@ class AppSettings:
             file_downloads=FileDownloadSettings.from_dict(data.get("file_downloads")),
             schema_version=max(1, int(data.get("schema_version", 1))),
             queue=validate_policy(dict(data["queue"])) if "queue" in data else legacy_policy() if data else dict(RECOMMENDED),
+            transfers=migrate_transfers(data, GeneralSettings.from_dict(data.get("general")).download_directory),
         )
 
     @property
@@ -293,6 +301,31 @@ class AppSettings:
 # ``Settings`` is concise and useful at call sites while ``AppSettings`` keeps
 # the public model self-describing.
 Settings = AppSettings
+
+
+def rate_limit(value: Any) -> int:
+    if type(value) is not int or not 0 <= value <= 1073741824:
+        raise ValueError("速度限制必须是 0 至 1048576 KiB/s 的整数；0 表示不限速")
+    return value
+
+
+def migrate_transfers(data: Mapping[str, Any], shared: str) -> dict[str, Any]:
+    """Read legacy defaults once; preserve explicit type values and unknown keys."""
+    from copy import deepcopy
+    saved = data.get("transfers", {})
+    result = deepcopy(dict(saved)) if isinstance(saved, Mapping) else {}
+    result["schema"] = 1
+    for kind, old_group in (("video", "video_downloads"), ("file", "file_downloads"), ("bt", "bt_downloads")):
+        current = result.get(kind, {})
+        current = dict(current) if isinstance(current, Mapping) else {}
+        legacy = data.get(old_group, {})
+        legacy = legacy if isinstance(legacy, Mapping) else {}
+        specific = legacy.get("download_directory") or data.get(kind + "_download_directory")
+        current["directory"] = str(current.get("directory") or specific or shared)
+        for direction in (("download", "upload") if kind == "bt" else ("download",)):
+            current[direction + "_limit"] = rate_limit(current.get(direction + "_limit", legacy.get(direction + "_limit", 0)))
+        result[kind] = current
+    return result
 
 
 __all__ = [
