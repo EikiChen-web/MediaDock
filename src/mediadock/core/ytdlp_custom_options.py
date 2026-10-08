@@ -288,4 +288,3 @@ CUSTOM_OPTION_ARITY = {
     "-w": 0,
     "-x": 0,
 }
-
