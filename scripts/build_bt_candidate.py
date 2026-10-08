@@ -84,7 +84,7 @@ def compile_owned(command, env, output):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--id", required=True)
-    parser.add_argument("--rc", choices=["RC1", "RC2", "RC3", "RC4", "RC5", "RC6", "RC7"], default="RC1")
+    parser.add_argument("--rc", choices=["RC1", "RC2", "RC3", "RC4", "RC5", "RC6", "RC7", "RC8"], default="RC1")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch("[a-z0-9]{4,20}", args.id):
@@ -104,7 +104,8 @@ def main():
                 "RC4": "f994cdb9244fb3252f0578b03c7e7a8eecf61f1e",
                 "RC5": "b6ff6a5991598844f0528d08c45bc54bac4a782b",
                 "RC6": "b0eb84425e4645a3c7c13896523a9817fafbf4a8",
-                "RC7": "7376bae1f353484f37cf5697cc875e8ef43e3ca8"}[args.rc]
+                "RC7": "7376bae1f353484f37cf5697cc875e8ef43e3ca8",
+                "RC8": "531b01282b15249a1c051095229d18e5428021d2"}[args.rc]
     run(["git", "merge-base", "--is-ancestor", baseline, head])
     source_manifest = ROOT / "tools/manifest.json"
     baseline_manifest = run(["git", "show", baseline + ":tools/manifest.json"])

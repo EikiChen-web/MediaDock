@@ -1,5 +1,6 @@
 """Deterministic shared-daemon failure amplification and safe diagnostics gates."""
 import hashlib
+from copy import deepcopy
 import http.client
 import io
 import json
@@ -15,6 +16,53 @@ from mediadock.services.aria2_process import Aria2Process, RpcError
 from mediadock.services.http_file_source import FileTransferError
 from test_aria2_http import harness, qapp, until, completed
 from http_file_fixture import FileFixture
+
+
+@pytest.mark.parametrize("reply", [None, [], "invalid", "exception"])
+def test_malformed_stop_reply_keeps_attempt_slot_and_partial(harness, qapp, tmp_path, monkeypatch, reply):
+    with FileFixture(delay=.04) as fixture:
+        task_id = harness.add(fixture.url + "/range.bin", tmp_path / "output", connections=1)
+        until(qapp, lambda: harness.state(task_id)["downloaded_bytes"] > 500000)
+        owner = harness.engine.owner
+        attempt = harness.engine.attempts[task_id]
+        original, kills = owner.confirm_stopped, []
+        if reply == "exception":
+            def malformed(gid):
+                raise AttributeError("Injected confirmation failure")
+            monkeypatch.setattr(owner, "confirm_stopped", malformed)
+        else:
+            monkeypatch.setattr(owner, "status", lambda gid: deepcopy(reply))
+        monkeypatch.setattr(owner, "_terminate", lambda: kills.append(True))
+        harness.queue.pause(task_id)
+        until(qapp, lambda: harness.state(task_id)["error_code"] == "rpc_stop_uncertain")
+        assert harness.engine.attempts[task_id] is attempt and task_id in harness.queue.running_ids
+        part = Path(attempt.transfer["part"])
+        assert part.is_file() and part.stat().st_size > 0 and not kills
+        # Stop retries cannot admit a second writer on an ambiguous reply.
+        harness.queue.resume(task_id)
+        until(qapp, lambda: attempt.uncertain and not attempt.reconciling)
+        assert harness.engine.attempts[task_id] is attempt and task_id in harness.queue.running_ids
+        monkeypatch.undo()
+        harness.queue.resume(task_id)
+        completed(qapp, harness, task_id)
+        assert owner.process.poll() is None
+
+
+def test_rpc_timeout_code_survives_error_pending_and_positive_stop(harness, qapp, tmp_path, monkeypatch):
+    with FileFixture(delay=.04) as fixture:
+        task_id = harness.add(fixture.url + "/range.bin", tmp_path / "output", connections=1)
+        until(qapp, lambda: harness.state(task_id)["downloaded_bytes"] > 500000)
+        owner = harness.engine.owner
+        original, injected = owner.status, []
+        def timeout_once(gid):
+            if not injected:
+                injected.append(True)
+                raise RpcError(code="rpc_read_timeout", method="tellStatus")
+            return original(gid)
+        monkeypatch.setattr(owner, "status", timeout_once)
+        until(qapp, lambda: harness.state(task_id)["status"] == "failed")
+        assert harness.state(task_id)["error_code"] == "rpc_read_timeout"
+        assert task_id not in harness.queue.running_ids and owner.process.poll() is None
 
 
 @pytest.mark.parametrize("failures", [2, 100])
@@ -60,10 +108,12 @@ def test_stop_rpc_failure_is_local_and_retains_uncertain_slot(harness, qapp, tmp
             context = SimpleNamespace(_tool_updates=SimpleNamespace(updating=False),
                                       _engine_router=harness.router, _queue=harness.queue)
             AppBackend.resumeTask(context, a)
-            until(qapp, lambda: not harness.engine.is_running(a))
+            until(qapp, lambda: harness.engine.attempts.get(a) is not attempt)
+            assert harness.state(a)["raw_options"][NAMESPACE]["attempt"] > attempt.generation
         completed(qapp, harness, b)
         assert owner.process.poll() is None and not kills and not closes
-        harness.queue.resume(a)
+        if failures <= 2:
+            harness.queue.resume(a)
         completed(qapp, harness, a)
         assert harness.state(a)["raw_options"][NAMESPACE]["gid"] == gid
 
@@ -126,26 +176,36 @@ def test_remove_retains_row_and_slot_until_stop_is_confirmed(harness, qapp, tmp_
         assert owner.process.poll() is None
 
 
-def test_unhealthy_control_plane_terminated_only_by_owner(harness, qapp, tmp_path, monkeypatch):
+def test_unhealthy_control_plane_preserves_daemon_and_reconciles_same_gid(harness, qapp, tmp_path, monkeypatch):
     with FileFixture(delay=.04) as fixture:
         ids = [harness.add(fixture.url + "/range.bin", tmp_path / "output", name=name, connections=1)
                for name in ("a.bin", "b.bin")]
         until(qapp, lambda: all(harness.state(t)["downloaded_bytes"] > 500000 for t in ids))
         owner = harness.engine.owner
-        terminate, kills, health = owner._terminate, [], []
+        original, kills, health = owner.rpc, [], []
         def kill():
             kills.append(current_thread().name)
-            terminate()
         def rpc(method, *args):
             if method == "getSessionInfo":
                 health.append(True)
             raise RpcError(code="rpc_read_timeout", method=method)
         monkeypatch.setattr(owner, "_terminate", kill)
         monkeypatch.setattr(owner, "rpc", rpc)
-        until(qapp, lambda: all(harness.state(t)["status"] == "failed" for t in ids))
-        assert len(health) == 3
-        assert kills == ["aria2-owner"]
-        assert {harness.state(t)["error_code"] for t in ids} == {"engine_control_unavailable"}
+        until(qapp, lambda: all(harness.state(t)["error_code"] == "rpc_stop_uncertain" for t in ids))
+        assert health and not kills and not owner.failure_code and owner.process.poll() is None
+        assert harness.queue.running_ids == frozenset(ids)
+        attempts = dict(harness.engine.attempts)
+        gids = {t: harness.state(t)["raw_options"][NAMESPACE]["gid"] for t in ids}
+        for _ in range(10):
+            harness.queue.resume(ids[0])
+        assert harness.engine.attempts[ids[0]] is attempts[ids[0]]
+        monkeypatch.setattr(owner, "rpc", original)
+        for identity in ids:
+            harness.queue.resume(identity)
+        for identity in ids:
+            completed(qapp, harness, identity)
+            assert harness.state(identity)["raw_options"][NAMESPACE]["gid"] == gids[identity]
+        assert not kills and owner.process.poll() is None
         assert not harness.queue.running_ids
 
 

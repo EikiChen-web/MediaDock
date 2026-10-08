@@ -15,6 +15,8 @@ import math
 import os
 import shlex
 import subprocess
+import time
+from threading import Thread
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlsplit, urlunsplit
@@ -217,6 +219,10 @@ def _parse_custom_arguments(text: str) -> list[str]:
 
 class AppBackend(QObject):
     stateChanged = Signal()
+    taskSettingsChanged = Signal()
+    taskTrackersChanged = Signal()
+    trackerProjectionReady = Signal(int, str, int, object)
+    exitReady = Signal()
     toastRequested = Signal(str, str)
     pasteReady = Signal(str)
     queueEvent = Signal(str, dict)
@@ -232,6 +238,10 @@ class AppBackend(QObject):
         tool_resolver: ToolResolver | None = None,
     ) -> None:
         super().__init__(parent)
+        self._state_update_timer = QTimer(self)
+        self._state_update_timer.setInterval(150)
+        self._state_update_timer.setSingleShot(True)
+        self._state_update_timer.timeout.connect(self.stateChanged.emit)
         self._data_dir = application_data_directory()
         self._data_dir.mkdir(parents=True, exist_ok=True)
         for relative in ("archives", "cache", "downloads"):
@@ -299,12 +309,26 @@ class AppBackend(QObject):
         self._bt_engine = BtEngine(bt_command, self._data_dir, self, source_root=bt_source,
             profile=bt_profile, save_profile=lambda value: self._settings_service.set("bt_profile", value, save=True),
             component_directory=None if bt_host or bt_python else bt_component)
-        self._bt_engine.stateChanged.connect(self.stateChanged.emit)
+        self._bt_engine.stateChanged.connect(self._request_state_update)
         self._bt_engine.blocked = lambda: self._exit_prepared or self._lifecycle_gate or (hasattr(self, "_tool_updates") and self._tool_updates.updating)
         self._bt_engine.toastRequested.connect(lambda message: self.toastRequested.emit(message, "info"))
         self._bt_details_id = ""
         self._task_settings_id = ""
         self._task_settings_generation = 0
+        from mediadock.ui.bt_tracker_model import BtTrackerModel
+        self._task_tracker_model = BtTrackerModel(self)
+        self._task_tracker_snapshot = {}
+        self._task_tracker_visible = False
+        self._task_tracker_job = 0
+        self._task_tracker_requested = None
+        self._task_tracker_running = False
+        self._task_tracker_thread = None
+        self._task_tracker_timer = QTimer(self)
+        self._task_tracker_timer.setInterval(500)
+        self._task_tracker_timer.timeout.connect(self._refresh_task_trackers)
+        self.trackerProjectionReady.connect(self._apply_task_trackers)
+        self._task_settings_observed = {}
+        self.stateChanged.connect(self._notify_task_settings)
         self._bt_detail_files = BtFileModel(self)
         self._engine_router = DownloadEngineRouter(self._coordinator, self._file_engine, self._bt_engine)
         migrated_policy = independent_policy(self._settings_model.queue)
@@ -451,6 +475,13 @@ class AppBackend(QObject):
         self._status_message = "就绪"
         self._exit_prepared = False
         self._exit_draining = False
+        self._exit_async_phase = ""
+        self._exit_cleanup_threads = []
+        self._exit_cleanup_error = ""
+        self._exit_checkpoint_thread = None
+        self._exit_async_timer = QTimer(self)
+        self._exit_async_timer.setInterval(50)
+        self._exit_async_timer.timeout.connect(self._poll_exit)
 
         application = QGuiApplication.instance()
         if application is not None:
@@ -574,7 +605,7 @@ class AppBackend(QObject):
 
     @Slot(str, str, result=bool)
     def queueContainsTask(self, kind, task_id):
-        return kind in self._workspace_models and self._queue.queue_for(kind).get_task(str(task_id)) is not None
+        return kind in self._workspace_models and self._queue.queue_for(kind).contains(task_id)
 
     @Property(QObject, constant=True)
     def videoTaskModel(self):
@@ -727,8 +758,7 @@ class AppBackend(QObject):
 
     @Property("QVariantList", notify=stateChanged)
     def publicBtTasks(self):
-        return [{"id": task["id"], "name": task["title"]} for task in self._queue.tasks
-                if is_bt_task(task) and task["raw_options"]["bt"].get("private") is False]
+        return self._queue.public_bt_names()
 
     @Property("QVariantMap", notify=stateChanged)
     def concurrencySettings(self):
@@ -804,7 +834,7 @@ class AppBackend(QObject):
             section = "general"
         self.settingsRequested.emit(section)
 
-    @Property("QVariantMap", notify=stateChanged)
+    @Property("QVariantMap", notify=taskSettingsChanged)
     def taskSettings(self):
         task = self._queue.get_task(self._task_settings_id)
         if not task:
@@ -845,15 +875,112 @@ class AppBackend(QObject):
         result["historical_rate_request"] = deepcopy(task.get("raw_options", {}).get(namespace, {}).get("rate_policy", {}).get("historical_requested", {}))
         return result
 
-    @Property("QVariantMap", notify=stateChanged)
+    def _request_state_update(self):
+        if not self._state_update_timer.isActive():
+            self._state_update_timer.start()
+
+    def _notify_task_settings(self):
+        value = self.taskSettings if getattr(self, "_task_settings_id", "") else {}
+        if value != self._task_settings_observed:
+            self._task_settings_observed = value
+            self.taskSettingsChanged.emit()
+
+    @Property(QObject, constant=True)
+    def taskTrackerModel(self):
+        return self._task_tracker_model
+
+    @Property("QVariantMap", notify=taskTrackersChanged)
     def taskTrackers(self):
-        return self._bt_engine.tracker_snapshot(self._task_settings_id)
+        return dict(self._task_tracker_snapshot)
+
+    @Slot(str, int, bool)
+    def setTaskTrackerVisible(self, task_id, generation, visible):
+        if not self._matches_task_settings(task_id, generation):
+            return
+        if self._task_tracker_visible == visible:
+            return
+        self._task_tracker_visible = visible
+        self._task_tracker_job += 1
+        self._task_tracker_requested = None
+        if visible:
+            if not self._task_tracker_snapshot:
+                self._task_tracker_snapshot = {"task_id": task_id, "application": "正在读取 Tracker 状态", "rows": []}
+                self.taskTrackersChanged.emit()
+            self._task_tracker_timer.start()
+            self._refresh_task_trackers()
+        else:
+            self._task_tracker_timer.stop()
+
+    def _tracker_context(self, task):
+        if not task or not is_bt_task(task):
+            return None
+        identity = task["id"]
+        bt = task["raw_options"]["bt"]
+        attempt = self._bt_engine.attempts.get(identity)
+        config = bt.get("trackers", {})
+        flags = (bool(attempt), bool(attempt and attempt.stop.is_set()), self._bt_engine.blocked(),
+                 self._bt_engine.switching, self._bt_engine.closed.is_set())
+        return (id(attempt), bt.get("attempt"), bt["profile"].get("generation"),
+                config.get("revision", 0), config.get("applied_revision"),
+                bt.get("tracker_status_revision"), flags)
+
+    def _refresh_task_trackers(self):
+        if not self._task_tracker_visible or self._task_tracker_running or self._exit_prepared:
+            return
+        identity, generation, job = self._task_settings_id, self._task_settings_generation, self._task_tracker_job
+        task = self._queue.get_task(identity)
+        context = self._tracker_context(task)
+        if context is None:
+            return
+        self._task_tracker_requested = context
+        # Retain the actual attempt while the projection runs; object identity
+        # cannot be recycled into a later attempt using the same revision.
+        attempt = self._bt_engine.attempts.get(identity)
+        self._task_tracker_running = True
+        def project():
+            try:
+                value = BtEngine.project_trackers(identity, task["raw_options"]["bt"], *context[-1])
+            except Exception:
+                value = {"task_id": identity, "application": "Tracker 状态读取失败，可重试", "projection_failed": True}
+            try:
+                self.trackerProjectionReady.emit(job, identity, generation, (context, value, attempt))
+            except RuntimeError:
+                pass
+        self._task_tracker_thread = Thread(target=project, daemon=True, name="bt-tracker-projection")
+        self._task_tracker_thread.start()
+
+    @Slot(int, str, int, object)
+    def _apply_task_trackers(self, job, identity, generation, payload):
+        self._task_tracker_running = False
+        context, value, attempt = payload
+        if (job != self._task_tracker_job or not self._task_tracker_visible
+                or not self._matches_task_settings(identity, generation)):
+            return
+        task = self._queue.get_task(identity)
+        if (self._bt_engine.attempts.get(identity) is not attempt
+                or context != self._tracker_context(task)):
+            return
+        if value.get("projection_failed"):
+            value = {**self._task_tracker_snapshot, **value}
+        self._task_tracker_model.update(value.get("rows", []))
+        metadata = {key: item for key, item in value.items() if key != "rows"}
+        previous = {key: item for key, item in self._task_tracker_snapshot.items() if key != "rows"}
+        self._task_tracker_snapshot = value
+        if metadata != previous:
+            self.taskTrackersChanged.emit()
 
     def _matches_task_settings(self, task_id, generation):
         return task_id == self._task_settings_id and generation == self._task_settings_generation and bool(self._queue.get_task(task_id))
 
     @Slot(str)
     def openTaskSettings(self, task_id):
+        self._task_tracker_visible = False
+        self._task_tracker_timer.stop()
+        self._task_tracker_job += 1
+        self._task_tracker_requested = None
+        self._task_tracker_snapshot = {}
+        self._task_tracker_model.update([])
+        self.taskTrackersChanged.emit()
         self._task_settings_generation += 1
         self._task_settings_id = task_id if self._queue.get_task(task_id) else ""
         self.stateChanged.emit()
@@ -864,6 +991,13 @@ class AppBackend(QObject):
     def closeTaskSettings(self, task_id, generation):
         if self._matches_task_settings(task_id, generation):
             self._task_settings_id = ""
+            self._task_tracker_visible = False
+            self._task_tracker_timer.stop()
+            self._task_tracker_job += 1
+            self._task_tracker_requested = None
+            self._task_tracker_snapshot = {}
+            self._task_tracker_model.update([])
+            self.taskTrackersChanged.emit()
             self._task_settings_generation += 1
             self.stateChanged.emit()
 
@@ -929,10 +1063,14 @@ class AppBackend(QObject):
     @Slot(str, int, int, str, str, str, result=bool)
     def editTaskTracker(self, task_id, generation, revision, action, identity, text):
         if (not self._matches_task_settings(task_id, generation)
-                or self.taskTrackers.get("revision") != revision):
+                or not self._tracker_revision_matches(task_id, revision)):
             self.toastRequested.emit("Tracker 列表已变化，请重新选择", "warning")
             return False
         return self._bt_engine.editTracker(task_id, action, identity, text)
+
+    def _tracker_revision_matches(self, task_id, revision):
+        task = self._queue.get_task(task_id)
+        return bool(task and is_bt_task(task) and task["raw_options"]["bt"].get("trackers", {}).get("revision", 0) == revision)
 
     @Slot(str, int, str, bool, result=bool)
     def adoptTaskProfile(self, task_id, generation, profile_generation, consent):
@@ -947,7 +1085,7 @@ class AppBackend(QObject):
 
     @Slot(str, int, int, result=bool)
     def announceTaskTrackers(self, task_id, generation, revision):
-        return bool(self._matches_task_settings(task_id, generation) and self.taskTrackers.get("revision") == revision
+        return bool(self._matches_task_settings(task_id, generation) and self._tracker_revision_matches(task_id, revision)
                     and self._bt_engine.announceTrackers(task_id))
 
     @Slot(str, int, bool)
@@ -1102,7 +1240,7 @@ class AppBackend(QObject):
 
     @Property(int, notify=stateChanged)
     def totalTaskCount(self) -> int:
-        return len(self._queue.tasks)
+        return self._queue.task_count
 
     @Property(int, notify=stateChanged)
     def waitingCount(self) -> int:
@@ -1358,6 +1496,10 @@ class AppBackend(QObject):
             self._launch_playlist_analysis(request)
 
     def _launch_playlist_analysis(self, request: _PlaylistRequest) -> None:
+        if self._exit_draining or self._exit_prepared or self._lifecycle_gate:
+            self._playlist_pending_request = None
+            self._playlist_analysis_busy = False
+            return
         if not self._playlist_request_is_current(request):
             return
         if self._tool_updates.updating:
@@ -1712,6 +1854,9 @@ class AppBackend(QObject):
         self._queue_or_launch_analysis(request)
 
     def _launch_analysis(self, request: _AnalysisRequest) -> None:
+        if self._exit_draining or self._exit_prepared or self._lifecycle_gate:
+            self._pending_analysis_request = None
+            return
         if self._tool_updates.updating:
             self.toastRequested.emit("媒体工具正在更新，请等待验证完成后再分析", "warning")
             return
@@ -2487,6 +2632,12 @@ class AppBackend(QObject):
         self.stateChanged.emit()
 
     def _apply_queue_event(self, event: str, task: dict[str, Any]) -> None:
+        if (is_bt_task(task) and task["id"] == self._task_settings_id and self._task_tracker_visible):
+            target = self._tracker_context(task)
+            if target != self._task_tracker_requested:
+                self._task_tracker_requested = target
+                self._task_tracker_job += 1
+                self._refresh_task_trackers()
         if self._task_details.snapshot.get("task_id") == str(task.get("id") or ""):
             if event == "removed":
                 self.closeTaskDetails()
@@ -2561,12 +2712,15 @@ class AppBackend(QObject):
             self._settings_model.general.keep_awake
             and int(self._queue.summary()["active"]) > 0
         )
-        self.stateChanged.emit()
+        if event in {"progress", "bt_state"}:
+            self._request_state_update()
+        else:
+            self.stateChanged.emit()
 
     def _quit_if_idle(self):
         summary = self._queue.summary()
         if not summary["active"] and not summary["waiting"] and not self._engine_router.has_active_processes:
-            QGuiApplication.quit()
+            self.requestExit()
 
     @Slot()
     def refreshTaskFileStates(self) -> None:
@@ -2781,10 +2935,95 @@ class AppBackend(QObject):
             return False
         self._lifecycle_gate = True
         self._bt_engine.cancelPreview()
-        safe = self._queue.drain(process_events=QGuiApplication.processEvents)
+        # Updating never waits synchronously for native/RPC stop confirmation.
+        # A failed gate leaves admission closed; a later explicit update checks
+        # the actual state again before any replacement can begin.
+        self._queue.request_safe_stop()
+        safe = self._queue.safe
         if safe:
             self._lifecycle_gate = False
         return safe
+
+    @Slot(result=bool)
+    def requestExit(self):
+        if self._exit_prepared:
+            return True
+        if self._exit_draining:
+            return False
+        self._exit_draining = True
+        self._exit_async_phase = "stopping"
+        self._exit_deadline = time.monotonic() + 20
+        self._lifecycle_gate = True
+        self._task_tracker_timer.stop()
+        self._auto_analysis_timer.stop()
+        self._pending_analysis_request = None
+        self._active_analysis_request = None
+        self._desired_analysis_request = None
+        self._playlist_pending_request = None
+        self._playlist_active_request = None
+        self._playlist_desired_request = None
+        self._bt_engine.cancelPreview()
+        self._analyzer.cancel()
+        self._playlist_analyzer.cancel()
+        self._task_details.close()
+        self._queue.request_safe_stop()
+        self._status_message = "正在确认所有任务停止并保存状态…"
+        self.stateChanged.emit()
+        self._exit_async_timer.start()
+        return False
+
+    def _poll_exit(self):
+        if self._exit_async_phase == "stopping":
+            if (self._queue.safe and not self._analyzer.is_running and not self._playlist_analyzer.is_running
+                    and self._task_details._process.state().value == 0):
+                self._network_test.close()
+                for timer in (self._startup_update_timer, self._auto_analysis_timer,
+                              self._startup_diagnostics_timer, self._proxy_timer, self._queue_timer):
+                    timer.stop()
+                self._analyzer.close()
+                self.closePlaylistInspector()
+                self._playlist_analyzer.close()
+                self._record_service.close()
+                self._task_details.shutdown()
+                self._tool_updates.close()
+                self._engine_router.video.close()  # Queue has confirmed no QProcess writer.
+                self._exit_cleanup_threads = [self._bt_imports.begin_close(),
+                    self._bt_engine.begin_close(), self._file_engine.begin_close()]
+                def checkpoint():
+                    try:
+                        self._database.pause_active_tasks()
+                    except Exception as error:
+                        self._exit_cleanup_error = type(error).__name__
+                thread = self._exit_checkpoint_thread
+                if thread is None or (not thread.is_alive() and self._exit_cleanup_error):
+                    self._exit_cleanup_error = ""
+                    thread = Thread(target=checkpoint, daemon=True, name="exit-checkpoint")
+                    self._exit_checkpoint_thread = thread
+                    thread.start()
+                self._exit_cleanup_threads.append(thread)
+                self._exit_async_phase = "cleanup"
+                self._exit_deadline = time.monotonic() + 45
+        elif self._exit_async_phase == "cleanup":
+            if not any(thread.is_alive() for thread in self._exit_cleanup_threads):
+                errors = [self._exit_cleanup_error, *(getattr(owner, "_close_error", "")
+                          for owner in (self._bt_imports, self._bt_engine, self._file_engine))]
+                if (not any(errors) and self._queue.safe and not self._analyzer.is_running
+                        and not self._playlist_analyzer.is_running):
+                    self._exit_prepared = True
+                    self._exit_draining = False
+                    self._exit_async_timer.stop()
+                    self._keep_awake.close()
+                    if self._tray_icon is not None:
+                        self._tray_icon.hide()
+                    self._log.append("任务状态已保存，子进程已终止。")
+                    self.exitReady.emit()
+                    return
+        if time.monotonic() >= self._exit_deadline:
+            self._exit_async_timer.stop()
+            self._exit_draining = False
+            self._status_message = "停止或清理尚未确认，任务与工作文件已保留；可查看错误并重试退出"
+            self.toastRequested.emit(self._status_message, "warning")
+            self.stateChanged.emit()
 
     @Slot(result=bool)
     def prepareExit(self) -> bool:

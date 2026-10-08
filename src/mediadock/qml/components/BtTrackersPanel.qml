@@ -9,6 +9,7 @@ ColumnLayout {
     required property var backend
     required property string taskId
     required property int generation
+    property bool active: visible
     readonly property var snapshot: backend.taskTrackers.task_id === taskId ? backend.taskTrackers : ({})
     readonly property bool canEdit: snapshot.editable === true
     property string selectedTrackerId: ""
@@ -16,23 +17,21 @@ ColumnLayout {
     property int selectionRevision: -1
     readonly property int currentIndex: list.currentIndex
     readonly property bool validSelection: selectedTrackerId.length > 0 && selectionTaskId === taskId
-        && selectionRevision === snapshot.revision && (snapshot.rows || []).some(row => row.id === selectedTrackerId)
+        && selectionRevision === snapshot.revision && backend.taskTrackerModel.indexForId(selectedTrackerId) >= 0
     property bool sortByUrl: false
-    readonly property var displayedRows: {
-        var values = (snapshot.rows || []).slice()
-        if (sortByUrl) values.sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id))
-        return values
-    }
+    onSortByUrlChanged: backend.taskTrackerModel.setSorted(sortByUrl)
+    onActiveChanged: backend.setTaskTrackerVisible(taskId, generation, active)
+    Component.onCompleted: backend.setTaskTrackerVisible(taskId, generation, active)
     function clearSelection() { selectedTrackerId = ""; selectionTaskId = ""; selectionRevision = -1; list.currentIndex = -1 }
     function selectTracker(identity) {
-        if (!(snapshot.rows || []).some(row => row.id === identity)) { clearSelection(); return }
+        if (backend.taskTrackerModel.indexForId(identity) < 0) { clearSelection(); return }
         selectionTaskId = taskId; selectionRevision = snapshot.revision; selectedTrackerId = identity
-        list.currentIndex = displayedRows.findIndex(row => row.id === identity)
+        list.currentIndex = backend.taskTrackerModel.indexForId(identity)
     }
     function reconcileSelection() {
-        if (selectionTaskId !== taskId || !(snapshot.rows || []).some(row => row.id === selectedTrackerId)) { clearSelection(); return }
+        if (selectionTaskId !== taskId || backend.taskTrackerModel.indexForId(selectedTrackerId) < 0) { clearSelection(); return }
         selectionRevision = snapshot.revision
-        list.currentIndex = displayedRows.findIndex(row => row.id === selectedTrackerId)
+        list.currentIndex = backend.taskTrackerModel.indexForId(selectedTrackerId)
     }
     function editSelection() {
         if (!validSelection || !snapshot.editable) return
@@ -41,7 +40,7 @@ ColumnLayout {
         editor.begin("edit", selectedTrackerId, fullUrl)
     }
     onSnapshotChanged: reconcileSelection()
-    onDisplayedRowsChanged: Qt.callLater(reconcileSelection)
+    Connections { target: root.backend.taskTrackerModel; function onChanged() { Qt.callLater(root.reconcileSelection) } }
     onGenerationChanged: { clearSelection(); editor.close(); sourceDialog.close(); disclose.checked = false }
     onVisibleChanged: if (!visible) { editor.close(); sourceDialog.close(); clearSelection(); disclose.checked = false }
     spacing: 8
@@ -50,11 +49,12 @@ ColumnLayout {
     ListView {
         id: list; objectName: "trackerList"; currentIndex: -1
         Layout.minimumHeight: 120; Layout.fillHeight: true; Layout.fillWidth: true; clip: true; reuseItems: true
-        model: root.displayedRows
+        model: root.backend.taskTrackerModel
         ScrollBar.vertical: ScrollBar {}
         delegate: ItemDelegate {
             id: row
-            required property var modelData
+            required property var tracker
+            readonly property var modelData: tracker
             objectName: "trackerRow_" + modelData.id
             readonly property bool selected: root.validSelection && root.selectedTrackerId === modelData.id
             width: list.width; height: Math.max(82, rowText.implicitHeight + 16); padding: 8; hoverEnabled: true
@@ -83,8 +83,8 @@ ColumnLayout {
                 }
             }
         }
-        Keys.onUpPressed: if (currentIndex > 0) root.selectTracker(root.displayedRows[currentIndex - 1].id)
-        Keys.onDownPressed: if (currentIndex + 1 < count) root.selectTracker(root.displayedRows[currentIndex + 1].id)
+        Keys.onUpPressed: if (currentIndex > 0) root.selectTracker(root.backend.taskTrackerModel.rowAt(currentIndex - 1).id)
+        Keys.onDownPressed: if (currentIndex + 1 < count) root.selectTracker(root.backend.taskTrackerModel.rowAt(currentIndex + 1).id)
     }
     Flow {
         Layout.fillWidth: true; spacing: 8

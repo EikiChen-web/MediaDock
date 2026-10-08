@@ -86,6 +86,13 @@ class DownloadCoordinator:
         return [task for queue in self.queues.values() for task in queue.tasks]
 
     @property
+    def task_count(self):
+        return sum(queue.task_count for queue in self.queues.values())
+
+    def public_bt_names(self):
+        return self.queue_for("bt").public_bt_names()
+
+    @property
     def running_ids(self):
         return frozenset().union(*(queue.running_ids for queue in self.queues.values()))
 
@@ -106,7 +113,7 @@ class DownloadCoordinator:
 
     def owner_of(self, task_id):
         for queue in self.queues.values():
-            if queue.get_task(task_id) is not None:
+            if queue.contains(task_id):
                 return queue
         raise KeyError(task_id)
 
@@ -154,7 +161,7 @@ class DownloadCoordinator:
                 for kind, queue in self.queues.items()}
 
     def statistics(self):
-        return {kind: {**queue.summary(), "total": len(queue.tasks), "active": len(queue.running_ids), "cap": queue.max_concurrent}
+        return {kind: {**queue.summary(), "total": queue.task_count, "active": len(queue.running_ids), "cap": queue.max_concurrent}
                 for kind, queue in self.queues.items()}
 
     def summary(self):

@@ -532,6 +532,10 @@ ApplicationWindow {
         window.backend.uiReady()
     }
     onClosing: function(close) {
-        close.accepted = window.backend.prepareExit()
+        close.accepted = window.backend.requestExit()
+    }
+    Connections {
+        target: window.backend
+        function onExitReady() { window.close() }
     }
 }

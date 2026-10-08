@@ -261,6 +261,14 @@ class TaskDetailsService(QObject):
 
         if is_file_task(task):
             transfer = raw[NAMESPACE]
+            def error_code(value):
+                return str(value) if re.fullmatch(r"[A-Za-z0-9_]{1,64}", str(value or "")) else "unknown"
+            failure = _mapping(transfer.get("last_failure"))
+            code = str(task.get("error_code") or "")
+            recovery = ("停止确认中；原 writer 名额和工作文件仍保留" if code == "rpc_stop_uncertain" else
+                        "引擎进程不可用；工作文件保留" if code.startswith("engine_") else
+                        "RPC 通信失败；工作文件保留" if code.startswith("rpc_") else
+                        "HTTP 传输失败；工作文件保留" if task.get("status") == "failed" and failure.get("category") == "http" else "")
             self._snapshot["is_file"] = True
             self._snapshot["basic"] = rows([
                 ("文件名", transfer.get("filename")), ("Task ID", task.get("id")),
@@ -268,6 +276,9 @@ class TaskDetailsService(QObject):
                 ("任务下载目录", task.get("output_path")), ("最终文件", task.get("final_filepath")),
                 ("工作文件", transfer.get("part") if not task.get("final_filepath") else None),
                 ("错误摘要", task.get("error_message")),
+                ("错误码", error_code(code) if code else None), ("停止 / 恢复", recovery),
+                ("上次错误分类", error_code(failure.get("category")) if failure else None),
+                ("上次错误码", error_code(failure.get("code")) if failure else None),
             ])
             self._snapshot["requested"] = rows([
                 ("引擎", "aria2 HTTP"), ("连接数", transfer.get("connections")),

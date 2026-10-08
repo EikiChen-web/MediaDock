@@ -10,7 +10,7 @@ from build_bt_candidate import run, snapshot
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--id", required=True)
-    parser.add_argument("--rc", choices=["RC1", "RC2", "RC3", "RC4", "RC5", "RC6", "RC7"], default="RC1")
+    parser.add_argument("--rc", choices=["RC1", "RC2", "RC3", "RC4", "RC5", "RC6", "RC7", "RC8"], default="RC1")
     args = parser.parse_args()
     if not re.fullmatch("[a-z0-9]{4,20}", args.id): raise ValueError("Fresh candidate ID required")
     result_path = ROOT / ".cache/btux" / ("build"+args.id) / "result.json"

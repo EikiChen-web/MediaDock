@@ -166,6 +166,20 @@ class TaskQueue:
             return [deepcopy(task) for task in self._tasks.values()]
 
     @property
+    def task_count(self):
+        with self._lock:
+            return len(self._tasks)
+
+    def contains(self, task_id):
+        with self._lock:
+            return str(task_id) in self._tasks
+
+    def public_bt_names(self):
+        with self._lock:
+            return [{"id": task["id"], "name": task["title"]} for task in self._tasks.values()
+                    if is_bt_task(task) and task["raw_options"]["bt"].get("private") is False]
+
+    @property
     def running_ids(self) -> frozenset[str]:
         with self._lock:
             return frozenset(self._running)
@@ -599,6 +613,9 @@ class TaskQueue:
 
     def pause(self, task_id: str, *, schedule: bool = True, scheduler: bool = False) -> dict[str, Any]:
         task_id = str(task_id)
+        prepare = getattr(self.process_manager, "prepare_stop", None)
+        if prepare:
+            prepare(task_id, "pause")
         with self._lock:
             task = self._tasks.get(task_id)
             if task is None:
@@ -626,7 +643,7 @@ class TaskQueue:
 
     pause_task = pause
 
-    def hold_file_stop(self, task_id: str) -> None:
+    def hold_file_stop(self, task_id: str, *, confirming=False) -> None:
         """Expose a paused task while retaining its unconfirmed writer's slot."""
         with self._lock:
             task = self._tasks[str(task_id)]
@@ -635,7 +652,8 @@ class TaskQueue:
             task["speed"] = task["eta"] = None
             snapshot = self._set_status(task, "cancelled" if task["status"] == "cancelled" else "paused",
                 error_code="rpc_stop_uncertain",
-                error_message="停止状态尚未确认，工作文件和任务名额已保留；请稍后重试以确认停止")
+                error_message="正在确认停止；确认后自动恢复，工作文件和任务名额仍保留" if confirming else
+                    "停止状态尚未确认，工作文件和任务名额已保留；请稍后重试以确认停止")
         self._emit("paused", snapshot)
 
     def hold_bt_stop(self, task_id):
@@ -652,6 +670,9 @@ class TaskQueue:
             if task is None:
                 raise KeyError(task_id)
             if (is_file_task(task) or is_bt_task(task)) and task_id in self._running:
+                deferred = getattr(self.process_manager, "resume_after_stop", None)
+                if is_file_task(task) and deferred and deferred(task_id, "resume", start):
+                    return deepcopy(task)
                 self._stop_process(task_id)
                 return deepcopy(task)
             if task["status"] not in {"paused", "waiting_network", "failed"}:
@@ -668,6 +689,9 @@ class TaskQueue:
 
     def cancel(self, task_id: str, *, schedule: bool = True) -> dict[str, Any]:
         task_id = str(task_id)
+        prepare = getattr(self.process_manager, "prepare_stop", None)
+        if prepare:
+            prepare(task_id, "cancel")
         with self._lock:
             task = self._tasks.get(task_id)
             if task is None:
@@ -698,6 +722,9 @@ class TaskQueue:
             if task is None:
                 raise KeyError(task_id)
             if (is_file_task(task) or is_bt_task(task)) and task_id in self._running:
+                deferred = getattr(self.process_manager, "resume_after_stop", None)
+                if is_file_task(task) and deferred and deferred(task_id, "retry", start):
+                    return deepcopy(task)
                 self._stop_process(task_id)
                 return deepcopy(task)
             if task["status"] not in {
@@ -1098,6 +1125,10 @@ class TaskQueue:
 
     def remove(self, task_id: str, *, cancel_running: bool = True) -> bool:
         task_id = str(task_id)
+        if cancel_running and self.process_manager is not None:
+            prepare = getattr(self.process_manager, "prepare_stop", None)
+            if prepare:
+                prepare(task_id, "cancel")
         with self._lock:
             task = self._tasks.get(task_id)
             if task is None:

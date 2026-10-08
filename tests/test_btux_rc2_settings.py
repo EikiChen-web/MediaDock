@@ -115,9 +115,12 @@ def test_task_settings_save_reports_its_own_success_and_failure(backend, qapp, t
         dispose_qml_engine(engine)
 
 
-def test_edit_revision_and_ack_cannot_reuse_old_rows(backend, tmp_path):
+def test_edit_revision_and_ack_cannot_reuse_old_rows(backend, qapp, tmp_path):
+    from test_aria2_http import until
     task = new_task(backend, tmp_path); identity = task["id"]
     backend.openTaskSettings(identity); session = backend.taskSettings
+    backend.setTaskTrackerVisible(identity, session["generation"], True)
+    until(qapp, lambda: bool(backend.taskTrackers.get("rows")))
     tracker = backend.taskTrackers["rows"][0]["id"]
     assert backend.taskTrackerUrl(identity, session["generation"], 0, tracker).endswith("passkey=Exact%2F")
     attempt = BtAttempt(identity, 1, task["raw_options"]["bt"])
@@ -128,10 +131,12 @@ def test_edit_revision_and_ack_cannot_reuse_old_rows(backend, tmp_path):
         bt = deepcopy(backend._queue.get_task(identity)["raw_options"]["bt"])
         bt.update(tracker_status=[{"id": tracker, "state": "old-success", "error_code": 99, "next_allowed": 123}], tracker_status_revision=0)
         backend._queue.update_bt(identity, bt)
+        until(qapp, lambda: backend.taskTrackers.get("revision") == 1)
         assert backend.taskTrackers["applied_revision"] is None
         backend.btController._apply(attempt, "tracker_applied", {"applied": True, "revision": 0})
         assert backend.taskTrackers["applied_revision"] is None
         backend.btController._apply(attempt, "tracker_applied", {"applied": True, "revision": 1})
+        until(qapp, lambda: backend.taskTrackers.get("applied_revision") == 1)
         assert backend.taskTrackers["applied_revision"] == 1
         assert backend.taskTrackers["rows"][0]["state"] == "未知"
         assert backend.taskTrackers["rows"][0]["id"] == tracker
@@ -141,11 +146,14 @@ def test_edit_revision_and_ack_cannot_reuse_old_rows(backend, tmp_path):
 
 
 @pytest.mark.parametrize("private", [True, None])
-def test_private_and_unknown_mutation_paths_fail_closed(backend, tmp_path, private):
+def test_private_and_unknown_mutation_paths_fail_closed(backend, qapp, tmp_path, private):
+    from test_aria2_http import until
     task = new_task(backend, tmp_path, private=private)
     bt = deepcopy(task["raw_options"]["bt"]); bt["private"] = private
     backend._queue.update_bt(task["id"], bt)
     backend.openTaskSettings(task["id"]); session = backend.taskSettings
+    backend.setTaskTrackerVisible(task["id"], session["generation"], True)
+    until(qapp, lambda: bool(backend.taskTrackers.get("rows")))
     tracker = backend.taskTrackers["rows"][0]["id"]
     assert not backend.taskTrackers["editable"]
     assert not backend.taskTrackerUrl(task["id"], session["generation"], 0, tracker)
@@ -214,17 +222,22 @@ def test_settings_and_tracker_fit_resolution_scaling_matrix(backend, qapp, tmp_p
         dispose_qml_engine(engine)
 
 
-def test_source_apply_requires_task_consent_and_never_targets_private(backend, tmp_path):
+def test_source_apply_requires_task_consent_and_never_targets_private(backend, qapp, tmp_path):
+    from test_aria2_http import until
     task = new_task(backend, tmp_path)
     private = new_task(backend, tmp_path, "c", True)
     service = backend.btImports
     service.sources_data = [{"id": "owned-source", "valid": 1, "invalid": 0, "urls": ["http://127.0.0.1:9999/announce"]}]
     backend.openTaskSettings(task["id"]); session = backend.taskSettings
+    backend.setTaskTrackerVisible(task["id"], session["generation"], True)
     assert not backend.applyTaskTrackerSource(task["id"], session["generation"], "owned-source", False)
     assert backend.applyTaskTrackerSource(task["id"], session["generation"], "owned-source", True)
+    until(qapp, lambda: len(backend.taskTrackers.get("rows", [])) == 2)
     assert backend.taskTrackers["rows"][-1]["source"] == "imported"
     backend.openTaskSettings(private["id"]); session = backend.taskSettings
+    backend.setTaskTrackerVisible(private["id"], session["generation"], True)
     assert not backend.applyTaskTrackerSource(private["id"], session["generation"], "owned-source", True)
+    until(qapp, lambda: len(backend.taskTrackers.get("rows", [])) == 1)
     assert len(backend.taskTrackers["rows"]) == 1
 
 

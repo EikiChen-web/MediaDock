@@ -6,7 +6,10 @@ Rectangle {
     id: root
     objectName: "taskDelegate"
     property var backend: null
+    readonly property bool intersectsTaskViewport: !ListView.view ||
+        (y + height > ListView.view.contentY && y < ListView.view.contentY + ListView.view.height)
     Accessible.role: Accessible.Grouping
+    Accessible.ignored: !visible || !intersectsTaskViewport
     Accessible.name: (mediaTitle || title) + " · " + (statusText || status)
     Accessible.description: "task_id=" + taskId + ";queue=" + queueKind + ";registered=" +
                             (backend ? backend.queueContainsTask(queueKind, taskId) : "unknown")

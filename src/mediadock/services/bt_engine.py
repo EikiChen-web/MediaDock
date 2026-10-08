@@ -300,8 +300,14 @@ class BtEngine(QObject):
         if not task or "bt" not in task["raw_options"]:
             return {}
         bt = task["raw_options"]["bt"]
+        return self.project_trackers(task_id, bt, task_id in self.attempts,
+            bool(self.attempts.get(task_id) and self.attempts[task_id].stop.is_set()),
+            self.blocked(), self._switching, self.closed.is_set())
+
+    @staticmethod
+    def project_trackers(task_id, bt, active, stopping, blocked, switching, closed):
+        """Pure projection, also usable by a worker without reading Qt objects."""
         config = configuration(bt)
-        active = self.attempts.get(task_id)
         matched = active and config["applied_revision"] == config["revision"]
         # ACK may arrive before the next status frame. Build row identity and
         # labels from the effective revision, never from an older cached frame.
@@ -314,8 +320,8 @@ class BtEngine(QObject):
         return {"task_id": task_id, "rows": states, "revision": config["revision"],
                 "applied_revision": config["applied_revision"], "private": bool(bt.get("private")),
                 "editable": not bool(bt.get("private")) and (bt.get("private") is False or bool(bt.get("public_tracker_consent")))
-                    and not self.blocked() and not self._switching and not self.closed.is_set(),
-                "can_announce": bool(matched and not active.stop.is_set() and not self.blocked() and not self._switching),
+                    and not blocked and not switching and not closed,
+                "can_announce": bool(matched and not stopping and not blocked and not switching),
                 "application": "运行配置已确认生效" if matched else "已保存；等待运行配置确认" if active else "已保存；开始或恢复时应用"}
 
     @Slot(str, str, str, str, result=bool)
@@ -879,18 +885,31 @@ class BtEngine(QObject):
             except Exception as error:
                 self.toastRequested.emit(str(error))
 
-    def close(self):
-        if self.closed.is_set():
-            return
+    def begin_close(self):
+        existing = getattr(self, "_close_thread", None)
+        if existing is not None and (existing.is_alive() or not self._close_error):
+            return existing
         self.closed.set()
         self._switch_timer.stop()
         self.preview_cancel.set()
         for attempt in self.attempts.values():
             attempt.stop.set()
-        deadline = time.monotonic() + 15
-        for thread in [self.preview_thread, self._switch_thread, self._component_thread, *self._rate_threads, *(a.thread for a in self.attempts.values())]:
-            if thread is not None:
-                thread.join(timeout=max(0, deadline - time.monotonic()))
-        self._discard_reservation(self._reserved)
-        for owner in self._owners:
-            owner.close()
+        threads = [self.preview_thread, self._switch_thread, self._component_thread, *self._rate_threads, *(a.thread for a in self.attempts.values())]
+        self._close_error = ""
+        def cleanup():
+            try:
+                deadline = time.monotonic() + 15
+                for thread in threads:
+                    if thread is not None:
+                        thread.join(timeout=max(0, deadline - time.monotonic()))
+                self._discard_reservation(self._reserved)
+                for owner in self._owners:
+                    owner.close()
+            except Exception as error:
+                self._close_error = type(error).__name__
+        self._close_thread = Thread(target=cleanup, daemon=True, name="bt-shutdown")
+        self._close_thread.start()
+        return self._close_thread
+
+    def close(self):
+        self.begin_close().join(timeout=30)

@@ -28,7 +28,7 @@ Assert-NoLink $Entry
 Assert-Hash $Entry $EntrySHA256
 $config = Get-Content -LiteralPath $Entry -Raw -Encoding UTF8 | ConvertFrom-Json
 $rc = if ($config.PSObject.Properties.Name -contains 'rc') { [string]$config.rc } else { 'RC4' }
-if ($rc -cnotin @('RC4', 'RC5', 'RC6', 'RC7') -or $config.schema -ne 1 -or $config.version -cne '0.3.0-beta2' -or $config.ipc -ne 3) { throw 'Invalid real-task entry' }
+if ($rc -cnotin @('RC4', 'RC5', 'RC6', 'RC7', 'RC8') -or $config.schema -ne 1 -or $config.version -cne '0.3.0-beta2' -or $config.ipc -ne 3) { throw 'Invalid real-task entry' }
 Assert-Hash $PSCommandPath $config.script_sha256
 Assert-NoLink $config.binding
 Assert-Hash $config.binding $config.binding_sha256

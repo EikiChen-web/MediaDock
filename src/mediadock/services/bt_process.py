@@ -271,7 +271,7 @@ class BtProcess:
             self._close()
 
     def _close(self):
-        if self.closed:
+        if getattr(self, "_cleanup_complete", False):
             return
         try:
             if self.process is not None and self.process.poll() is None:
@@ -297,3 +297,4 @@ class BtProcess:
                 self._record_exit()
                 for pipe in (self.process.stdin, self.process.stdout, self.process.stderr):
                     pipe.close()
+            self._cleanup_complete = True

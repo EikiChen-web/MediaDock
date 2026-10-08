@@ -6,7 +6,7 @@ from copy import deepcopy
 import hashlib
 from pathlib import Path
 import re
-from threading import Event
+from threading import Event, Thread
 import time
 from uuid import uuid4
 
@@ -652,13 +652,25 @@ class BtImportService(QObject):
         self._source_preview = None
         self.stateChanged.emit()
 
-    def close(self):
-        if self.closed:
-            return
+    def begin_close(self):
+        existing = getattr(self, "_close_thread", None)
+        if existing is not None and (existing.is_alive() or not self._close_error):
+            return existing
         self.closed = True
         self.lifetime.set()
         self.timer.stop()
         self.input_timer.stop()
         self.cancelBatch()
         self.cancelSources()
-        self.pool.shutdown(wait=True, cancel_futures=True)
+        self._close_error = ""
+        def cleanup():
+            try:
+                self.pool.shutdown(wait=True, cancel_futures=True)
+            except Exception as error:
+                self._close_error = type(error).__name__
+        self._close_thread = Thread(target=cleanup, daemon=True, name="bt-import-shutdown")
+        self._close_thread.start()
+        return self._close_thread
+
+    def close(self):
+        self.begin_close().join()

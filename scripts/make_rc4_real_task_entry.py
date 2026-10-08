@@ -16,7 +16,7 @@ def digest(path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--id', required=True)
-    parser.add_argument('--rc', choices=['RC4', 'RC5', 'RC6', 'RC7'], default='RC4')
+    parser.add_argument('--rc', choices=['RC4', 'RC5', 'RC6', 'RC7', 'RC8'], default='RC4')
     parser.add_argument('--binding', required=True)
     parser.add_argument('--binding-sha256', required=True)
     parser.add_argument('--kind', choices=['delivery', 'automation'], default='delivery')

@@ -46,6 +46,9 @@ class DownloadEngineRouter:
         else:
             self.video.stop_task(task_id)
 
+    def resume_after_stop(self, task_id, mode, start=True):
+        return self.files.resume_after_stop(task_id, mode, start) if self.files.is_running(task_id) else False
+
     def is_running(self, task_id):
         return self.video.is_running(task_id) or self.files.is_running(task_id) or bool(self.bt and self.bt.is_running(task_id))
 

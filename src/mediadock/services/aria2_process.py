@@ -23,7 +23,7 @@ class RpcError(FileTransferError):
     def __init__(self, *, rejected=False, method="", code=None, gid_missing=False):
         code = code or ("rpc_jsonrpc_error" if rejected else "unknown_rpc_error")
         message = "引擎不可用：文件引擎已停止，请重新打开应用后继续" if code.startswith("engine_") else "RPC 失败：本机引擎未响应或拒绝请求"
-        super().__init__(code, message)
+        super().__init__(code, message, code=code)
         self.rejected = rejected
         self.method = method
         self.gid_missing = gid_missing
@@ -118,10 +118,11 @@ class Aria2Process:
                     continue
             self.diagnostics.record("health_check", healthy=healthy, process_alive=self.process.poll() is None)
             if not healthy and not self.closed:
-                code = "engine_process_exited" if self.process.poll() is not None else "engine_control_unavailable"
-                self._engine_failed(code)
-                if self.process.poll() is None:
-                    self._terminate()
+                if self.process.poll() is not None:
+                    self._engine_failed("engine_process_exited")
+                # A control timeout is not evidence that the shared daemon's
+                # writers stopped. Keep it alive, with slots/files reserved;
+                # a later same-GID query can converge without restarting it.
             if self.process.poll() is not None:
                 self._observe_exit()
             future.set_result(healthy)
@@ -152,7 +153,7 @@ class Aria2Process:
                 self._health_future = Future()
                 self._health_requested.set()
             future = self._health_future
-        # Only the owner supervisor decides whether a shared shutdown is needed.
+        # This only observes the control plane; application shutdown owns exit.
         try:
             return future.result(timeout=4)
         except TimeoutError:
@@ -203,15 +204,19 @@ class Aria2Process:
             self.check_health()
             return True
         try:
-            state = self.status(gid)["status"]
-            if state not in {"active", "waiting"}:
+            def inactive(value):
+                return isinstance(value, dict) and value.get("gid") == gid and value.get("status") in {"paused", "complete", "error", "removed"}
+            value = self.status(gid)
+            if inactive(value):
                 return True
+            if not isinstance(value, dict) or value.get("gid") != gid or value.get("status") not in {"active", "waiting"}:
+                return False
             try:
                 self.task_rpc("forcePause", gid)
             except RpcError:
                 pass  # Completion or a lost pause reply is resolved by status.
             for _ in range(3):
-                if self.status(gid)["status"] not in {"active", "waiting"}:
+                if inactive(self.status(gid)):
                     return True
                 time.sleep(.1)
         except RpcError as exc:
@@ -382,7 +387,11 @@ class Aria2Process:
             process_alive=self.process is not None and self.process.poll() is None)
 
     def status(self, gid):
-        return self.task_rpc("tellStatus", gid, ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "errorCode", "errorMessage"])
+        value = self.task_rpc("tellStatus", gid, ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "errorCode", "errorMessage"])
+        if (not isinstance(value, dict) or value.get("gid") != gid
+                or value.get("status") not in {"active", "waiting", "paused", "complete", "error", "removed"}):
+            raise RpcError(code="rpc_json_invalid", method="tellStatus")
+        return value
 
     def add_once(self, gid, url, options):
         try:
@@ -409,7 +418,7 @@ class Aria2Process:
 
     def close(self):
         with self.mutex:
-            if self.closed:
+            if getattr(self, "_cleanup_complete", False):
                 return
             self.closed = True
             if self.process is not None and self.process.poll() is None:
@@ -431,3 +440,4 @@ class Aria2Process:
                 self.job.close()
         if self._supervisor is not None:
             self._supervisor.join(timeout=2)
+        self._cleanup_complete = True

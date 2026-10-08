@@ -9,6 +9,9 @@ ListView {
     required property string workspaceKind
     property string selectedTaskId: backend.workspaceSelection(workspaceKind)
     objectName: workspaceKind + "TaskList"
+    Accessible.role: Accessible.Grouping
+    Accessible.name: "任务队列 · " + workspaceKind
+    Accessible.id: objectName
     clip: true
     spacing: 9
     boundsBehavior: Flickable.StopAtBounds

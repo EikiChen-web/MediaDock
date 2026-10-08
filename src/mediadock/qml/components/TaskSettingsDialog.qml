@@ -67,7 +67,7 @@ Dialog {
                 PrimaryButton { theme: root.theme; text: "查看全局 BT 限速"; onClicked: root.backend.openSettings("bt") }
                 Item { Layout.fillHeight: true }
             }
-            BtTrackersPanel { id: trackerPanel; theme: root.theme; backend: root.backend; taskId: root.taskId; generation: root.generation; Layout.fillWidth: true; Layout.fillHeight: true }
+            BtTrackersPanel { id: trackerPanel; theme: root.theme; backend: root.backend; taskId: root.taskId; generation: root.generation; active: root.visible && tabs.currentIndex === 2; Layout.fillWidth: true; Layout.fillHeight: true }
             ScrollView {
                 id: btScroll; clip: true; contentWidth: availableWidth
                 ColumnLayout {

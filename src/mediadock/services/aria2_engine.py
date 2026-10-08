@@ -51,6 +51,9 @@ class Attempt:
     thread: Thread | None = None
     uncertain: bool = False
     epoch: int = 0
+    restart_intent: tuple | None = None
+    reconciling: bool = False
+    stop_requested: bool = False
 
 
 class Aria2Engine(QObject):
@@ -156,14 +159,33 @@ class Aria2Engine(QObject):
         return True
 
     def prepare_stop(self, task_id, mode):
-        # Pause and cancel both preserve the task's private part/control files.
-        pass
+        attempt = self.attempts.get(task_id)
+        if attempt:
+            attempt.restart_intent = None
+            attempt.stop_requested = True
+
+    def resume_after_stop(self, task_id, mode, start=True):
+        attempt = self.attempts.get(task_id)
+        if attempt is None or self.closed or mode not in {"resume", "retry"}:
+            return False
+        task = self.queue.get_task(task_id)
+        if not task or task["status"] not in {"paused", "failed", "waiting_network", "cancelled"}:
+            return False
+        if attempt.restart_intent and attempt.reconciling:
+            return True
+        attempt.restart_intent = (mode, bool(start), attempt.generation, attempt.epoch,
+                                  attempt.session, attempt.transfer["gid"])
+        self.stop_task(task_id)
+        if attempt.reconciling:
+            self.queue.hold_file_stop(task_id, confirming=True)
+        return True
 
     def stop_task(self, task_id):
         attempt = self.attempts.get(task_id)
         if attempt:
             attempt.stopped.set()
-            if attempt.uncertain:
+            if attempt.uncertain and not attempt.reconciling:
+                attempt.reconciling = True
                 attempt.uncertain = False
                 attempt.thread = Thread(target=self._reconcile_stop, args=(attempt,), daemon=True, name="aria2-stop-reconcile")
                 attempt.thread.start()
@@ -187,7 +209,14 @@ class Aria2Engine(QObject):
                 Thread(target=self.owner.close, daemon=True, name="aria2-destroyed-owner").start()
 
     def _reconcile_stop(self, attempt):
-        confirmed = self.owner.confirm_stopped(attempt.transfer["gid"])
+        try:
+            confirmed = self.owner.confirm_stopped(attempt.transfer["gid"])
+        except Exception:
+            confirmed = False
+        self.owner.diagnostics.record("stop_reconcile", task_id=attempt.task_id,
+            gid_sha256=hashlib.sha256(attempt.transfer["gid"].encode()).hexdigest(),
+            generation=attempt.generation, epoch=attempt.epoch, confirmed=bool(confirmed),
+            process_alive=self.owner.process is not None and self.owner.process.poll() is None)
         self._emit(attempt, "stopped" if confirmed else "uncertain")
 
     def _run(self, attempt):
@@ -222,7 +251,9 @@ class Aria2Engine(QObject):
                     if attempt.stopped.wait(max(count+1, exc.retry_after)) or self.closed:
                         break
         except FileTransferError as exc:
-            self._emit(attempt, "error_pending", (exc.category, str(exc)))
+            code = exc.code if isinstance(exc, RpcError) else exc.category
+            attempt.transfer["last_failure"] = {"category": exc.category, "code": exc.code}
+            self._emit(attempt, "error_pending", (code, str(exc)))
         except (OSError, ValueError, KeyError, TypeError):
             self._emit(attempt, "error_pending", ("disk", "文件任务错误：无法读取或保存工作数据"))
         finally:
@@ -380,13 +411,25 @@ class Aria2Engine(QObject):
                 if current_state in {"paused", "removed"}:
                     return
         finally:
-            confirmed = not registered or self.owner.confirm_stopped(gid)
+            # Any malformed/failed control reply is uncertainty, never an ACK.
+            # Assign before relay cleanup so a cleanup exception cannot release
+            # an unconfirmed writer in the outer finally block.
+            confirmed = not registered
+            if registered:
+                try:
+                    confirmed = self.owner.confirm_stopped(gid)
+                except Exception:
+                    confirmed = False
+            attempt.uncertain = not confirmed
+            self.owner.diagnostics.record("stop_confirmation", task_id=attempt.task_id,
+                gid_sha256=hashlib.sha256(gid.encode()).hexdigest(), generation=attempt.generation,
+                epoch=attempt.epoch, confirmed=bool(confirmed), registered=registered,
+                process_alive=self.owner.process is not None and self.owner.process.poll() is None)
             relay_stopped.set()
             if relay_url and self.owner.relay:
                 self.owner.relay.unregister(relay_url)
             # Retain the slot and attempt until inactivity is confirmed. Only the
-            # shared process owner may decide to terminate an unhealthy daemon.
-            attempt.uncertain = not confirmed
+            # application shutdown owns the shared daemon's exit.
 
     @Slot(object, str, object)
     def _apply(self, attempt, kind, payload):
@@ -399,6 +442,7 @@ class Aria2Engine(QObject):
         task_id = attempt.task_id
         task = self.queue.get_task(task_id)
         if kind == "uncertain":
+            attempt.reconciling = False
             # Owner death can be delivered before this older worker event.
             # A dead process has no writer left; do not park its slot forever.
             if self.owner.process is not None and self.owner.process.poll() is not None:
@@ -444,7 +488,22 @@ class Aria2Engine(QObject):
         if failure:
             self.queue.fail(task_id, code=failure, message="引擎不可用：文件引擎已停止，请重新打开应用后继续")
             return
+        intent = attempt.restart_intent
+        if (intent and intent[2:] == (attempt.generation, attempt.epoch, attempt.session, attempt.transfer["gid"])
+                and task["status"] in {"paused", "failed", "waiting_network", "cancelled"}
+                and not self.queue.scheduling_blocked):
+            # The old attempt has positively stopped and is already removed.
+            # Queue alone releases/adopts the slot and admits the next writer.
+            self.queue.process_stopped(task_id, schedule=False)
+            if task["status"] == "cancelled" and intent[0] == "resume":
+                return
+            getattr(self.queue, intent[0])(task_id, start=intent[1])
+            return
         if attempt.stopped.is_set():
+            error = getattr(attempt, "error", None)
+            if error and not attempt.stop_requested:
+                self.queue.fail(task_id, code=error[0], message=error[1])
+                return
             if task.get("error_code") == "rpc_stop_uncertain" and task["status"] == "paused":
                 self.queue.pause(task_id, schedule=False)
             self.queue.process_stopped(task_id)
@@ -468,16 +527,30 @@ class Aria2Engine(QObject):
         error = getattr(attempt, "error", ("engine", "引擎传输已停止，未报告完成"))
         self.queue.fail(task_id, message=error[1], code=error[0])
 
-    def close(self):
+    def begin_close(self):
+        existing = getattr(self, "_close_thread", None)
+        if existing is not None and (existing.is_alive() or not self._close_error):
+            return existing
         self.closed = True
         for attempt in self.attempts.values():
+            attempt.restart_intent = None
             attempt.stopped.set()
-        # Shutdown is bounded and delegated; no HTTP/RPC is issued on the UI thread.
-        shutdown = Thread(target=self.owner.close, daemon=True, name="aria2-shutdown")
-        shutdown.start()
-        shutdown.join(timeout=5)
-        for attempt in self.attempts.values():
-            attempt.thread.join(timeout=.1)
+        attempts = list(self.attempts.values())
+        self._close_error = ""
+        def cleanup():
+            try:
+                self.owner.close()
+                for attempt in attempts:
+                    if attempt.thread:
+                        attempt.thread.join(timeout=.1)
+                for thread in self._rate_threads:
+                    thread.join(timeout=.2)
+            except Exception as error:
+                self._close_error = type(error).__name__
+        self._close_thread = Thread(target=cleanup, daemon=True, name="aria2-shutdown")
+        self._close_thread.start()
+        return self._close_thread
+
+    def close(self):
+        self.begin_close().join(timeout=5)
         self.attempts.clear()
-        for thread in self._rate_threads:
-            thread.join(timeout=.2)
