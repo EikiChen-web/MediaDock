@@ -47,7 +47,7 @@ def test_raw_projection_rejects_ambiguous_truncated_or_deep_bencode(blob):
     with pytest.raises(BtMetainfoError): runtime_metainfo(blob)
 
 
-@pytest.mark.parametrize('code', ['invalid_metainfo', 'unsupported_metainfo', 'native_host_failure', 'untrusted'])
+@pytest.mark.parametrize('code', ['invalid_metainfo', 'unsupported_metainfo', 'invalid_tracker', 'unsupported_tracker', 'profile_tracker_unavailable', 'native_host_failure', 'untrusted'])
 def test_host_error_envelope_classification_and_retry(tmp_path, code):
     owner = BtProcess([], tmp_path)
     owner.start = lambda: None
@@ -68,7 +68,7 @@ def test_host_error_envelope_classification_and_retry(tmp_path, code):
     assert owner.request('preview') == {'files': []}
 
 
-@pytest.mark.parametrize('code', ['invalid_metainfo', 'unsupported_metainfo', 'native_host_failure'])
+@pytest.mark.parametrize('code', ['invalid_metainfo', 'unsupported_metainfo', 'invalid_tracker', 'unsupported_tracker', 'profile_tracker_unavailable', 'native_host_failure'])
 def test_preview_failure_reaches_ui_and_retry_never_creates_task(tmp_path, monkeypatch, backend, qapp, code):
     from test_aria2_http import until
     engine, calls = backend.btController, []

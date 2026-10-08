@@ -627,7 +627,7 @@ class BtEngine(QObject):
                     assert_unique(value["value"]["hashes"], self.queue.tasks)
                     self.preview = value["value"]
                     self.files.reset(self.preview["files"])
-                    self._message = self.preview["name"]
+                    self._message = self.preview["name"] + ("；" + self.preview["tracker_warning"] if self.preview.get("tracker_warning") else "")
                 except Exception as error:
                     self._message = str(error)
             self.stateChanged.emit()

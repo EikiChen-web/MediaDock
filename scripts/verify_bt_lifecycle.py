@@ -11,6 +11,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from mediadock.core.bt_transfer import make_bt_task
+from mediadock.core.bt_trackers import edit as edit_trackers
 from mediadock.services.bt_process import BtProcess
 from verify_bt_dependency import Child
 from verify_bt_prototype import wait
@@ -25,6 +26,7 @@ def main():
     parser.add_argument("--id", required=True)
     parser.add_argument("--host")
     parser.add_argument("--nodes", action="store_true")
+    parser.add_argument("--trackers", action="store_true", help="Owned mixed Tracker fixture and deletion/recovery ACK")
     args = parser.parse_args()
     if not args.id.isalnum():
         raise ValueError("Alphanumeric ID required")
@@ -69,6 +71,9 @@ def main():
         fixture_torrent.write_bytes(lt.bencode(metainfo))
         if args.nodes:
             metainfo[b'nodes'] = [[b'198.51.100.7', 6881], [b'node.example.invalid', 6882]]
+        if args.trackers:
+            metainfo[b'announce-list'] = [[b'http://127.0.0.1:1/owned?passkey=Exact%2F'],
+                [b'wss://unsupported.example/a'], [b'udp://external.example:80/a'], [b'malformed']]
         torrent = folder / "fixture.torrent"
         torrent.write_bytes(lt.bencode(metainfo))
         child = Child(fixture_command + ["--root", str(seed), "--torrent", str(fixture_torrent), "--seed"], folder, env)
@@ -94,7 +99,7 @@ def main():
             owner.add_converged("add", task["id"], 1, {"network": "loopback", "bt": bt})
             complete, _ = wait(owner, task["id"], 1, lambda s: s["complete"])
             assert complete["full_seed"]
-            info = lt.torrent_info(str(torrent))
+            info = lt.torrent_info(str(folder / 'seed.torrent'))
             # Every known alias must reject without taking the active handle.
             magnets = [lt.make_magnet_uri(info)]
             if info.info_hashes().has_v1():
@@ -104,11 +109,21 @@ def main():
             for i, magnet in enumerate(magnets):
                 try:
                     owner.request("preview", "def" + str(i), 1, {"network": "loopback", "magnet": magnet})
-                except RuntimeError:
-                    pass
+                except RuntimeError as error:
+                    assert "内容已存在" in str(error), "Alias rejected before duplicate identity check"
                 else:
                     raise AssertionError("Duplicate accepted")
                 assert owner.request("status", task["id"], 1)["complete"]
+            if args.trackers:
+                original = deepcopy(bt['trackers']['original'])
+                bt['trackers'] = edit_trackers(bt, 'delete', identity=original[0]['id'])
+                ack = owner.request('trackers', task['id'], 1, {'config': bt['trackers']})
+                assert ack['applied'] and ack['revision'] == 1
+                state = owner.request('status', task['id'], 1)
+                assert state['tracker_config']['original'] == original
+                assert state['tracker_revision'] == 1
+                assert not any(row['state'] in ('通告中', '已收到响应') for row in state['trackers'])
+                checks.append({'tracker_delete_ack': case, 'revision': 1, 'original_count': len(original)})
             receipt = owner.stop_converged(task["id"], 1)
             assert receipt["resume_saved"]
             sums = {name: digest(Path(bt["root"]) / name) for name in content}
@@ -134,6 +149,9 @@ def main():
             assert lt.read_resume_data(resume.read_bytes()).dht_nodes == []
             owner.add_converged("add", task["id"], 2, {"network": "loopback", "bt": bt})
             repaired, samples = wait(owner, task["id"], 2, lambda s: s["complete"])
+            if args.trackers:
+                assert repaired['tracker_config']['effective'] == bt['trackers']['effective']
+                assert repaired['tracker_revision'] == 1
             assert repaired["payload"] >= 16384
             assert digest(target) == sums["tree/a.bin"]
             assert not (folder / "escape").exists()
@@ -165,7 +183,10 @@ def main():
             owner.close()
             owner = owner_at(folder)
             owner.add_converged("add", task["id"], 5, {"network": "loopback", "bt": bt})
-            wait(owner, task["id"], 5, lambda s: s["complete"])
+            restarted, _ = wait(owner, task["id"], 5, lambda s: s["complete"])
+            if args.trackers:
+                assert restarted['tracker_config']['effective'] == bt['trackers']['effective']
+                checks.append({'tracker_delete_survives_host_restart': True, 'revision': restarted['tracker_revision']})
             assert owner.stop_converged(task["id"], 5)["resume_saved"]
             checks.append({"forced_host_recovery": True, "sha256": digest(target)})
 

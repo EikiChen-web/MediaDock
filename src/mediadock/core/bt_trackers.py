@@ -8,7 +8,7 @@ import re
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
-from .bt_errors import BtInputError
+from .bt_errors import BtInputError, BtInvalidTracker, BtUnsupportedTracker
 from .bt_network import validate_profile
 
 MAX_TRACKERS = 200
@@ -18,14 +18,19 @@ MAX_SOURCE_ENTRIES = 500
 def normalize_url(value):
     if (not isinstance(value, str) or not value or len(value) > 8192
             or any(ord(c) <= 32 or ord(c) == 127 for c in value)):
-        raise BtInputError("Tracker 地址无效")
+        raise BtInvalidTracker("Tracker 地址无效")
     try:
+        value.encode("utf-8", "strict")
         parsed = urlsplit(value)
         host, port = parsed.hostname, parsed.port
-        if (parsed.scheme.lower() not in {"http", "https", "udp"} or not host
-                or parsed.username is not None or parsed.password is not None
-                or parsed.fragment or ":" in host or (port is not None and not 0 < port < 65536)):
+        if not parsed.scheme or not host or parsed.fragment or (port is not None and not 0 < port < 65536):
             raise ValueError()
+        if parsed.scheme.lower() not in {"http", "https", "udp"}:
+            raise BtUnsupportedTracker("本版不支持此 Tracker 协议")
+        if parsed.username is not None or parsed.password is not None:
+            raise BtUnsupportedTracker("本版不支持 Tracker URL 用户名/密码认证")
+        if ":" in host:
+            raise BtUnsupportedTracker("本版 BT 尚未开放 IPv6 Tracker")
         host = host.encode("idna").decode("ascii").lower()
         if not re.fullmatch(r"[a-z0-9.-]+", host) or host.startswith(".") or ".." in host:
             raise ValueError()
@@ -34,24 +39,38 @@ def normalize_url(value):
         # Preserve the path, query and percent encoding exactly. Even a slash can
         # participate in a tracker signature, so do not insert a default path.
         return urlunsplit((scheme, authority, parsed.path, parsed.query, ""))
+    except BtUnsupportedTracker:
+        raise
     except (ValueError, UnicodeError):
-        raise BtInputError("Tracker 地址无效或协议/认证不受支持") from None
+        raise BtInvalidTracker("Tracker 地址格式无效") from None
 
 
 def safe_label(value):
-    parsed = urlsplit(normalize_url(value))
+    try:
+        parsed = urlsplit(normalize_url(value))
+    except BtInputError:
+        return "原始 Tracker（地址已隐藏）"
     return parsed.scheme + "://" + parsed.netloc + "/[路径及查询已隐藏]"
 
 
 def available(value, profile):
+    return classification(value, profile) == "supported_tracker"
+
+
+def classification(value, profile):
     p = validate_profile(profile)
-    parsed = urlsplit(normalize_url(value))
+    try:
+        parsed = urlsplit(normalize_url(value))
+    except (BtInvalidTracker, BtUnsupportedTracker) as error:
+        return error.code
     if p["mode"] == "loopback" and parsed.hostname != "127.0.0.1":
-        return False
-    return parsed.scheme != "udp" or p["udp_tracker"]
+        return "profile_tracker_unavailable"
+    if parsed.scheme == "udp" and not p["udp_tracker"]:
+        return "profile_tracker_unavailable"
+    return "supported_tracker"
 
 
-def rows(values, source="original", *, limit=MAX_TRACKERS):
+def rows(values, source="original", *, limit=MAX_TRACKERS, retain_original=False):
     if not isinstance(values, list) or len(values) > MAX_SOURCE_ENTRIES + MAX_TRACKERS:
         raise BtInputError("Tracker 列表超限")
     result, seen, identities = [], set(), set()
@@ -59,16 +78,26 @@ def rows(values, source="original", *, limit=MAX_TRACKERS):
         item = {"url": item} if isinstance(item, str) else deepcopy(item)
         if not isinstance(item, dict):
             raise BtInputError("Tracker 数据无效")
-        url = normalize_url(item.get("url"))
         tier = item.get("tier", 0)
         identity = item.get("id") or uuid4().hex
         origin = item.get("source", source)
         if (type(tier) is not int or not 0 <= tier <= 255 or origin not in {"original", "manual", "imported"}
                 or not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{32}", identity) or identity in identities):
             raise BtInputError("Tracker 分组或身份无效")
-        if url in seen:
+        url = item.get("url")
+        retained = retain_original and origin == "original"
+        if retained:
+            if not isinstance(url, str) or len(url) > 8192:
+                raise BtInputError("原始 Tracker 条目类型无效或长度超限")
+            try:
+                key = normalize_url(url)
+            except BtInputError:
+                key = url
+        else:
+            url = key = normalize_url(url)
+        if key in seen and not retained:
             continue
-        seen.add(url)
+        seen.add(key)
         identities.add(identity)
         result.append({"id": identity, "url": url, "tier": tier, "source": origin})
         if len(result) > limit:
@@ -77,7 +106,7 @@ def rows(values, source="original", *, limit=MAX_TRACKERS):
 
 
 def initial(values):
-    original = rows(values)
+    original = rows(values, retain_original=True)
     return {"schema": 1, "original": original, "effective": deepcopy(original),
             "revision": 0, "applied_revision": None}
 
@@ -90,8 +119,8 @@ def configuration(bt, original=None):
             or type(value.get("revision")) is not int or value["revision"] < 0):
         raise BtInputError("Tracker 配置版本无效")
     result = deepcopy(value)
-    result["original"] = rows(value["original"])
-    result["effective"] = rows(value["effective"])
+    result["original"] = rows(value["original"], retain_original=True)
+    result["effective"] = rows(value["effective"], retain_original=True)
     return result
 
 
@@ -120,7 +149,7 @@ def edit(bt, action, *, identity="", url="", text="", source="manual"):
         effective.extend({"url": value, "tier": tier, "source": source} for value in additions["urls"])
     else:
         raise BtInputError("Tracker 操作无效")
-    config["effective"] = rows(effective)
+    config["effective"] = rows(effective, retain_original=True)
     config["revision"] += 1
     config["applied_revision"] = None
     return config
@@ -153,14 +182,41 @@ def parse_list(text, profile):
 
 
 def native_rows(config, profile):
-    return [{"url": row["url"], "tier": row["tier"]} for row in config["effective"] if available(row["url"], profile)]
+    result, seen = [], set()
+    for row in config["effective"]:
+        if not available(row["url"], profile):
+            continue
+        url = normalize_url(row["url"])
+        if url not in seen:
+            result.append({"url": url, "tier": row["tier"]})
+            seen.add(url)
+    return result
+
+
+def preview_diagnostics(config, profile, private):
+    counts = dict.fromkeys(("supported_tracker", "invalid_tracker", "unsupported_tracker", "profile_tracker_unavailable"), 0)
+    for row in config["effective"]:
+        counts[classification(row["url"], profile)] += 1
+    warning = ""
+    if sum(counts.values()) != counts["supported_tracker"]:
+        warning = ("Tracker 可用 %d；格式无效 %d；协议/认证不支持 %d；当前模式不可用 %d。原始列表保留，不可用项不会连接。" % tuple(counts.values()))
+    if not counts["supported_tracker"]:
+        warning += ("Private torrent 没有可用的授权 Tracker；不会使用公共 Tracker 或 DHT。" if private else
+                    "没有可用 Tracker；能否发现 peers 取决于已明确启用的 DHT 和当前 profile，不保证下载可用。")
+    return {"tracker_diagnostics": counts, "tracker_warning": warning}
 
 
 def status_rows(config, native, profile):
-    by_url = {normalize_url(item["url"]): item for item in native}
+    by_url = {}
+    for item in native:
+        try:
+            by_url[normalize_url(item["url"])] = item
+        except BtInputError:
+            continue
     result = []
     for row in config["effective"]:
-        item = by_url.get(row["url"], {})
+        category = classification(row["url"], profile)
+        item = by_url.get(normalize_url(row["url"]), {}) if category == "supported_tracker" else {}
         infos = [info for endpoint in item.get("endpoints", []) for info in endpoint.get("info_hashes", [])]
         if not infos and "last_error" in item:
             infos = [item]
@@ -171,9 +227,12 @@ def status_rows(config, native, profile):
             return value if type(value) in {int, float} and math.isfinite(value) and value > 0 else None
         next_times = [timestamp(info.get("min_announce")) for info in infos]
         next_times = [value for value in next_times if value is not None]
-        state = ("当前模式不可用" if not available(row["url"], profile) else "通告中" if any(info.get("updating") for info in infos)
+        state = ({"invalid_tracker": "地址格式无效", "unsupported_tracker": "协议/认证不支持",
+                  "profile_tracker_unavailable": "当前模式不可用"}.get(category) or ("通告中" if any(info.get("updating") for info in infos)
                  else "重试中" if any(errors) else "已收到响应" if item.get("verified") else "未知")
+                 )
         result.append({"id": row["id"], "label": safe_label(row["url"]), "tier": row["tier"],
                        "source": row["source"], "state": state, "error_code": next((n for n in errors if n), None),
+                       "unavailable_code": "" if category == "supported_tracker" else category,
                        "next_allowed": max(next_times) if next_times else None})
     return result

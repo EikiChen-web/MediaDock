@@ -12,7 +12,7 @@ import pytest
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows product entry')
 @pytest.mark.parametrize('exit_code, expected_code', [(0, 0), (17, 1)])
-@pytest.mark.parametrize('rc', ['RC4', 'RC5'])
+@pytest.mark.parametrize('rc', ['RC4', 'RC5', 'RC6'])
 def test_generated_entry_isolates_ps5_modules_and_preserves_exit(tmp_path, monkeypatch, exit_code, expected_code, rc):
     source = Path(__file__).resolve().parents[1] / 'scripts/make_rc4_real_task_entry.py'
     spec = importlib.util.spec_from_file_location('rc4_entry_test', source)

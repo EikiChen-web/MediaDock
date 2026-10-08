@@ -153,14 +153,19 @@ def test_unknown_udp_magnet_http_supplement_participates_before_socks_policy_rej
     import hashlib
     from mediadock.core.bt_transfer import make_bt_task
     (tmp_path / "metadata").mkdir()
-    blob = b"owned-metainfo"; key = hashlib.sha256(blob).hexdigest()
+    from test_bt_metainfo_rc5 import encode
+    tiers = [[] for _ in range(max(row["tier"] for row in config["original"]) + 1)]
+    for row in config["original"]:
+        tiers[row["tier"]].append(row["url"].encode())
+    blob = encode({b"announce-list": tiers})
+    key = hashlib.sha256(blob).hexdigest()
     (tmp_path / "metadata" / (key+".torrent")).write_bytes(blob)
     meta = {"name": "owned", "hashes": {"v1": "a"*40}, "private": False, "profile": p,
             "metadata_key": key, "trackers": [{"url": r["url"], "tier": r["tier"]} for r in config["original"]],
             "tracker_config": config, "files": [{"index": 0, "path": "owned.bin", "size": 1, "pad": False, "symlink": False}]}
     info = SimpleNamespace(trackers=lambda: [SimpleNamespace(url=r["url"], tier=r["tier"]) for r in config["original"]], priv=lambda: False,
                            nodes=lambda: [])
-    host.load_info = lambda _: info; host.describe = lambda _: meta
+    host.load_info = lambda _: info; host.describe = lambda _, source_trackers=None: {**meta, **({"trackers": source_trackers} if source_trackers is not None else {})}
     host.identity = lambda _: meta["hashes"]
     host.resume_path = lambda _: tmp_path / "missing.resume"
     host.lt.add_torrent_params = lambda: SimpleNamespace(flags=0)
@@ -199,7 +204,7 @@ def test_private_metadata_alert_converges_without_another_status_request(tmp_pat
     host.lt = SimpleNamespace(**{name: Other for name in names}, metadata_received_alert=Metadata,
                               add_torrent_params=lambda: SimpleNamespace())
     host.load_info = lambda _: info
-    host.describe = lambda _: {"private": True, "trackers": [{"url": row["url"], "tier": row["tier"]} for row in config["original"]],
+    host.describe = lambda _, source_trackers=None: {"private": True, "trackers": [{"url": row["url"], "tier": row["tier"]} for row in config["original"]],
                                "hashes": {"v1": "a"*40}, "files": []}
     entry = {"handle": handle, "preview": True, "tracker_config": config, "original_blob": b"owned-torrent",
              "discovery_started": time.monotonic(), "discovery": {}, "peers": []}

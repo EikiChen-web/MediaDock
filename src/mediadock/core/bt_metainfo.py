@@ -8,6 +8,32 @@ from .bt_transfer import MAX_METADATA
 MAX_NODES = 256
 
 
+def original_trackers(blob):
+    """Preserve raw BEP 12 ordering/tiers, including unusable URLs.
+
+    announce-list takes precedence over announce, as in the native loader.
+    Original bytes remain the authority for both fields. Surrogate escaping
+    retains non-UTF8 URL bytes reversibly; URL validation excludes them at use.
+    """
+    value, _, _ = runtime_metainfo(blob)
+    tiers = value.get(b"announce-list")
+    if tiers is None:
+        tiers = [[value[b"announce"]]] if b"announce" in value else []
+    if not isinstance(tiers, list) or len(tiers) > 256:
+        raise BtMetainfoError("metainfo Tracker tiers 类型无效或超限")
+    result = []
+    for tier, urls in enumerate(tiers):
+        if not isinstance(urls, list):
+            raise BtMetainfoError("metainfo Tracker tier 必须是列表")
+        for url in urls:
+            if not isinstance(url, bytes) or len(url) > 8192:
+                raise BtMetainfoError("metainfo Tracker 条目类型无效或长度超限")
+            result.append({"url": url.decode("utf-8", "surrogateescape"), "tier": tier})
+            if len(result) > 200:
+                raise BtMetainfoError("metainfo Tracker 条目超限（最多 200）")
+    return result
+
+
 def runtime_metainfo(blob):
     """Shared bounded decoder; copy raw top-level spans, omitting only nodes.
 

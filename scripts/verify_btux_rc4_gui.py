@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import sys
 from threading import Thread
 import time
@@ -31,7 +32,8 @@ def encode(value):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--id', required=True)
-    parser.add_argument('--rc', choices=['RC4', 'RC5'], default='RC4')
+    parser.add_argument('--rc', choices=['RC4', 'RC5', 'RC6'], default='RC4')
+    parser.add_argument('--original-input', help='SHA-bound original torrent; preview only under default Loopback')
     parser.add_argument('--entry')
     parser.add_argument('--entry-sha256')
     parser.add_argument('--source-host')
@@ -58,6 +60,8 @@ def main():
     checks, receipts, cleanups, identities = [], [], [], []
     result = {'status': 'RUNNING', 'lane': lane, 'NETWORK_FIELD_VALIDATION': 'PARTIAL', 'data_root': str(data)}
     counter = 0
+    snapshot_retries = []
+    result['ui_snapshot_retries'] = snapshot_retries
     process = job = output = None
     server = None; thread = None
     def save():
@@ -92,7 +96,16 @@ def main():
         row = until(settings_window if settings else main_window, lambda value: value is not None)
         counter += 1
         return ui(job, row[0], row[1], work, request, 'action%03d' % counter)
-    def snapshot(): return action({'action': 'snapshot'})
+    def snapshot():
+        for retry in range(3):
+            try:
+                return action({'action': 'snapshot'})
+            except subprocess.CalledProcessError as error:
+                stderr = (work / ('action%03d.stderr' % counter)).read_text(encoding='utf-8')
+                if retry == 2 or error.returncode != 1 or 'ElementNotAvailableException' not in stderr:
+                    raise
+                snapshot_retries.append({'action': counter, 'reason': 'ElementNotAvailableException', 'read_only': True})
+                time.sleep(.15)
     def enabled(snapshot, name): return any(node['id'].endswith('.' + name) and node['enabled'] for node in snapshot['nodes'])
     def launch():
         nonlocal process, job, output
@@ -148,7 +161,7 @@ def main():
         info = {b'name': b'RC4-Owned', b'files': [{b'length': 3, b'path': [b'a.bin']}, {b'length': 3, b'path': [b'b.bin']}],
                 b'piece length': 16384, b'pieces': hashlib.sha1(b'abcdef').digest()}
         metainfo = {b'announce': original_url.encode(), b'announce-list': [[original_url.encode()]], b'info': info}
-        if args.rc == 'RC5':
+        if args.rc in ('RC5', 'RC6'):
             metainfo[b'nodes'] = [[b'198.51.100.7', 6881], [b'node.example.invalid', 6882]]
         blob = encode(metainfo)
         torrent = work / 'owned.torrent'; torrent.write_bytes(blob)
@@ -159,7 +172,7 @@ def main():
         assert not tasks() and any('a.bin' in node['name'] for node in tree['nodes'])
         checks.append({'local_auto_read': 'PASS', 'tasks_before_confirm': 0})
         action({'action': 'capture', 'path': str(work / 'local-preview.png')})
-        if args.rc == 'RC5':
+        if args.rc in ('RC5', 'RC6'):
             variants = [('trackerless', {b'info': info, b'nodes': metainfo[b'nodes']}, '')]
             first, last, second = b'a' * 16384, b'b' * 16384, b'c' * 16384
             layer = hashlib.sha256(first).digest() + hashlib.sha256(last).digest()
@@ -176,24 +189,59 @@ def main():
             variants.extend([
                 ('malformed', {**metainfo, b'nodes': [[b'node.example.invalid', 0]]}, 'invalid_metainfo'),
                 ('webseed', {**metainfo, b'url-list': (base + '/forbidden-content').encode()}, 'unsupported_metainfo')])
+            if args.rc == 'RC6':
+                variants.extend([
+                    ('mixed-trackers', {**metainfo, b'announce-list': [[original_url.encode()], [b'wss://unsupported.example/a'], [b'http://[2001:db8::1]/a'], [b'malformed']]}, ''),
+                    ('all-unusable', {**metainfo, b'announce-list': [[b'wss://unsupported.example/a'], [b'udp://external.example:80/a']]}, ''),
+                    ('private-unusable', {**metainfo, b'info': {**info, b'private': 1}, b'announce-list': [[b'wss://unsupported.example/a']]}, '')])
             for kind, variant, error_code in variants:
                 variant_blob = encode(variant)
                 variant_file = work / (kind + '.torrent'); variant_file.write_bytes(variant_blob)
                 action({'action': 'value', 'id_suffix': 'btSource', 'value': str(variant_file)})
                 if error_code:
-                    until(snapshot, lambda value: any(error_code == node['name'] for node in value['nodes']))
+                    until(snapshot, lambda value: any(node['id'].endswith('.btPreviewStatus') and not node['offscreen'] and node['name'] == {'invalid_metainfo': 'metainfo nodes 端口必须是 1–65535 的整数', 'unsupported_metainfo': '本版禁用 web seeds'}[error_code] for node in value['nodes']))
                     assert not enabled(snapshot(), 'btEnqueue')
                     if kind == 'malformed':
                         action({'action': 'invoke', 'id_suffix': 'btReadMetadata'})
-                        until(snapshot, lambda value: any(error_code == node['name'] for node in value['nodes']))
+                        until(snapshot, lambda value: any(node['id'].endswith('.btPreviewStatus') and not node['offscreen'] and node['name'] == {'invalid_metainfo': 'metainfo nodes 端口必须是 1–65535 的整数', 'unsupported_metainfo': '本版禁用 web seeds'}[error_code] for node in value['nodes']))
                 else:
                     until(snapshot, lambda value: enabled(value, 'btEnqueue'))
                 assert variant_file.read_bytes() == variant_blob and not tasks()
                 assert not list((data / 'downloads').rglob('*.bin'))
                 action({'action': 'capture', 'path': str(work / (kind + '-preview.png'))})
-                checks.append({'nodes_variant': kind, 'status': 'PASS', 'error_code': error_code,
+                checks.append({'metainfo_variant': kind, 'status': 'PASS', 'expected_error_code': error_code,
+                    'observed_error_message': {'invalid_metainfo': 'metainfo nodes 端口必须是 1–65535 的整数', 'unsupported_metainfo': '本版禁用 web seeds'}.get(error_code, ''),
                     'original_sha256': hashlib.sha256(variant_blob).hexdigest(), 'tasks': 0})
             assert not any(row['path'] == '/forbidden-content' for row in receipts)
+        def original_preview(phase):
+            if not args.original_input: return
+            from mediadock.core.bt_metainfo import runtime_metainfo, original_trackers
+            original_spec = json.loads(Path(args.original_input).read_text(encoding='utf-8'))
+            original_path = Path(original_spec['torrent'])
+            original_blob = original_path.read_bytes()
+            assert hashlib.sha256(original_blob).hexdigest() == original_spec['sha256']
+            assert state()['bt_profile']['mode'] == 'loopback' and not state()['bt_profile']['dht']
+            before = [(row['id'], row['raw_options']) for row in tasks()]
+            before_files = {str(p.relative_to(data / 'downloads')): p.stat().st_size for p in (data / 'downloads').rglob('*') if p.is_file()}
+            action({'action': 'value', 'id_suffix': 'btSource', 'value': str(original_path)})
+            visible = until(snapshot, lambda value: enabled(value, 'btEnqueue'), timeout=45)
+            assert any('Tracker 可用 0' in node['name'] for node in visible['nodes'])
+            assert any('已选 47 个文件 · 10,435,296,330 字节' == node['name'] for node in visible['nodes'])
+            cache = data / 'bt-session/metadata' / (original_spec['sha256'] + '.torrent')
+            until(lambda: cache.exists(), lambda value: value)
+            assert cache.read_bytes() == original_blob and original_path.read_bytes() == original_blob
+            raw, _, info_bytes = runtime_metainfo(cache.read_bytes())
+            assert len(raw[b'info'][b'files']) == 47 and len(original_trackers(cache.read_bytes())) == 163
+            assert hashlib.sha1(info_bytes).hexdigest() == '9afb63ff7b49ec4090da0bfb9f1b34af8250994a'
+            assert [(row['id'], row['raw_options']) for row in tasks()] == before
+            assert {str(p.relative_to(data / 'downloads')): p.stat().st_size for p in (data / 'downloads').rglob('*') if p.is_file()} == before_files
+            assert not list((data / 'downloads').rglob('*.bin'))
+            action({'action': 'capture', 'path': str(work / ('original-' + phase + '.png'))})
+            action({'action': 'invoke', 'id_suffix': 'btCancelPreview'})
+            until(snapshot, lambda value: enabled(value, 'btReadMetadata'))
+            checks.append({'original_preview': phase, 'status': 'PASS', 'files': 47, 'source_sha256': original_spec['sha256'],
+                'hashes': {'v1': hashlib.sha1(info_bytes).hexdigest()}, 'profile': 'loopback', 'runtime_trackers': 0, 'tasks_created': 0})
+        original_preview('first')
         action({'action': 'value', 'id_suffix': 'btSource', 'value': base + '/owned.torrent'})
         until(snapshot, lambda value: enabled(value, 'btEnqueue'))
         assert sum(row['path'] == '/owned.torrent' for row in receipts) == 1 and not tasks()
@@ -239,7 +287,7 @@ def main():
         assert [row['tier'] for row in config['effective']] == [0, 1, 2]
         assert bt['hashes']['v1'] == hashlib.sha1(encode(info)).hexdigest()
         assert bt['global_trackers_snapshot']['version'] == saved['version']
-        if args.rc == 'RC5':
+        if args.rc in ('RC5', 'RC6'):
             assert torrent.read_bytes() == blob
             cached = data / 'bt-session/metadata' / (hashlib.sha256(blob).hexdigest() + '.torrent')
             assert cached.read_bytes() == blob
@@ -256,6 +304,7 @@ def main():
         assert sum(row['path'] == '/trackers.txt' for row in receipts) == list_fetches == 1
         action({'action': 'capture', 'path': str(work / 'same-db-reopen.png')})
         checks.append({'same_database_reopen': 'PASS', 'task_id': task_id, 'settings_and_tracker_snapshot_retained': True})
+        original_preview('reopened')
         close_gui()
         for log in work.glob('gui*.log'):
             text = log.read_text(encoding='utf-8', errors='replace')

@@ -557,7 +557,7 @@ class BtImportService(QObject):
                 if not available(url, bt["profile"]):
                     snapshot["skipped_unavailable"] += 1
                 elif url not in seen:
-                    if len(seen) >= MAX_TRACKERS:
+                    if len(bt["trackers"]["effective"]) + len(accepted) >= MAX_TRACKERS:
                         snapshot["skipped_limit"] += 1
                     else:
                         accepted.append(url)

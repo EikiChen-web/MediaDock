@@ -7,7 +7,7 @@ import re
 from urllib.parse import parse_qsl, urlsplit
 from uuid import uuid4
 
-from .bt_errors import BtInputError
+from .bt_errors import BtInputError, BtInvalidTracker, BtUnsupportedTracker, BtProfileTrackerUnavailable
 from mediadock.version import APP_VERSION
 
 MODES = {"loopback", "direct", "socks5"}
@@ -106,21 +106,25 @@ def validate_sources(profile, magnet="", trackers=(), *, explicit_peers=False):
     for value in trackers:
         try:
             parsed = urlsplit(value)
-            valid = parsed.scheme in {"http", "https", "udp"} and parsed.hostname and not parsed.username and not parsed.password
+            valid = parsed.scheme and parsed.hostname and not parsed.fragment
             if parsed.port is not None and not 0 < parsed.port < 65536:
                 valid = False
         except (ValueError, TypeError):
             valid = False
-        if not valid or len(value) > 8192 or any(ord(c) < 32 for c in value):
-            raise BtInputError("Tracker 地址无效或含不受支持的认证")
+        if not valid or len(value) > 8192 or any(ord(c) <= 32 or ord(c) == 127 for c in value):
+            raise BtInvalidTracker("Tracker 地址格式无效")
+        if parsed.scheme not in {"http", "https", "udp"}:
+            raise BtUnsupportedTracker("本版不支持此 Tracker 协议")
+        if parsed.username is not None or parsed.password is not None:
+            raise BtUnsupportedTracker("本版不支持 Tracker URL 用户名/密码认证")
         if ":" in parsed.hostname:
-            raise BtInputError("本版 BT 尚未开放 IPv6 tracker")
+            raise BtUnsupportedTracker("本版 BT 尚未开放 IPv6 tracker")
         if p["mode"] == "loopback" and parsed.hostname != "127.0.0.1":
-            raise BtInputError("本机演示禁止非本机 tracker")
+            raise BtProfileTrackerUnavailable("本机演示禁止非本机 tracker")
         if parsed.scheme != "udp" or p["udp_tracker"]:
             allowed.append(value)
     if trackers and not allowed and not peers and not explicit_peers and not p["dht"]:
-        raise BtInputError("当前 BT 模式不支持仅 UDP tracker 的资源；不会直连 UDP")
+        raise BtProfileTrackerUnavailable("当前 BT 模式不支持仅 UDP tracker 的资源；不会直连 UDP")
     return peers, allowed
 
 
