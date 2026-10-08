@@ -46,6 +46,71 @@ def large_task(backend, tmp_path, hash_char="a"):
     return backend._queue.enqueue(make_bt_task(meta, str(tmp_path), [4, 4], "loopback"))
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_tracker_virtual_rows_keep_mouse_selection_through_scroll_sort_and_reopen(backend, qapp, tmp_path, theme):
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    from mediadock.app import dispose_qml_engine
+    from mediadock.models.enums import Theme
+    from test_aria2_ui import ROOT
+    from test_bt_tracker_selection_qml import click, settle
+
+    backend._settings_model.general.theme = Theme(theme)
+    task = large_task(backend, tmp_path)
+    engine = QQmlApplicationEngine()
+    warnings = []
+    engine.warnings.connect(lambda values: warnings.extend(value.toString() for value in values))
+    engine.setInitialProperties({"backend": backend})
+    engine.load(QUrl.fromLocalFile(str(ROOT / "src/mediadock/qml/Main.qml")))
+    try:
+        window = engine.rootObjects()[0]
+        window.setWidth(1366)
+        window.setHeight(768)
+        backend.setWorkspace("bt")
+        settle(qapp)
+        dialog = window.findChild(QObject, "taskSettingsDialog")
+        panel = window.findChild(QObject, "btTrackersPanel")
+        view = window.findChild(QObject, "trackerList")
+        for cycle in range(12):
+            backend.openTaskSettings(task["id"])
+            settle(qapp)
+            window.findChild(QObject, "taskSettingsTabs").setProperty("currentIndex", 2)
+            until(qapp, lambda: backend.taskTrackerModel.rowCount() == 167)
+            settle(qapp)
+            travel = max(0, view.property("contentHeight") - view.height())
+            view.setProperty("contentY", travel * (cycle % 3) / 2)
+            settle(qapp)
+            candidates = [item for item in view.property("contentItem").childItems()
+                          if item.objectName().startswith("trackerRow_") and item.isVisible()
+                          and item.y() >= view.property("contentY")
+                          and item.y() + item.height() <= view.property("contentY") + view.height()]
+            assert candidates, "A real uncut virtual delegate is required"
+            item = min(candidates, key=lambda row: row.y())
+            identity = item.objectName().removeprefix("trackerRow_")
+            click(window, item, qapp)
+            assert panel.property("selectedTrackerId") == identity
+            assert window.findChild(QObject, "trackerEdit").property("enabled")
+            values = [backend.taskTrackerModel.rowAt(i) for i in range(167)]
+            values[backend.taskTrackerModel.indexForId(identity)]["state"] = f"运行更新 {cycle}"
+            backend.taskTrackerModel.update(values)
+            panel.setProperty("sortByUrl", not panel.property("sortByUrl"))
+            settle(qapp)
+            assert panel.property("selectedTrackerId") == identity
+            assert window.findChild(QObject, "trackerEdit").property("enabled")
+            window.findChild(QObject, "taskSettingsTabs").setProperty("currentIndex", 0)
+            settle(qapp)
+            window.findChild(QObject, "taskSettingsTabs").setProperty("currentIndex", 2)
+            settle(qapp)
+            # Leaving the page deliberately closes editors and clears selection.
+            assert panel.property("selectedTrackerId") == ""
+            assert not window.findChild(QObject, "trackerEdit").property("enabled")
+            dialog.close()
+            settle(qapp)
+        assert not warnings, warnings
+    finally:
+        dispose_qml_engine(engine)
+
+
 def test_tracker_projection_is_off_thread_and_hidden_progress_does_not_refresh(backend, qapp, tmp_path, monkeypatch):
     task = large_task(backend, tmp_path)
     owner, threads = get_ident(), []

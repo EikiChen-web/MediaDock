@@ -48,6 +48,9 @@ ColumnLayout {
     Text { text: root.snapshot.private ? "Private torrent：授权 Tracker 只读，编辑、删除与公共来源应用已禁用。" : !root.snapshot.editable ? "当前不可修改；未知 Magnet 需要公开声明及 Tracker 披露确认。" : "点击整行选择；地址文字可复制。路径及查询默认隐藏，编辑窗口显示完整原地址。"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
     ListView {
         id: list; objectName: "trackerList"; currentIndex: -1
+        Accessible.role: Accessible.Grouping
+        Accessible.name: "Tracker 列表"
+        Accessible.id: objectName
         Layout.minimumHeight: 120; Layout.fillHeight: true; Layout.fillWidth: true; clip: true; reuseItems: true
         model: root.backend.taskTrackerModel
         ScrollBar.vertical: ScrollBar {}
@@ -57,6 +60,10 @@ ColumnLayout {
             readonly property var modelData: tracker
             objectName: "trackerRow_" + modelData.id
             readonly property bool selected: root.validSelection && root.selectedTrackerId === modelData.id
+            readonly property bool intersectsTrackerViewport: y + height > list.contentY && y < list.contentY + list.height
+            Accessible.ignored: !root.active || !visible || !intersectsTrackerViewport
+            Accessible.selectable: true
+            Accessible.selected: selected
             width: list.width; height: Math.max(82, rowText.implicitHeight + 16); padding: 8; hoverEnabled: true
             onClicked: root.selectTracker(modelData.id)
             TapHandler { onPressedChanged: if (pressed) root.selectTracker(row.modelData.id) }

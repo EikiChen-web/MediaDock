@@ -140,3 +140,55 @@ NETWORK_FIELD_VALIDATION=PARTIAL. No additional public-network protocol claim,
 SOCKS UDP, IPv6/uTP or web seed support is introduced. Historical candidates,
 sealed assets and evidence roots remain protected. No tag, archive, push or
 GitHub Release is authorized.
+
+### Packaged measurement increment
+
+The first RC8 package (`uxrc8stab1009a`) and its failed Dark pressure receipt
+remain frozen. `rc8packdark1009a` stopped on an ambiguous whole-window scrollbar
+locator after six growing cycles; its 770 window samples had maximum 63 ms,
+zero timeouts and no hung observations, with normal GUI/fixture exit and zero
+Job residue. This is a FAIL, not the 900-second packaged gate.
+
+The separate `rc8scrolltrace1009a` diagnostic retained 16 growing cycles and
+258 actions. All recorded scroll discoveries had one match, but the Tracker
+viewport itself was unavailable to UIA: the driver used a reusable row as an
+anchor. It failed on actual row-selection verification before the next scroll;
+click coordinates were not logged, so clipped-row selection and loss of product
+selection cannot be distinguished from that receipt. Its 1567 window samples
+had maximum 47 ms, zero timeouts/hung observations and normal zero-residue
+cleanup. Extra accessibility queries make it diagnostic evidence only.
+
+The bounded increment exposes the actual Tracker viewport with a stable
+accessible ID, exposes selection by Tracker identity, and binds virtual-row
+accessibility to the active page and viewport. The driver searches scrollbar
+descendants of that viewport, chooses a fully visible row, rechecks bounds,
+records its identity/coordinates and verifies that exact identity is selected.
+It no longer substitutes an arbitrary reusable row for the viewport. Qt's
+[Accessible API](https://doc.qt.io/qt-6.11/qml-qtquick-accessible.html) provides
+the identifier and selection properties; installed Qt remains unchanged.
+
+Light/Dark mouse-selection regressions exercise 167 virtual rows, scroll,
+runtime updates, sorting and twelve reopen cycles per theme. Sorting and
+runtime updates retain identity; leaving the page deliberately clears selection
+and closes editors. The initial added test wrongly expected selection across
+page hiding (2 failed, 56 passed); that expectation was corrected to the existing
+contract, and all 58 relevant tests passed. `rc8fixsrc1009m` then passed the
+complete source GUI + frozen RC8 packaged Host lane: 180 seconds, 17 cycles,
+280 actions, actual UIA selection of the recorded Tracker identity, three-engine
+growth, 3 -> 4 -> 3, same-GID HTTP recovery, same-database reopening and all
+53 BT/HTTP/video output hashes. Both GUI processes and the fixture exited
+normally with zero Job residue. Window p95 was 16 ms, p99 47 ms and maximum
+78 ms, with no timeout or hung observation.
+
+Each source process observation was preserved before relaunch. The first raw
+trace contains 1827 timer samples, 19 task-settings opens and equal 6487 posted
+and applied queue events; sampled pending peak is zero. Startup timer lateness
+was 947 ms; subsequent maximum was 103 ms. BT apply maximum was 62 ms,
+queue-event apply and database upsert 16 ms, and Tracker apply 32 ms. Tracker
+resets were zero and task-model reset calls were four at initialization.
+The final increment's full pytest passed 1150 tests with one explicit public
+HTTPS skip in 838.31 seconds (`rc8-final-full1009e.log`). Long packaged gates
+remain pending; subsequent exact receipts are reported separately. The PowerShell gate passed
+20 checks through an independently reviewed native PS5 child wrapper; two
+earlier tool-shell attempts failed before starting the tests because PS7 loaded
+PS5 modules. Those execution-environment failures are retained separately.

@@ -334,9 +334,11 @@ def main():
             assert rows, 'Real Tracker delegates required'
             if cycle == 0:
                 capture('trackers-'+args.theme)
-            action({'action':'invoke','id_suffix':rows[0]['id'].split('.')[-1]})
+            clicked = action({'action':'select_tracker'})
+            clicked_id = clicked['nodes'][0]['tracker_id']
             selected = snapshot()
             assert any(n['id'].endswith('.trackerEdit') and n['enabled'] for n in selected['nodes']), 'Actual Tracker row selection required'
+            assert any(n['id'].endswith('.'+clicked_id) and n.get('selected') is True for n in selected['nodes']), 'Stable Tracker identity selection required'
             if cycle == 0:
                 capture('trackers-selected-'+args.theme)
             action({'action':'scroll','id_suffix':'trackerList','delta':-960})

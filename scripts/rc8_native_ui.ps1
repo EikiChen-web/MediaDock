@@ -42,10 +42,10 @@ public static class Rc8OwnedTabClick {
 function Scroll-Owned([object]$Target, [int]$Delta, [int]$Steps, [double]$Fraction = -1) {
     $bounds = $Target.Current.BoundingRectangle
     if ($bounds.IsEmpty -or $bounds.Width -lt 20 -or $bounds.Height -lt 20) { throw 'No scroll bounds' }
-    # Qt exposes the real scrollbar's RangeValue even when its ListView is
-    # transparent to UIA. Match its stable right edge, not delegate Y: Qt can
-    # report an already clipped reusable delegate as IsOffscreen=false.
-    $matches = @(foreach ($node in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+    # Both queue and Tracker ListViews expose their real viewport. Bind the
+    # scrollbar to that viewport's descendants; dialog siblings may expose
+    # identical AutomationIds and a reused row is not a viewport.
+    $bars = @(foreach ($node in $Target.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
         if ($node.Current.ControlType -ne [System.Windows.Automation.ControlType]::ScrollBar -or $node.Current.IsOffscreen -or -not $node.Current.IsEnabled) { continue }
         $bar = $node.Current.BoundingRectangle
         if ($bar.Height -le $bar.Width -or [Math]::Abs($bar.Left - $bounds.Right) -gt 80) { continue }
@@ -53,8 +53,10 @@ function Scroll-Owned([object]$Target, [int]$Delta, [int]$Steps, [double]$Fracti
         if ($node.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern,[ref]$pattern) -and
             -not $pattern.Current.IsReadOnly -and $pattern.Current.Maximum -gt $pattern.Current.Minimum) { $node }
     })
-    if ($matches.Count -ne 1) { throw 'Viewport scroll range not unique' }
-    $pattern = $matches[0].GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern)
+    Trace-Step 'scroll_viewport' ([ordered]@{id=$Target.Current.AutomationId;runtime_id=@($Target.GetRuntimeId());
+        bounds=@($bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height);bar_count=$bars.Count})
+    if ($bars.Count -ne 1) { throw 'Viewport scroll range not unique' }
+    $pattern = $bars[0].GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern)
     $before = $pattern.Current.Value
     if ($Fraction -ge 0) {
         if ($Fraction -gt 1) { throw 'Viewport fraction outside range' }
@@ -120,7 +122,13 @@ $secondBlocked = ''
                     $description = $current.HelpText
                     if ($description -cmatch '^task_id=[0-9a-f-]{36};queue=(bt|http|video);registered=(true|false)$') { $item.task_identity = $description }
                 }
-                if ($requestData.action -eq 'geometry') {
+                if ($current.ControlType -eq [System.Windows.Automation.ControlType]::ListItem) {
+                    $selection = $null
+                    if ($node.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection)) {
+                        $item.selected = $selection.Current.IsSelected
+                    }
+                }
+                if ($requestData.action -eq 'geometry' -or $current.ControlType -eq [System.Windows.Automation.ControlType]::ListItem) {
                     $bounds = $current.BoundingRectangle
                     $item.bounds = @($bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height)
                     $pattern = $null
@@ -177,17 +185,45 @@ $secondBlocked = ''
             if ($cards.Count -ne 1) { throw 'Owned task card not unique' }
             $nodes = @($cards[0].FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
         }
+        $trackerViewport = $null
+        if ($requestData.action -eq 'select_tracker') {
+            $viewports = @($nodes | Where-Object { $_.Current.AutomationId -ceq 'trackerList' -and -not $_.Current.IsOffscreen })
+            if ($viewports.Count -ne 1) { throw 'Tracker viewport unavailable' }
+            if ($viewports[0].Current.ProcessId -ne $ProcessId -or -not $viewports[0].Current.IsEnabled) { throw 'Tracker viewport owner changed' }
+            $trackerViewport = $viewports[0].Current.BoundingRectangle
+            if ($trackerViewport.IsEmpty -or $trackerViewport.Width -lt 20 -or $trackerViewport.Height -lt 20) { throw 'Tracker viewport bounds invalid' }
+            $targets = @($viewports[0].FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | Where-Object {
+                $current = $_.Current
+                $rowBounds = $current.BoundingRectangle
+                $current.ControlType -eq [System.Windows.Automation.ControlType]::ListItem -and
+                    $current.AutomationId -cmatch '\.trackerRow_[0-9a-f]{32}$' -and $current.IsEnabled -and -not $current.IsOffscreen -and
+                    $rowBounds.Width -gt 20 -and $rowBounds.Height -gt 20 -and
+                    $rowBounds.Top -ge $trackerViewport.Top -and $rowBounds.Bottom -le $trackerViewport.Bottom -and
+                    $rowBounds.Left -ge $trackerViewport.Left -and $rowBounds.Right -le $trackerViewport.Right
+            } | Sort-Object { $_.Current.BoundingRectangle.Top } | Select-Object -First 1)
+        } else {
         $targets = @(if ($requestData.PSObject.Properties.Name -contains 'id_suffix') {
-            $nodes | Where-Object { $_.Current.AutomationId.EndsWith('.' + $requestData.id_suffix, [StringComparison]::Ordinal) }
+            $nodes | Where-Object { $_.Current.AutomationId -ceq $requestData.id_suffix -or $_.Current.AutomationId.EndsWith('.' + $requestData.id_suffix, [StringComparison]::Ordinal) }
         } else { $nodes | Where-Object { $_.Current.Name -ceq $requestData.name -and -not $_.Current.IsOffscreen } })
-        if ($targets.Count -eq 0 -and $requestData.action -eq 'scroll' -and $requestData.id_suffix -eq 'trackerList') {
-            $targets = @($nodes | Where-Object { $_.Current.AutomationId -match '\.trackerRow_[0-9a-f]{32}$' -and -not $_.Current.IsOffscreen } | Select-Object -First 1)
         }
         if ($targets.Count -ne 1) { throw "UI target count $($targets.Count)" }
         $target = $targets[0]
         if ($target.Current.ProcessId -ne $ProcessId -or -not $target.Current.IsEnabled -or $target.Current.IsOffscreen) { throw 'UI target unavailable' }
         $pattern = $null
         switch ($requestData.action) {
+            'select_tracker' {
+                $bounds = $target.Current.BoundingRectangle
+                $trackerViewport = $viewports[0].Current.BoundingRectangle
+                if ($bounds.Top -lt $trackerViewport.Top -or $bounds.Bottom -gt $trackerViewport.Bottom -or
+                    $bounds.Left -lt $trackerViewport.Left -or $bounds.Right -gt $trackerViewport.Right) { throw 'Tracker row moved outside viewport' }
+                $trackerId = $target.Current.AutomationId.Split('.')[-1]
+                Trace-Step 'tracker_row_click' ([ordered]@{id=$trackerId;runtime_id=@($target.GetRuntimeId());
+                    bounds=@($bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height);
+                    viewport=@($trackerViewport.Left,$trackerViewport.Top,$trackerViewport.Width,$trackerViewport.Height)})
+                $invokeAttempts++
+                [Rc8OwnedTabClick]::Click([IntPtr]$WindowHandle,$ProcessId,$bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height)
+                $invokeCalls++
+            }
             'number' {
                 if (-not $target.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern,[ref]$pattern)) { throw 'Editable number unavailable' }
                 $value = [double]$requestData.value
@@ -231,7 +267,7 @@ $secondBlocked = ''
             }
             default { throw 'Unsupported action' }
         }
-        $rows = @()
+        $rows = @(if ($requestData.action -eq 'select_tracker') { [ordered]@{tracker_id=$trackerId} })
     }
     $watch.Stop()
     [ordered]@{action=$requestData.action; find_ms=$findMs; uia_total_ms=$watch.Elapsed.TotalMilliseconds; stale_nodes=$staleNodes; invoke_calls=$invokeCalls; invoke_attempts=$invokeAttempts; second_blocked=$secondBlocked; nodes=$rows} | ConvertTo-Json -Depth 4 -Compress
