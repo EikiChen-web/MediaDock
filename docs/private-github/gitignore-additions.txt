@@ -1,0 +1,25 @@
+# Applied in the local cleanup stage; .gitignore has the authoritative rules.
+# Additional installer source allowlist is maintained in .gitignore.
+# Isolated installer compiler: keep reproducible source under packaging/.
+/tools/installer-build/
+# Old local build directories are outside the ordinary dist/ rule.
+/dist.pre-reinstall-*/
+/.venv.pre-reinstall-*/
+/.venv-bt-host/
+/build.pre-*/
+# Source archives, real torrent inputs and runtime residue.
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.torrent
+*.fastresume
+*.resume
+*.aria2
+*.dmp
+*.etl
+# Exclude credential file families (test-only fixtures use explicit .txt).
+id_rsa
+id_ed25519
+*.kdbx
+*.jks

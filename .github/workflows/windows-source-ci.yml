@@ -1,0 +1,20 @@
+{
+  "name": "Windows source checks (manual preview)",
+  "on": {"workflow_dispatch": {}},
+  "permissions": {"contents": "read"},
+  "concurrency": {"group": "source-checks-${{ github.ref }}", "cancel-in-progress": true},
+  "jobs": {
+    "source": {
+      "runs-on": "windows-2022",
+      "timeout-minutes": 20,
+      "env": {"QT_QPA_PLATFORM": "offscreen", "PYTHONUTF8": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1"},
+      "steps": [
+        {"name": "Checkout reviewed revision", "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "with": {"persist-credentials": false, "fetch-depth": 1}},
+        {"name": "Python 3.12", "uses": "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97", "with": {"python-version": "3.12", "architecture": "x64"}},
+        {"name": "Source test dependencies", "shell": "pwsh", "run": "python -m pip install -r requirements.txt pytest==9.1.1\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"},
+        {"name": "Targeted source tests", "shell": "pwsh", "run": "$ErrorActionPreference='Stop'\n$testRoot = Join-Path $PWD '.cache/ci-pytest-${{ github.run_id }}-${{ github.run_attempt }}'\nif (Test-Path -LiteralPath $testRoot) { throw 'CI temporary directory already exists; preserve it for diagnosis' }\npython -m pytest tests/test_command_builder.py tests/test_progress_parser.py tests/test_task_queue.py tests/test_task_model.py tests/test_private_publish_audit.py --basetemp=$testRoot -q\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"},
+        {"name": "PowerShell syntax only", "shell": "pwsh", "run": "$ErrorActionPreference='Stop'\n$paths = @(git ls-files '*.ps1')\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\nforeach ($path in $paths) { $tokens=$null; $errors=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $path),[ref]$tokens,[ref]$errors); if ($errors.Count) { throw ('PowerShell parse failed: '+$path) } }"}
+      ]
+    }
+  }
+}
