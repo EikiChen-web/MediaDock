@@ -1,11 +1,13 @@
-"""Validate ignored BEP 5 hints without resolving or using any endpoint."""
+"""Validate ignored discovery/web seed hints without using any endpoint."""
 import ipaddress
 import re
+from urllib.parse import urlsplit
 
 from .bt_errors import BtMetainfoError
 from .bt_transfer import MAX_METADATA
 
 MAX_NODES = 256
+MAX_WEB_SEEDS = 200
 
 
 def original_trackers(blob):
@@ -35,7 +37,7 @@ def original_trackers(blob):
 
 
 def runtime_metainfo(blob):
-    """Shared bounded decoder; copy raw top-level spans, omitting only nodes.
+    """Copy raw spans, isolating only nodes and unsupported web seed sources.
 
     Never reserialize the info dictionary, pieces, tiers or passkeys. The
     projection is only for native loading; original bytes remain authoritative.
@@ -71,7 +73,7 @@ def runtime_metainfo(blob):
                     if depth == 0:
                         if key == b'info':
                             info_bytes = blob[child_start:position]
-                        if key != b'nodes':
+                        if key not in (b'nodes', b'url-list', b'httpseeds'):
                             spans.append(blob[start:position])
                 else:
                     value.append(key)
@@ -128,3 +130,42 @@ def validate_nodes(value):
                     raise ValueError()
         except (UnicodeError, ValueError):
             raise BtMetainfoError("metainfo nodes 主机必须是合法 IP 或主机名") from None
+
+
+def validate_web_seeds(value):
+    """Structural URI validation only; no DNS, fetch or profile admission.
+
+    These sources never reach the native runtime. Address/authentication data
+    stays only in the original metainfo, and is not projected to UI or logs.
+    """
+    counts = {}
+    for key in (b"url-list", b"httpseeds"):
+        entries = value.get(key, [])
+        if key == b"url-list" and isinstance(entries, bytes):
+            entries = [entries]
+        label = key.decode("ascii")
+        if not isinstance(entries, list):
+            raise BtMetainfoError("metainfo " + label + " 必须是 URL 列表")
+        counts[label] = len(entries)
+        if sum(counts.values()) > MAX_WEB_SEEDS:
+            raise BtMetainfoError("metainfo Web seed 数量超限（最多 200）")
+        for entry in entries:
+            if not isinstance(entry, bytes) or not 0 < len(entry) <= 8192:
+                raise BtMetainfoError("metainfo " + label + " URL 类型无效、为空或长度超限")
+            try:
+                text = entry.decode("utf-8", "strict")
+                if any(ord(character) <= 32 or ord(character) == 127 for character in text):
+                    raise ValueError()
+                uri = urlsplit(text)
+                # BEP 19 permits FTP and other schemes. Unsupported transport
+                # is not malformed metadata: every source is isolated below.
+                # BEP 17 describes HTTP endpoints specifically.
+                if (not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9+.-]*", uri.scheme)
+                        or not uri.hostname
+                        or (key == b"httpseeds" and uri.scheme.lower() not in {"http", "https"})):
+                    raise ValueError()
+                if uri.port is not None and not 1 <= uri.port <= 65535:
+                    raise ValueError()
+            except (ValueError, UnicodeError):
+                raise BtMetainfoError("metainfo " + label + " URL 结构无效") from None
+    return counts

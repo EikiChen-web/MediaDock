@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import sys
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -27,11 +29,15 @@ def main():
     parser.add_argument("--host")
     parser.add_argument("--nodes", action="store_true")
     parser.add_argument("--trackers", action="store_true", help="Owned mixed Tracker fixture and deletion/recovery ACK")
+    parser.add_argument("--web-seeds", action="store_true", help="Owned forbidden Web seed endpoints and injected resume sources")
+    parser.add_argument("--work-root", help="Fresh owned directory under D:/Codex/MediaDock/.cache/bt2a")
     args = parser.parse_args()
     if not args.id.isalnum():
         raise ValueError("Alphanumeric ID required")
     import libtorrent as lt
-    work = ROOT / ".cache/bt2a" / args.id
+    work = Path(args.work_root).resolve() if args.work_root else ROOT / ".cache/bt2a" / args.id
+    if args.work_root and (work.parent != Path("D:/Codex/MediaDock/.cache/bt2a").resolve() or work.name != args.id):
+        raise ValueError("Owned short fixture root required")
     work.mkdir()
     owners, children, checks = [], [], []
     failures = []
@@ -41,6 +47,17 @@ def main():
         env.pop(key, None)
     command = [str(Path(args.host).resolve(strict=True))] if args.host else [sys.executable, "-B", "-m", "mediadock.bt_host"]
     fixture_command = [sys.executable, "-B", str(ROOT / "scripts/bt_dependency_host.py")]
+    requests = []
+    class ForbiddenSeed(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append("GET")
+            self.send_error(503)
+        def do_HEAD(self):
+            requests.append("HEAD")
+            self.send_error(503)
+        def log_message(self, *_):
+            pass
+    seed_http, seed_thread, seed_url = None, None, b""
 
     def owner_at(root):
         owner = BtProcess(command, root, source_root=None if args.host else ROOT / "src",
@@ -74,6 +91,9 @@ def main():
         if args.trackers:
             metainfo[b'announce-list'] = [[b'http://127.0.0.1:1/owned?passkey=Exact%2F'],
                 [b'wss://unsupported.example/a'], [b'udp://external.example:80/a'], [b'malformed']]
+        if args.web_seeds:
+            metainfo[b'url-list'] = [seed_url, b'ftp://seed.example.invalid/forbidden']
+            metainfo[b'httpseeds'] = [seed_url]
         torrent = folder / "fixture.torrent"
         torrent.write_bytes(lt.bencode(metainfo))
         child = Child(fixture_command + ["--root", str(seed), "--torrent", str(fixture_torrent), "--seed"], folder, env)
@@ -94,6 +114,11 @@ def main():
         return folder, seed, torrent, child, owner, task, bt, content
 
     try:
+        if args.web_seeds:
+            seed_http = ThreadingHTTPServer(("127.0.0.1", 0), ForbiddenSeed)
+            seed_thread = Thread(target=seed_http.serve_forever, daemon=True)
+            seed_thread.start()
+            seed_url = ("http://127.0.0.1:" + str(seed_http.server_port) + "/forbidden").encode()
         for case, single in [("v1", True), ("v2", False), ("hybrid", False)]:
             folder, seed, torrent, seeder, owner, task, bt, content = fixture(case, single)
             owner.add_converged("add", task["id"], 1, {"network": "loopback", "bt": bt})
@@ -145,8 +170,17 @@ def main():
             params.part_file_dir = "../escape"
             params.renamed_files = {0: "../escape/stolen.bin"}
             params.peers = [("192.0.2.1", 1)]
+            if args.web_seeds:
+                params.url_seeds = [seed_url.decode()]
+                params.http_seeds = [seed_url.decode()]
             resume.write_bytes(lt.write_resume_data_buf(params))
-            assert lt.read_resume_data(resume.read_bytes()).dht_nodes == []
+            reloaded = lt.read_resume_data(resume.read_bytes())
+            assert reloaded.dht_nodes == []
+            if args.web_seeds:
+                assert list(reloaded.url_seeds) == [seed_url.decode()]
+                assert list(reloaded.http_seeds) == []
+                checks.append({"resume_sources_injected": {"url_seeds": 1, "http_seeds": 0},
+                               "bep17_serialization": "NOT_SUPPORTED_BY_PINNED_API"})
             owner.add_converged("add", task["id"], 2, {"network": "loopback", "bt": bt})
             repaired, samples = wait(owner, task["id"], 2, lambda s: s["complete"])
             if args.trackers:
@@ -220,6 +254,9 @@ def main():
             owner.stop_converged("bad", 7)
             checks.append({"no_peers_cancellable": True})
             owner.close()
+        if args.web_seeds:
+            assert not requests, "Web seed was requested"
+            checks.append({"web_seed_requests": 0, "native_preview_download_resume": "PASS"})
     except Exception as error:
         failures.append(type(error).__name__ + ": " + str(error))
         raise
@@ -236,6 +273,23 @@ def main():
                 child.close()
             except Exception as error:
                 failures.append("fixture cleanup: " + type(error).__name__)
+        if seed_http:
+            if seed_thread and seed_thread.is_alive():
+                try:
+                    seed_http.shutdown()
+                except Exception as error:
+                    failures.append("Web seed observer shutdown: " + type(error).__name__)
+            try:
+                seed_http.server_close()
+            except Exception as error:
+                failures.append("Web seed observer close: " + type(error).__name__)
+            if seed_thread and seed_thread.ident:
+                try:
+                    seed_thread.join(timeout=5)
+                except Exception as error:
+                    failures.append("Web seed observer join: " + type(error).__name__)
+            if (seed_thread and seed_thread.is_alive()) or requests:
+                failures.append("Web seed fixture cleanup or isolation failed")
         evidence = {"checks": checks, "failures": failures, "hosts": [o.diagnostics() for o in owners],
                     "fixture_exits": [c.process.returncode for c in children], "public_network": "NOT_VALIDATED"}
         (work / "evidence.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")

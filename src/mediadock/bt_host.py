@@ -18,8 +18,8 @@ import threading
 import time
 from uuid import uuid4
 
-from mediadock.core.bt_errors import BtInputError, BtMetainfoError, BtUnsupportedMetainfo, BtRemoteError
-from mediadock.core.bt_metainfo import validate_nodes, runtime_metainfo, original_trackers
+from mediadock.core.bt_errors import BtInputError, BtMetainfoError, BtRemoteError
+from mediadock.core.bt_metainfo import validate_nodes, validate_web_seeds, runtime_metainfo, original_trackers
 from mediadock.core.bt_trackers import configuration, edit, initial, native_rows, parse_list, rows, status_rows, preview_diagnostics
 
 from mediadock.core.bt_transfer import (
@@ -38,6 +38,7 @@ def raw_paths(lt, data, value=None):
     """Inspect original fields with the library decoder before path sanitization."""
     value = lt.bdecode(data) if value is None else value
     validate_nodes(value)
+    validate_web_seeds(value)
     info = value[b"info"]
     name = info.get(b"name.utf-8", info.get(b"name", b"" )).decode("utf-8", "strict")
     safe_relative(name)
@@ -176,7 +177,7 @@ class Host:
         except BtInputError as error:
             raise BtMetainfoError(str(error)) from None
         if info.web_seeds():
-            raise BtUnsupportedMetainfo("本版禁用 web seeds")
+            raise BtRemoteError("BT Web seed 运行时隔离校验失败")
         identities = self.identity(info)
         return {"name": info.name()[:512], "hashes": identities, "files": rows,
                 "private": bool(info.priv()), "version": self.lt.__version__,
@@ -192,7 +193,7 @@ class Host:
             # 2.1.1 session.add_torrent also imports ti.nodes(), independently
             # of ATP.dht_nodes. Load only the exact-byte runtime projection.
             info = self.lt.torrent_info(safe)
-            if info.nodes() or info.info_section() != info_bytes:
+            if info.nodes() or info.web_seeds() or info.info_section() != info_bytes:
                 raise BtRemoteError("BT metainfo 运行时隔离校验失败")
             self.describe(info, source_trackers)
         except BtMetainfoError:
@@ -242,6 +243,8 @@ class Host:
         elif hashlib.sha256(path.read_bytes()).hexdigest() != key:
             raise BtInputError("BT 缓存身份错误")
         result.update(metadata_key=key, peers=[] if info.priv() else entry["peers"], profile=self.profile)
+        raw_value, _, _ = runtime_metainfo(blob)
+        result["ignored_sources"] = {"web_seeds": validate_web_seeds(raw_value), "runtime_disabled": True}
         result["trackers"] = [{"url": item["url"], "tier": item["tier"]} for item in config["original"]]
         result["tracker_config"] = config
         result.update(preview_diagnostics(config, self.profile, result["private"]))
@@ -283,6 +286,8 @@ class Host:
         params.dht_nodes = []
         if params.ti is not None and params.ti.nodes():
             raise BtRemoteError("BT metainfo 节点隔离校验失败")
+        if params.ti is not None and params.ti.web_seeds():
+            raise BtRemoteError("BT Web seed 运行时隔离校验失败")
         return params
 
     def dispatch(self, request):
