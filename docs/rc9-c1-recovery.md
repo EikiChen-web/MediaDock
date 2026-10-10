@@ -1,13 +1,14 @@
 # RC9 C1 normal-exit recovery
 
-Status: ROOT_CAUSE_REPRODUCED; SOURCE_REGRESSION_PASS; PACKAGED_GATE_PENDING.
+Status: C1_GATE_PASS. This status applies only to stage A.
 Baseline: main 8b8eb7a3c485190a0fe3fff032237acd5f77942e, with RC8 product
 36bbfbca8ab2b5fd4fa1099f0453e5740adb2c2b unchanged.
 
 ## Cause
 
-The persisted setting is general.restore_incomplete_tasks (default true).
-Settings correctly reads and writes it. AppBackend passes it as `restore`, but
+The typed setting is general.restore_incomplete_tasks (default true); its actual
+JSON key is the flat `restore_unfinished_tasks`. Settings correctly reads and
+writes it. AppBackend passes it as `restore`, but
 passes `auto_resume=False` to the three-queue coordinator. Normal exit pauses
 the running tasks without preserving whether the pause was initiated by the
 user or by exit. On startup, HTTP and BT restore as paused. Video's older
@@ -51,13 +52,30 @@ not become live measurements.
   original full-run GUI assertions, and RC8 lifecycle/Tracker/stability regressions.
 - Focused independent re-review: PASS; all five P2 findings closed, including
   owner-batch identity, database confirmation and the bounded payload fixture.
-- Full source re-run: PENDING.
+- Full source re-run: PASS, 1181 passed / 1 explicit public-HTTPS lane skip,
+  830.79 s, exit 0 (.cache/rc9/c1full1010b.xml and .log).
+- Source GUI with packaged Host: PASS, c1source1010c. Visible Settings saved
+  false/true/false; two same-database reopens preserved consent and setting.
+  Three actual engines resumed without Start/Resume after normal exit; 47 BT
+  outputs plus HTTP/video matched SHA256. Manual-paused and never-started
+  controls remained inactive. WM_NULL p99 32 ms, max 125 ms, zero hung/timeout
+  samples. All three normal GUI exits and natural Job zero-residual checks passed.
+  Earlier source A/B FAIL receipts remain intact: flat-key observer mismatch and
+  exclusive screenshot filename collision, respectively. The final observer
+  flow has separate synthetic qualification and independent review.
 - Complete packaged MediaDock.exe, three-engine payload/normal exit/same DB
-  reopen/final hashes: NOT_EXECUTED.
-- Stage A independent review: PASS. Local commit: PENDING.
+  reopen/final hashes: PASS in c1pack1010a, exit 0. The Dark full EXE lane
+  separately saved false/true/false through GUI controls, recovered all three
+  engines without Start/Resume, kept manual/never-started controls inactive,
+  verified every output hash and retained the disabled setting on third launch.
+  WM_NULL p99 31 ms, max 78 ms; zero hung/timeout samples. All three GUI exits
+  were 0 and Jobs drained naturally to zero, without termination.
+- Stage A independent review: PASS. Product commit:
+  973627be7e2d02eaab91e38ddc97bce6ca2d0305. Two subsequent observer-only commits
+  leave all product source bytes unchanged.
 
-Stages B through F remain gated on the complete C1 lifecycle gate. No RC9
-readiness claim is made by this root-cause report.
+Stages B through F may now begin; their implementation and acceptance remain
+separate. No complete RC9 readiness claim is made by this root-cause report.
 
 The fixed implementation stores a schema-1 normal-exit marker in each existing
 task's options; it does not change the database schema or IPC. Marker confirmation
