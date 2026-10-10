@@ -32,8 +32,10 @@ def run_gate(*, data, work, demo, bt_ids, http_id, video_id, args,
         action({'action': 'toggle', 'id_suffix': 'settingsRestoreTasks', 'checked': checked}, settings=True)
         capture('restore-' + str(checked).lower(), settings=True)
         action({'action': 'invoke', 'id_suffix': 'settingsSave'}, settings=True)
+        # SettingsService persists this model field as an explicit flat key.
+        # Require the stored boolean, never a default or nested projection.
         until(lambda: json.loads((data / 'settings.json').read_text(encoding='utf-8'))
-              ['general']['restore_incomplete_tasks'] is checked)
+              ['restore_unfinished_tasks'] is checked)
         checks.append({'visible_restore_save': checked, 'persisted': True})
 
     def controls_unchanged(rows, held):
@@ -131,7 +133,7 @@ def run_gate(*, data, work, demo, bt_ids, http_id, video_id, args,
     disabled = records()
     controls_unchanged(disabled, held)
     assert all(disabled[i]['status'] == 'completed' for i in running)
-    assert json.loads((data / 'settings.json').read_text(encoding='utf-8'))['general']['restore_incomplete_tasks'] is False
+    assert json.loads((data / 'settings.json').read_text(encoding='utf-8'))['restore_unfinished_tasks'] is False
     capture('disabled-setting-reopen')
     checks.append({'disabled_setting_persisted_on_reopen': 'PASS'})
     close_gui()
