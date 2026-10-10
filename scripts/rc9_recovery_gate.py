@@ -18,6 +18,7 @@ def run_gate(*, data, work, demo, bt_ids, http_id, video_id, args,
     running = {bt_ids[0], http_id, video_id}
     manual = bt_ids[1]
     never = set(bt_ids[2:])
+    restore_saves = 0
 
     def records():
         with closing(sqlite3.connect((data / 'mediadock.db').as_uri() + '?mode=ro', uri=True, timeout=.5)) as connection:
@@ -26,11 +27,13 @@ def run_gate(*, data, work, demo, bt_ids, http_id, video_id, args,
                     for row in connection.execute('SELECT * FROM tasks')}
 
     def save_restore(checked):
+        nonlocal restore_saves
+        restore_saves += 1
         action({'action': 'invoke', 'id_suffix': 'settingsEntry'})
         # General is the initial settings page, and this control is in its
         # initial viewport. Toggle exactly once when the desired state differs.
         action({'action': 'toggle', 'id_suffix': 'settingsRestoreTasks', 'checked': checked}, settings=True)
-        capture('restore-' + str(checked).lower(), settings=True)
+        capture(f'restore-{restore_saves}-' + str(checked).lower(), settings=True)
         action({'action': 'invoke', 'id_suffix': 'settingsSave'}, settings=True)
         # SettingsService persists this model field as an explicit flat key.
         # Require the stored boolean, never a default or nested projection.
