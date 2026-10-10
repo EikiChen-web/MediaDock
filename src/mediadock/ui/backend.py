@@ -220,6 +220,7 @@ def _parse_custom_arguments(text: str) -> list[str]:
 class AppBackend(QObject):
     stateChanged = Signal()
     taskSettingsChanged = Signal()
+    queueLayoutChanged = Signal()
     taskTrackersChanged = Signal()
     trackerProjectionReady = Signal(int, str, int, object)
     exitReady = Signal()
@@ -631,6 +632,31 @@ class AppBackend(QObject):
     @Property("QVariantMap", notify=stateChanged)
     def workspaceStats(self):
         return self._queue.statistics()
+
+    @Property("QVariantMap", notify=queueLayoutChanged)
+    def taskViews(self):
+        saved = self._settings_service.get("task_views", {})
+        saved = saved if isinstance(saved, dict) else {}
+        return {kind: saved.get(kind) if isinstance(saved.get(kind), str) and saved.get(kind) in {"cards", "list"} else "cards"
+                for kind in self._workspace_models}
+
+    @Slot(str, str, result=bool)
+    def setTaskView(self, kind, view):
+        if kind not in self._workspace_models or view not in {"cards", "list"}:
+            return False
+        values = self.taskViews
+        if values[kind] == view:
+            return True
+        previous = self._settings_service.get("task_views", {})
+        values[kind] = view
+        try:
+            self._settings_service.set("task_views", values, save=True)
+        except OSError:
+            self._settings_service.set("task_views", previous)
+            self.toastRequested.emit("任务视图偏好未能保存，请检查数据目录", "error")
+            return False
+        self.queueLayoutChanged.emit()
+        return True
 
     @Slot(str)
     def setWorkspace(self, kind):
@@ -2290,6 +2316,17 @@ class AppBackend(QObject):
             return "\n".join(suggested_filename(url) for url in lines)
         except ValueError as exc:
             return str(exc)
+
+    @Slot(str, result=str)
+    def fileSuggestedName(self, urls):
+        """Local suggestion only; invalid input cannot become a filename."""
+        lines = [line.strip() for line in urls.splitlines() if line.strip()]
+        if len(lines) != 1:
+            return ""
+        try:
+            return suggested_filename(lines[0])
+        except ValueError:
+            return ""
 
     def _task_route(self, url: str, force_direct: bool, requested: str) -> ProxyMode:
         from mediadock.core.network_routing import resolve_route

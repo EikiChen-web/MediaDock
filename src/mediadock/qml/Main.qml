@@ -47,7 +47,7 @@ ApplicationWindow {
 
     property bool logsExpanded: false
     readonly property bool compactMode: width < 1050
-    readonly property bool compactBtHeight: backend.workspace === "bt" && height < 600
+    readonly property bool compactBtHeight: height < 600
 
     Connections {
         target: backend
@@ -90,6 +90,7 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         background: Rectangle { color: theme.surface; radius: theme.radiusLarge; border.width: 1; border.color: theme.border }
         contentItem: AnalysisCard {
+            objectName: "videoAnalysisPanel"
             theme: window.appTheme
             result: window.visibleAnalysisResult
             busy: backend.analysisBusy
@@ -153,19 +154,19 @@ ApplicationWindow {
 
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: backend.workspace === "bt" && window.height < 680 ? 42 : 68
+            Layout.preferredHeight: 54
             color: theme.surface
             border.width: 0
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 24
-                anchors.rightMargin: 20
-                spacing: 12
+                anchors.leftMargin: 16
+                anchors.rightMargin: 16
+                spacing: 8
 
                 Rectangle {
-                    Layout.preferredWidth: 36
-                    Layout.preferredHeight: 36
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
                     radius: 11
                     gradient: Gradient {
                         GradientStop { position: 0; color: "#7A85FF" }
@@ -176,7 +177,7 @@ ApplicationWindow {
                 ColumnLayout {
                     spacing: 0
                     Text { text: "MediaDock"; color: theme.text; font.pixelSize: 18; font.weight: Font.Bold }
-                    Text { text: "多站点媒体下载器"; color: theme.subtle; font.pixelSize: 10 }
+                    Text { visible: window.width > 1100; text: "多站点媒体下载器"; color: theme.subtle; font.pixelSize: 10 }
                 }
 
                 Item { Layout.fillWidth: true }
@@ -184,9 +185,12 @@ ApplicationWindow {
                 StatusPill {
                     objectName: "httpProxyStatus"
                     theme: window.appTheme
-                    text: backend.proxyAvailable ? "HTTP 代理可用" : "HTTP 代理不可用"
+                    visible: backend.workspace !== "bt"
+                    readonly property bool needsProxy: backend.workspace === "http" ? backend.fileDownloadSettings.proxy_mode === "configured" : backend.settings.defaultRoute === "proxy"
+                    readonly property string routeLabel: backend.workspace === "http" ? "普通默认：" : "视频默认："
+                    text: routeLabel + (needsProxy ? (backend.proxyAvailable ? "代理可用" : "代理不可用") : "Direct")
                     TapHandler { onTapped: backend.openSettings("network") }
-                    statusColor: backend.proxyAvailable ? theme.success : theme.danger
+                    statusColor: !needsProxy || backend.proxyAvailable ? theme.success : theme.danger
                 }
                 StatusPill {
                     theme: window.appTheme
@@ -195,15 +199,14 @@ ApplicationWindow {
                     statusColor: theme.warning
                     TapHandler { onTapped: backend.openSettings("components") }
                 }
-                PrimaryButton { objectName: "videoWorkspaceEntry"; theme: window.appTheme; compact: true; primary: backend.workspace === "video"; text: "视频下载 " + backend.workspaceStats.video.active + "/" + backend.workspaceStats.video.cap; onClicked: backend.setWorkspace("video") }
-                PrimaryButton { objectName: "httpWorkspaceEntry"; theme: window.appTheme; compact: true; primary: backend.workspace === "http"; text: "普通下载 " + backend.workspaceStats.http.active + "/" + backend.workspaceStats.http.cap; onClicked: backend.setWorkspace("http") }
+                PrimaryButton { objectName: "videoWorkspaceEntry"; theme: window.appTheme; compact: true; primary: backend.workspace === "video"; text: (window.width < 1050 ? "视频 " : "视频下载 ") + backend.workspaceStats.video.active + "/" + backend.workspaceStats.video.cap; onClicked: backend.setWorkspace("video") }
+                PrimaryButton { objectName: "httpWorkspaceEntry"; theme: window.appTheme; compact: true; primary: backend.workspace === "http"; text: (window.width < 1050 ? "普通 " : "普通下载 ") + backend.workspaceStats.http.active + "/" + backend.workspaceStats.http.cap; onClicked: backend.setWorkspace("http") }
                 PrimaryButton { objectName: "btWorkspaceEntry"; theme: window.appTheme; compact: true; primary: backend.workspace === "bt"; text: "BT / 磁力 " + backend.workspaceStats.bt.active + "/" + backend.workspaceStats.bt.cap; onClicked: backend.setWorkspace("bt") }
                 PrimaryButton { objectName: "settingsEntry"; theme: window.appTheme; compact: true; text: "设置"; onClicked: backend.openSettings("general") }
             }
         }
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
-        ToolButton { objectName: "concurrencySummary"; visible: !window.compactBtHeight; text: backend.concurrencyUsage; implicitHeight: backend.workspace === "bt" ? 26 : 40; Layout.leftMargin: 20; font.pixelSize: 12; onClicked: backend.openSettings("general") }
 
         Rectangle {
             Layout.fillWidth: true
@@ -223,40 +226,25 @@ ApplicationWindow {
             }
         }
 
-        ScrollView {
-            id: workspaceScroll
-            objectName: "workspaceScroll"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            clip: true
-            contentWidth: availableWidth
-            property real inputHeight: backend.workspace === "video" ? (mixWarning.visible ? 218 : 190)
-                : backend.workspace === "http" ? Math.min(360, window.height * 0.42) : Math.min(400, window.height * 0.44)
-            contentHeight: backend.workspace === "bt" ? availableHeight : Math.max(availableHeight, inputHeight + 220 + (logsExpanded ? 190 : 44) + 28 + workspaceContent.spacing * 3 + 28)
         ColumnLayout {
             id: workspaceContent
-            x: 22; y: window.compactBtHeight ? 0 : backend.workspace === "bt" ? 6 : 18
-            width: workspaceScroll.availableWidth - 44
-            height: workspaceScroll.contentHeight - (window.compactBtHeight ? 0 : backend.workspace === "bt" ? 12 : 28)
-            Layout.leftMargin: 22
-            Layout.rightMargin: 22
-            Layout.topMargin: 18
-            Layout.bottomMargin: 10
-            spacing: backend.workspace === "bt" ? 6 : 14
+            objectName: "workspaceArea"
+            Layout.fillWidth: true; Layout.fillHeight: true
+            Layout.leftMargin: 16; Layout.rightMargin: 16
+            Layout.topMargin: 8; Layout.bottomMargin: 8
+            spacing: 8
 
             SectionCard {
                 objectName: "videoInputArea"
                 visible: backend.workspace === "video"
                 Layout.fillWidth: true
-                Layout.preferredHeight: mixWarning.visible ? 218 : 190
+                Layout.preferredHeight: 56
                 theme: window.appTheme
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 16
-                    spacing: 12
-
-                    Text { text: "视频下载"; color: theme.text; font.pixelSize: 16; font.weight: Font.DemiBold }
+                    anchors.margins: 8
+                    spacing: 0
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -265,7 +253,7 @@ ApplicationWindow {
                             id: urlField
                             objectName: "videoSource"
                             Layout.fillWidth: true
-                            implicitHeight: 44
+                            implicitHeight: 38
                             placeholderText: "粘贴 YouTube、Bilibili 或其他 yt-dlp 可解析链接"
                             color: theme.text
                             placeholderTextColor: theme.subtle
@@ -283,128 +271,102 @@ ApplicationWindow {
                                 border.color: parent.activeFocus ? theme.accent : theme.border
                             }
                         }
-                        PrimaryButton { theme: window.appTheme; text: "粘贴"; onClicked: backend.requestPaste() }
-                        PrimaryButton { theme: window.appTheme; text: "清空"; onClicked: { urlField.clear(); urlField.forceActiveFocus() } }
                         PrimaryButton {
-                            theme: window.appTheme
+                            theme: window.appTheme; compact: true
                             text: backend.analysisBusy ? "取消分析" : "分析"
                             enabled: !backend.toolUpdateService.updating
                                 && (backend.analysisBusy || urlField.text.trim().length > 0)
                             onClicked: backend.analysisBusy ? backend.cancelAnalysis() : backend.analyze(urlField.text, window.selectedDownloadScope)
                         }
                         PrimaryButton {
-                            objectName: "videoStart"; theme: window.appTheme; primary: true; text: "立即下载"
+                            objectName: "videoStart"; theme: window.appTheme; compact: true; primary: true; text: "下载"
                             enabled: !backend.toolUpdateService.updating
                                 && urlField.text.trim().length > 0
                                 && (window.selectedDownloadScope !== "playlist" || window.analysisMatchesSelection)
                             onClicked: backend.addDownload(urlField.text, true, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text, window.selectedDownloadScope)
                         }
                         PrimaryButton {
-                            objectName: "videoEnqueue"; theme: window.appTheme; text: "加入视频队列"
-                            enabled: !backend.toolUpdateService.updating
-                                && urlField.text.trim().length > 0
-                                && (window.selectedDownloadScope !== "playlist" || window.analysisMatchesSelection)
-                            onClicked: backend.addDownload(urlField.text, false, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text, window.selectedDownloadScope)
+                            objectName: "videoOptions"; theme: window.appTheme; compact: true; text: "选项"
+                            onClicked: videoOptions.open()
                         }
                     }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 10
-                        ThemedComboBox { id: qualityCombo; objectName: "mainQualityCombo"; theme: window.appTheme; Layout.preferredWidth: 150; model: ["原始最高","最高 4K","最高 2K","最高 1080p","最高 720p","仅音频","自定义格式"]; currentIndex: Math.max(0, model.indexOf(backend.defaultQuality)) }
-                        ThemedComboBox { id: containerCombo; objectName: "mainContainerCombo"; theme: window.appTheme; Layout.preferredWidth: 108; model: ["自动","MKV","MP4","WebM","M4A","MP3"]; currentIndex: Math.max(0, model.map(function(x){ return x.toLowerCase() }).indexOf((backend.defaultContainer || "mkv").toLowerCase())) }
-                        TextField {
-                            id: pathField
-                            objectName: "mainDownloadDirectoryField"
-                            Layout.fillWidth: true
-                            implicitHeight: 38
-                            text: backend.currentDownloadDirectory
-                            color: theme.text
-                            selectByMouse: true
-                            onTextChanged: backend.setCurrentDownloadDirectory(text)
-                            background: Rectangle { radius: theme.radiusSmall; color: theme.surface; border.width: 1; border.color: parent.activeFocus ? theme.accent : theme.border }
+                    Popup {
+                        id: videoOptions; objectName: "videoOptionsDialog"; parent: Overlay.overlay; anchors.centerIn: parent
+                        width: Math.min(760, parent.width - 32); height: Math.min(460, parent.height - 32); modal: true; padding: 16
+                        background: Rectangle { color: theme.surface; radius: 12; border.width: 1; border.color: theme.border }
+                        contentItem: ColumnLayout {
+                        Text { Layout.fillWidth: true; text: "视频下载 · 本次选项（全局默认值在设置中保存）"; color: theme.text; font.pixelSize: 14; wrapMode: Text.Wrap }
+                        ScrollView {
+                            id: videoOptionsScroll; objectName: "videoOptionsScroll"
+                            Layout.fillWidth: true; Layout.fillHeight: true; contentWidth: availableWidth; clip: true
+                            ColumnLayout {
+                                width: videoOptionsScroll.availableWidth; spacing: 10
+                                GridLayout {
+                                    Layout.fillWidth: true; columns: 2; columnSpacing: 12; rowSpacing: 10
+                                    Text { text: "画质"; color: theme.muted }
+                                    ThemedComboBox { id: qualityCombo; objectName: "mainQualityCombo"; theme: window.appTheme; Layout.fillWidth: true; model: ["原始最高","最高 4K","最高 2K","最高 1080p","最高 720p","仅音频","自定义格式"]; currentIndex: Math.max(0, model.indexOf(backend.defaultQuality)) }
+                                    Text { text: "容器"; color: theme.muted }
+                                    ThemedComboBox { id: containerCombo; objectName: "mainContainerCombo"; theme: window.appTheme; Layout.fillWidth: true; model: ["自动","MKV","MP4","WebM","M4A","MP3"]; currentIndex: Math.max(0, model.map(function(x){ return x.toLowerCase() }).indexOf((backend.defaultContainer || "mkv").toLowerCase())) }
+                                    Text { text: "本次路由"; color: theme.muted }
+                                    ThemedComboBox { id: routeCombo; objectName: "mainRouteCombo"; theme: window.appTheme; Layout.fillWidth: true; property var values: ["auto", "direct", "proxy"]; model: ["默认网络策略", "本次直连", "使用代理规则"] }
+                                    Text { visible: qualityCombo.currentText === "自定义格式"; text: "格式表达式"; color: theme.muted }
+                                    TextField { id: customFormatField; visible: qualityCombo.currentText === "自定义格式"; Layout.fillWidth: true; placeholderText: "yt-dlp 格式表达式"; color: theme.text; selectByMouse: true }
+                                }
+                                Text { text: "保存目录"; color: theme.muted }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    TextField { id: pathField; objectName: "mainDownloadDirectoryField"; Layout.fillWidth: true; implicitHeight: 38; text: backend.currentDownloadDirectory; color: theme.text; selectByMouse: true; onTextChanged: backend.setCurrentDownloadDirectory(text) }
+                                    PrimaryButton { theme: window.appTheme; compact: true; text: "浏览"; onClicked: { var chosen = backend.chooseDownloadDirectory(pathField.text); if (chosen) pathField.text = chosen } }
+                                    PrimaryButton { theme: window.appTheme; compact: true; text: "打开"; onClicked: backend.openDirectory(pathField.text) }
+                                }
+                                CheckBox { id: forceDirect; text: "本次强制直连"; visible: false }
+                                RowLayout {
+                                    Layout.fillWidth: true; visible: window.youtubeContext.isYouTube === true
+                                    Text { text: "下载范围"; color: theme.muted }
+                                    ThemedComboBox { id: scopeCombo; objectName: "downloadScopeCombo"; theme: window.appTheme; Layout.fillWidth: true; model: ["仅当前视频", "整个播放列表"]; property var values: ["current_video", "playlist"]; currentIndex: window.selectedDownloadScope === "playlist" ? 1 : 0; enabled: window.youtubeContext.hasVideo && window.youtubeContext.hasPlaylist; onActivated: window.selectedDownloadScope = values[currentIndex] }
+                                    PrimaryButton { theme: window.appTheme; compact: true; text: "播放列表分析"; visible: window.youtubeContext.hasPlaylist === true; enabled: !backend.toolUpdateService.updating && !backend.playlistAnalysisBusy; onClicked: backend.openPlaylistInspector(urlField.text) }
+                                }
+                                Text { Layout.fillWidth: true; visible: window.youtubeContext.isMix === true && window.selectedDownloadScope === "playlist"; text: "这是 YouTube 自动生成的动态合辑，条目数量可能很多并会随时间变化。"; color: theme.warning; wrapMode: Text.Wrap }
+                            }
                         }
-                        PrimaryButton { theme: window.appTheme; compact: true; text: "浏览"; onClicked: { var chosen = backend.chooseDownloadDirectory(pathField.text); if (chosen) pathField.text = chosen } }
-                        PrimaryButton { theme: window.appTheme; compact: true; text: "打开"; onClicked: backend.openDirectory(pathField.text) }
-                        CheckBox { id: forceDirect; text: "本次强制直连"; visible: false }
-                        ThemedComboBox {
-                            id: routeCombo
-                            objectName: "mainRouteCombo"
-                            theme: window.appTheme
-                            visible: true
-                            Layout.preferredWidth: visible ? 112 : 0
-                            property var values: ["auto", "direct", "proxy"]
-                            model: ["默认网络策略", "本次直连", "使用代理规则"]
-                        }
-                        TextField {
-                            id: customFormatField
-                            visible: qualityCombo.currentText === "自定义格式"
-                            Layout.preferredWidth: visible ? 170 : 0
-                            placeholderText: "yt-dlp 格式表达式"
-                            color: theme.text
-                            selectByMouse: true
-                            background: Rectangle { radius: theme.radiusSmall; color: theme.surface; border.width: 1; border.color: parent.activeFocus ? theme.accent : theme.border }
-                        }
-                        Text { text: backend.diskFreeText || "磁盘容量待检测"; color: theme.muted; font.pixelSize: 11 }
+                    Flow {
+                        Layout.fillWidth: true; spacing: 8
+                        PrimaryButton { objectName: "videoEnqueue"; theme: window.appTheme; compact: true; text: "加入队列"; enabled: !backend.toolUpdateService.updating && urlField.text.trim().length > 0 && (window.selectedDownloadScope !== "playlist" || window.analysisMatchesSelection); onClicked: { backend.addDownload(urlField.text, false, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text, window.selectedDownloadScope); videoOptions.close() } }
+                        PrimaryButton { theme: window.appTheme; compact: true; text: "粘贴"; onClicked: backend.requestPaste() }
+                        PrimaryButton { theme: window.appTheme; compact: true; text: "清空链接"; onClicked: { urlField.clear(); videoOptions.close(); urlField.forceActiveFocus() } }
+                        PrimaryButton { theme: window.appTheme; compact: true; text: "全局默认设置"; onClicked: { videoOptions.close(); backend.openSettings("video") } }
+                        PrimaryButton { theme: window.appTheme; compact: true; text: "完成"; onClicked: videoOptions.close() }
                     }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        visible: window.youtubeContext.isYouTube === true
-                        Text { text: "下载范围"; color: theme.muted; font.pixelSize: 12 }
-                        ThemedComboBox {
-                            id: scopeCombo
-                            theme: window.appTheme
-                            objectName: "downloadScopeCombo"
-                            Layout.preferredWidth: 150
-                            model: ["仅当前视频", "整个播放列表"]
-                            property var values: ["current_video", "playlist"]
-                            currentIndex: window.selectedDownloadScope === "playlist" ? 1 : 0
-                            enabled: window.youtubeContext.hasVideo && window.youtubeContext.hasPlaylist
-                            onActivated: window.selectedDownloadScope = values[currentIndex]
                         }
-                        PrimaryButton {
-                            theme: window.appTheme
-                            compact: true
-                            text: "播放列表分析"
-                            visible: window.youtubeContext.hasPlaylist === true
-                            enabled: !backend.toolUpdateService.updating && !backend.playlistAnalysisBusy
-                            onClicked: backend.openPlaylistInspector(urlField.text)
-                        }
-                        Text {
-                            id: mixWarning
-                            Layout.fillWidth: true
-                            visible: window.youtubeContext.isMix === true && window.selectedDownloadScope === "playlist"
-                            text: "这是 YouTube 自动生成的动态合辑，条目数量可能很多并会随时间变化。"
-                            color: theme.warning
-                            font.pixelSize: 11
-                            wrapMode: Text.Wrap
-                        }
-                        Item { Layout.fillWidth: !mixWarning.visible }
                     }
                 }
             }
 
             SectionCard {
                 objectName: "httpInputArea"; visible: backend.workspace === "http"
-                Layout.fillWidth: true; Layout.preferredHeight: Math.min(360, window.height * 0.42)
+                Layout.fillWidth: true; Layout.preferredHeight: 56
                 theme: window.appTheme
-                HttpImportPane { anchors.fill: parent; anchors.margins: 14; theme: window.appTheme; backend: window.backend }
+                HttpImportPane { anchors.fill: parent; anchors.margins: 8; theme: window.appTheme; backend: window.backend }
             }
             SectionCard {
                 objectName: "btInputArea"; visible: backend.workspace === "bt"
-                Layout.fillWidth: true; Layout.minimumHeight: workspaceContent.width < 736 ? 236 : 204
-                Layout.preferredHeight: Math.max(Layout.minimumHeight, Math.min(workspaceContent.height * 0.58, workspaceContent.height - (window.compactBtHeight ? 190 : 300)))
+                Layout.fillWidth: true; Layout.preferredHeight: 56
                 theme: window.appTheme
-                BtImportPane { anchors.fill: parent; anchors.margins: 8; theme: window.appTheme; backend: window.backend }
+                RowLayout {
+                    anchors.fill: parent; anchors.margins: 8; spacing: 8
+                    TextField { id: btEntrySource; objectName: "btEntrySource"; Layout.fillWidth: true; implicitHeight: 38; selectByMouse: true; placeholderText: "Magnet 或种子 URL"; onAccepted: window.openBtImport(text) }
+                    PrimaryButton { objectName: "btOpenTorrent"; theme: window.appTheme; compact: true; text: "打开 torrent"; enabled: backend.btImports.inputEditable; onClicked: { var chosen = backend.btController.chooseTorrent(); if (chosen) window.openBtImport(chosen) } }
+                    PrimaryButton { objectName: "btAddTask"; theme: window.appTheme; compact: true; primary: true; text: "新增任务"; onClicked: window.openBtImport(btEntrySource.text) }
+                    Text { text: ({loopback: "Loopback", direct: "Direct", socks5: "SOCKS5 TCP"})[backend.btController.networkProfile.mode]; color: theme.muted; font.pixelSize: 11 }
+                }
             }
 
             RowLayout {
                 objectName: "workspaceTaskArea"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumHeight: window.compactBtHeight ? 184 : 220
-                spacing: 14
+                Layout.minimumHeight: 120
+                spacing: 0
 
                 SectionCard {
                     Layout.fillWidth: true
@@ -414,8 +376,8 @@ ApplicationWindow {
 
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: window.compactBtHeight ? 4 : 14
-                        spacing: window.compactBtHeight ? 4 : 10
+                        anchors.margins: 8
+                        spacing: 8
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -423,16 +385,26 @@ ApplicationWindow {
                             Text { text: "· " + backend.workspaceStats[backend.workspace].total + " 个任务"; color: theme.muted; font.pixelSize: 12 }
                             Item { Layout.fillWidth: true }
                             PrimaryButton {
+                                objectName: "videoAnalysisButton"
                                 theme: window.appTheme
                                 compact: true
-                                visible: window.compactMode && backend.workspace === "video"
+                                visible: backend.workspace === "video"
                                 text: "分析详情"
                                 enabled: backend.analysisBusy || !!window.visibleAnalysisResult.title
                                 onClicked: compactAnalysis.open()
                             }
+                            ThemedComboBox {
+                                objectName: "taskViewChoice"; theme: window.appTheme
+                                model: ["紧凑卡片", "紧凑列表"]
+                                currentIndex: backend.taskViews[backend.workspace] === "list" ? 1 : 0
+                                onActivated: {
+                                    backend.setTaskView(backend.workspace, currentIndex === 1 ? "list" : "cards")
+                                    currentIndex = Qt.binding(function() { return backend.taskViews[backend.workspace] === "list" ? 1 : 0 })
+                                }
+                            }
                             PrimaryButton { theme: window.appTheme; compact: true; text: "全部开始"; enabled: !backend.toolUpdateService.updating; onClicked: backend.startAll() }
                             PrimaryButton { theme: window.appTheme; compact: true; text: "清理已完成"; onClicked: backend.clearCompleted() }
-                            PrimaryButton { visible: window.compactBtHeight; theme: window.appTheme; compact: true; text: "日志"; onClicked: btLogDialog.open() }
+                            PrimaryButton { theme: window.appTheme; compact: true; text: "日志"; onClicked: btLogDialog.open() }
                         }
 
                         StackLayout {
@@ -446,22 +418,12 @@ ApplicationWindow {
                     }
                 }
 
-                AnalysisCard {
-                    objectName: "videoAnalysisPanel"
-                    visible: !window.compactMode && backend.workspace === "video"
-                    Layout.preferredWidth: visible ? 350 : 0
-                    Layout.maximumWidth: 420
-                    Layout.fillHeight: true
-                    theme: window.appTheme
-                    result: window.visibleAnalysisResult
-                    busy: backend.analysisBusy
-                }
             }
 
             Rectangle {
                 Layout.fillWidth: true
-                visible: !window.compactBtHeight
-                Layout.preferredHeight: backend.workspace === "bt" ? 32 : logsExpanded ? 190 : 44
+                visible: logsExpanded
+                Layout.preferredHeight: 160
                 radius: theme.radius
                 color: theme.surface
                 border.width: 1
@@ -512,11 +474,24 @@ ApplicationWindow {
                 Text { text: "下载中 " + backend.activeCount; color: theme.info; font.pixelSize: 11 }
                 Text { text: "已完成 " + backend.completedCount; color: theme.success; font.pixelSize: 11 }
                 Text { text: "失败 " + backend.failedCount; color: backend.failedCount > 0 ? theme.danger : theme.muted; font.pixelSize: 11 }
+                Text { text: backend.diskFreeText; color: theme.muted; font.pixelSize: 11; elide: Text.ElideRight; Layout.maximumWidth: 170 }
                 Item { Layout.fillWidth: true }
                 Text { text: backend.statusMessage || "就绪"; color: theme.muted; font.pixelSize: 11; elide: Text.ElideRight; Layout.maximumWidth: 500 }
             }
         }
-        }
+    }
+
+    function openBtImport(source) {
+        btImportDialog.open()
+        btImportPane.sourceText = source
+        if (source.trim().length > 0) backend.btImports.submitPreviewInput(source, "", false, false)
+    }
+    Dialog {
+        id: btImportDialog; objectName: "btImportDialog"; parent: Overlay.overlay; anchors.centerIn: parent
+        title: "添加 BT 任务"; modal: true; width: Math.min(900, window.width - 32); height: Math.min(640, window.height - 32)
+        onClosed: backend.btImports.cancelInputPreview()
+        background: Rectangle { color: theme.surface; radius: 12; border.width: 1; border.color: theme.border }
+        contentItem: BtImportPane { id: btImportPane; theme: window.appTheme; backend: window.backend }
     }
 
     Dialog {

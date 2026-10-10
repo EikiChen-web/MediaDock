@@ -14,7 +14,7 @@ from mediadock.models.settings import AppSettings, rate_limit
 from mediadock.services.settings_service import SettingsService
 from mediadock.ui.bt_file_model import BtFileModel
 from test_aria2_ui import backend, qapp, ROOT
-from test_bt_tracker_selection_qml import settle
+from test_bt_tracker_selection_qml import click, settle
 
 
 @pytest.mark.parametrize("nested", [False, True])
@@ -200,6 +200,7 @@ def test_fixed_bt_actions_tree_queue_and_settings_routes(backend, qapp, size):
     engine.setInitialProperties({"backend": backend}); engine.load(QUrl.fromLocalFile(str(ROOT / "src/mediadock/qml/Main.qml")))
     try:
         window = engine.rootObjects()[0]; window.setWidth(size[0]); window.setHeight(size[1]); backend.setWorkspace("bt"); settle(qapp)
+        click(window, window.findChild(QObject, "btAddTask"), qapp)
         files = window.findChild(QObject, "btPreviewFiles")
         files.setProperty("contentY", 4000); settle(qapp)
         for name in ("btDirectory", "btBrowseDirectory", "btEnqueue", "btStart"):

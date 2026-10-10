@@ -72,7 +72,7 @@ def test_local_picker_reads_automatically_and_cancel_or_invalid_does_not(backend
     engine, window, warnings = scene(backend)
     try:
         backend.setWorkspace('bt'); settle(qapp)
-        click(window, window.findChild(QObject, 'btChooseTorrent'), qapp)
+        click(window, window.findChild(QObject, 'btOpenTorrent'), qapp)
         assert len(calls) == 1 and calls[0][0] == str(path)
         assert window.findChild(QObject, 'btPreviewStatus').property('text') == '正在读取文件清单'
         assert not backend._queue.tasks
@@ -127,6 +127,7 @@ def test_debounce_revalidation_failure_clears_visible_progress(backend, qapp, tm
     engine, window, warnings = scene(backend)
     try:
         backend.setWorkspace('bt'); settle(qapp)
+        click(window, window.findChild(QObject, 'btAddTask'), qapp)
         window.findChild(QObject, 'btSource').setProperty('text', str(path)); settle(qapp)
         assert window.findChild(QObject, 'btPreviewBusy').property('running')
         if change == 'remove':
@@ -172,7 +173,9 @@ def test_two_switches_cancel_save_restart_and_single_header(backend, qapp, theme
     engine, window, warnings = scene(backend)
     try:
         assert len(window.findChildren(QObject, 'httpProxyStatus')) == 1
-        assert window.findChild(QObject, 'httpProxyStatus').property('text').startswith('HTTP 代理')
+        badge = window.findChild(QObject, 'httpProxyStatus')
+        assert badge.property('text').startswith('视频默认：')
+        assert badge.property('needsProxy') == (backend.settings['defaultRoute'] == 'proxy')
         backend.openSettings('bt'); settle(qapp)
         manual = window.findChild(QObject, 'globalManualTrackersEnabled'); urls = window.findChild(QObject, 'globalUrlTrackersEnabled')
         assert not manual.property('checked') and not urls.property('checked') and not fetches
@@ -323,6 +326,7 @@ def test_local_creation_feedback_is_visible_and_bound_to_created_snapshot(backen
     engine, window, warnings = scene(backend)
     try:
         backend.setWorkspace('bt'); settle(qapp)
+        click(window, window.findChild(QObject, 'btAddTask'), qapp)
         window.findChild(QObject, 'btSource').setProperty('text', str(torrent(tmp_path)))
         until(qapp, lambda: len(calls) == 1)
         value = metadata(); value.update(private=False, profile=default_profile())

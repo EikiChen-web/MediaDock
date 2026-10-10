@@ -9,6 +9,7 @@ Item {
     readonly property var controller: backend.btController
     property bool directoryEdited: false
     property bool batchExpanded: false
+    property alias sourceText: source.text
     Component.onCompleted: directory.text = backend.btDownloadDirectory
     Connections {
         target: root.backend
@@ -100,7 +101,7 @@ Item {
     }
     Dialog {
         id: supplementDialog; title: "本次 Magnet 公共来源"; modal: true; anchors.centerIn: Overlay.overlay
-        width: Math.min(660, root.backend ? root.Window.window.width - 40 : 660)
+        width: Math.min(660, root.Window.window ? root.Window.window.width - 40 : 660)
         contentItem: ColumnLayout {
             TextArea { id: supplements; Layout.fillWidth: true; Layout.preferredHeight: 80; placeholderText: "本次补充 Tracker，一行一个"; wrapMode: Text.Wrap; enabled: !root.controller.busy }
             CheckBox { id: publicMagnet; text: "我声明此 Magnet 为公开资源"; enabled: !root.controller.busy }
@@ -111,7 +112,7 @@ Item {
     }
     Dialog {
         id: batchDialog; title: "批量导入"; modal: true; anchors.centerIn: Overlay.overlay
-        width: Math.min(680, root.Window.window.width - 40); height: Math.min(460, root.Window.window.height - 40)
+        width: Math.min(680, root.Window.window ? root.Window.window.width - 40 : 680); height: Math.min(460, root.Window.window ? root.Window.window.height - 40 : 460)
         onClosed: root.batchExpanded = false
         contentItem: ColumnLayout {
             TextArea { id: batchInput; Layout.fillWidth: true; Layout.preferredHeight: 60; placeholderText: "多行 Magnet / 种子 URL"; wrapMode: Text.Wrap }

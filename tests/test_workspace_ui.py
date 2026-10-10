@@ -38,12 +38,13 @@ def test_models_navigation_drafts_scoped_start_and_counters(backend, qapp, tmp_p
     engine, window, warnings = scene(backend)
     try:
         urls = window.findChild(QObject, "fileDownloadUrls"); urls.setProperty("text", "https://example.test/draft?token=local")
-        source = window.findChild(QObject, "btSource"); source.setProperty("text", "magnet:?xt=urn:btih:" + "b" * 40)
+        source = window.findChild(QObject, "btEntrySource"); source.setProperty("text", "magnet:?xt=urn:btih:" + "b" * 40)
         for kind, task, model in (("video", video, backend.videoTaskModel), ("http", http, backend.httpTaskModel), ("bt", bt, backend.btTaskModel)):
             backend.setWorkspace(kind); settle(qapp)
             assert model.rowCount() == 1 and model.task(task["id"])["queue_kind"] == kind
             assert window.findChild(QObject, kind + "TaskList").property("visible")
-            assert window.findChild(QObject, "videoAnalysisPanel").property("visible") == (kind == "video" and not window.property("compactMode"))
+            assert window.findChild(QObject, "videoAnalysisButton").property("visible") == (kind == "video")
+            assert not window.findChild(QObject, "videoAnalysisPanel").property("visible")
             backend.selectWorkspaceTask(kind, task["id"])
             backend.startAll()
             assert started[-1] == task["id"] and len(started) == len(backend._queue.running_ids)
@@ -113,17 +114,19 @@ def test_settings_saved_geometry_clamped_to_live_available_screen(backend, qapp)
 
 
 @pytest.mark.parametrize("kind", ["video", "http", "bt"])
-def test_small_workspace_can_scroll_to_complete_task_viewport(backend, qapp, kind):
+def test_small_workspace_has_independent_task_viewport(backend, qapp, kind):
     engine, window, warnings = scene(backend)
     try:
         window.resize(910, 512); backend.setWorkspace(kind); settle(qapp)
-        scroll = window.findChild(QObject, "workspaceScroll"); flick = scroll.property("contentItem")
-        flick.setProperty("contentY", max(0, flick.property("contentHeight") - flick.height())); settle(qapp)
+        assert window.findChild(QObject, "workspaceScroll") is None
+        area = window.findChild(QObject, "workspaceArea")
+        entry = window.findChild(QObject, kind + "InputArea")
         task_list = window.findChild(QObject, kind + "TaskList")
         assert task_list.height() >= 140
         top = task_list.mapToScene(QPointF(0, 0)).y()
-        viewport_top = scroll.mapToScene(QPointF(0, 0)).y()
-        assert top >= viewport_top - 1 and top + task_list.height() <= viewport_top + scroll.height() + 1
+        viewport_top = area.mapToScene(QPointF(0, 0)).y()
+        assert entry.height() <= 60
+        assert top >= viewport_top + entry.height() and top + task_list.height() <= viewport_top + area.height() + 1
         assert not warnings, warnings
     finally:
         dispose_qml_engine(engine)

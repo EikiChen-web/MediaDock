@@ -8,12 +8,14 @@ ListView {
     required property var theme
     required property string workspaceKind
     property string selectedTaskId: backend.workspaceSelection(workspaceKind)
+    property string viewMode: backend.taskViews[workspaceKind] || "cards"
     objectName: workspaceKind + "TaskList"
     Accessible.role: Accessible.Grouping
     Accessible.name: "任务队列 · " + workspaceKind
     Accessible.id: objectName
     clip: true
-    spacing: 9
+    spacing: viewMode === "list" ? 3 : 8
+    reuseItems: true
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar { }
     delegate: TaskDelegate {
@@ -21,6 +23,7 @@ ListView {
         width: root.width - (root.ScrollBar.vertical.visible ? 14 : 0)
         theme: root.theme
         backend: root.backend
+        listMode: root.viewMode === "list"
         taskId: model.taskId; title: model.title; mediaTitle: model.mediaTitle
         author: model.author; site: model.site; status: model.status; statusText: model.statusText
         progress: model.progress; speed: model.speed; sizeText: model.sizeText; eta: model.eta
