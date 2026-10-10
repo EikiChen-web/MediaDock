@@ -130,7 +130,7 @@ def test_sparse_part_is_not_progress_and_stale_recovery_event_ignored(harness, q
         stream.truncate(100*1024*1024)
     harness.queue.update_progress(task_id, downloaded_bytes=12345, total_bytes=200*1024*1024)
     model = TaskListModel(harness.queue.tasks)
-    assert model.data(model.index(0), model.SizeTextRole).startswith("12.1 KB")
+    assert model.data(model.index(0), model.SizeTextRole).startswith("12.1 KiB")
     attempt = Attempt(task_id, 1, harness.engine.owner.session, transfer, 2)
     attempt.epoch = 1
     harness.engine.attempts[task_id] = attempt

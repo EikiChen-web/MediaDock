@@ -19,6 +19,17 @@ ColumnLayout {
     readonly property bool validSelection: selectedTrackerId.length > 0 && selectionTaskId === taskId
         && selectionRevision === snapshot.revision && backend.taskTrackerModel.indexForId(selectedTrackerId) >= 0
     property bool sortByUrl: false
+    property real nowSeconds: Date.now() / 1000
+    function announceTime(value) {
+        if (value == null || !isFinite(value)) return "未知"
+        var seconds = Math.ceil(value - nowSeconds)
+        if (seconds <= 0) return "现在可以通告"
+        return "等待 " + (seconds < 60 ? seconds + " 秒" : Math.ceil(seconds / 60) + " 分钟")
+            + "（" + new Date(value * 1000).toLocaleTimeString() + "）"
+    }
+    Timer { interval: 1000; repeat: true; running: root.active && list.count > 0
+        onRunningChanged: if (running) root.nowSeconds = Date.now() / 1000
+        onTriggered: root.nowSeconds = Date.now() / 1000 }
     onSortByUrlChanged: backend.taskTrackerModel.setSorted(sortByUrl)
     onActiveChanged: backend.setTaskTrackerVisible(taskId, generation, active)
     Component.onCompleted: backend.setTaskTrackerVisible(taskId, generation, active)
@@ -79,8 +90,8 @@ ColumnLayout {
                     Layout.fillWidth: true; readOnly: true; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere; textFormat: TextEdit.PlainText
                     text: row.modelData.label + "\n" + ({original: "原始", manual: "手动", imported: "来源"})[row.modelData.source]
                         + " · Tier " + row.modelData.tier + " · " + row.modelData.state
-                        + "\n最后错误：" + (row.modelData.error_code == null ? "未知" : row.modelData.error_code)
-                        + " · 下次允许通告：" + (row.modelData.next_allowed == null ? "未知" : new Date(row.modelData.next_allowed * 1000).toLocaleTimeString())
+                        + "\n最后错误：" + (row.modelData.error_code == null ? "暂无错误记录" : (row.modelData.error_category || "未知类别") + ":" + row.modelData.error_code)
+                        + " · 下次允许通告：" + root.announceTime(row.modelData.next_allowed)
                     color: row.selected ? root.theme.comboSelectedText : root.theme.text; selectionColor: root.theme.accent; selectedTextColor: "white"
                     TapHandler {
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
@@ -101,8 +112,9 @@ ColumnLayout {
         PrimaryButton { objectName: "trackerRestore"; theme: root.theme; text: "恢复原始"; enabled: root.snapshot.editable || false; onClicked: root.backend.editTaskTracker(root.taskId, root.generation, root.snapshot.revision, "restore", "", "") }
         PrimaryButton { objectName: "trackerAnnounce"; theme: root.theme; text: "重新通告"; enabled: root.snapshot.can_announce || false; onClicked: root.backend.announceTaskTrackers(root.taskId, root.generation, root.snapshot.revision) }
         PrimaryButton { objectName: "taskSourceEntry"; theme: root.theme; text: "从来源添加"; enabled: root.canEdit; onClicked: sourceDialog.open() }
-        ToolButton { objectName: "trackerSort"; text: root.sortByUrl ? "原始顺序" : "按地址排序"; onClicked: root.sortByUrl = !root.sortByUrl }
+        PrimaryButton { objectName: "trackerSort"; theme: root.theme; compact: true; text: root.sortByUrl ? "原始顺序" : "按地址排序"; onClicked: root.sortByUrl = !root.sortByUrl }
     }
+    Text { objectName: "trackerSelectionHint"; visible: root.canEdit && !root.validSelection; text: "先选择一行 Tracker，才能编辑或删除。"; color: root.theme.muted; Layout.fillWidth: true; wrapMode: Text.Wrap }
     Dialog {
         id: sourceDialog; objectName: "taskTrackerSourceDialog"
         parent: Overlay.overlay; anchors.centerIn: parent; title: "从来源添加 Tracker"; modal: true; closePolicy: Popup.CloseOnEscape

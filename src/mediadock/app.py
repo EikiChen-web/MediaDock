@@ -94,6 +94,15 @@ def run_application(
         return 2
 
     app.aboutToQuit.connect(backend.prepareExit)
+    metrics = None
+    if os.environ.get('MEDIADOCK_UI_METRICS') == '1' and os.environ.get('MEDIADOCK_DATA_DIR'):
+        try:
+            from mediadock.services.gui_metrics import GuiMetrics
+            metrics = GuiMetrics(backend, engine.rootObjects()[0], app)
+        except Exception as error:
+            # Optional QA instrumentation must not break the normal product
+            # lifecycle. Missing/invalid receipts fail the measurement gate.
+            print('GUI metrics initialization unavailable: ' + type(error).__name__, file=sys.stderr)
     # Used by CI and the packaged-executable launch check.  The complete QML
     # scene is created and allowed to process asynchronous startup signals.
     if screenshot_path:
@@ -113,8 +122,22 @@ def run_application(
         # QQmlContext does not own Python context objects.  Destroy the engine
         # first, while backend/taskModel are still strongly referenced, so QML
         # bindings cannot be reevaluated against a null context during shutdown.
-        backend.prepareExit()
-        dispose_qml_engine(engine)
+        try:
+            backend.prepareExit()
+        finally:
+            try:
+                if metrics is not None:
+                    metrics.finish()
+            except Exception as error:
+                metrics = None
+                print('GUI metrics finalization unavailable: ' + type(error).__name__, file=sys.stderr)
+            finally:
+                dispose_qml_engine(engine)
+    if metrics is not None:
+        try:
+            metrics.save()
+        except Exception as error:
+            print('GUI metrics output unavailable: ' + type(error).__name__, file=sys.stderr)
     return exit_code
 
 

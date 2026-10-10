@@ -502,7 +502,7 @@ class BtEngine(QObject):
             cached = {row["id"]: row for row in bt.get("tracker_status", [])}
             for row in states:
                 previous = cached.get(row["id"], {})
-                row.update({key: previous[key] for key in ("state", "error_code", "next_allowed") if key in previous})
+                row.update({key: previous[key] for key in ("state", "error_code", "error_category", "next_allowed") if key in previous})
         return {"task_id": task_id, "rows": states, "revision": config["revision"],
                 "applied_revision": config["applied_revision"], "private": bool(bt.get("private")),
                 "editable": not bool(bt.get("private")) and (bt.get("private") is False or bool(bt.get("public_tracker_consent")))
@@ -816,6 +816,7 @@ class BtEngine(QObject):
         if "trackers" in bt:
             bt["trackers"]["applied_revision"] = None
         bt["phase"] = "checking"
+        bt.update(restoring=True, upload_rate=0, connected_peers=0, connected_seeds=0, file_verified=False)
         bt.setdefault("network_history", []).append({"attempt": bt["attempt"],
             "profile": deepcopy(self._profile), "requested_at": time.time(), "bound": False})
         self.queue.update_bt(task["id"], bt, phase="checking")
@@ -1063,11 +1064,14 @@ class BtEngine(QObject):
                 if attempt.task == self._files_task:
                     self.managed_files.update_progress(value['file_progress'], value.get('file_transferred', []), value.get('file_verified', False))
                 return
-            bt.update(phase=value["phase"], upload_rate=value["upload_rate"],
+            verified = value.get('file_verified') is True
+            bt.update(phase=value["phase"], restoring=not verified, upload_rate=value["upload_rate"] if verified else 0,
                       uploaded=value["uploaded"], connected_peers=value["peers"], connected_seeds=value["connected_seeds"],
-                      full_seed=value["full_seed"], file_progress=value["file_progress"],
+                      full_seed=value["full_seed"],
                       resume_state=value["resume_state"], tracker_error=value["tracker_error"])
-            bt.update(file_transferred=value.get('file_transferred', []), file_verified=value.get('file_verified', False))
+            bt['file_verified'] = verified
+            if verified:
+                bt.update(file_progress=value['file_progress'], file_transferred=value.get('file_transferred', []))
             bt.update(network_status=value.get("network_status", {}), peer_sources=value.get("peer_sources", {}),
                       protocol_download=value.get("protocol_download", 0), host_version=HOST_VERSION,
                       tracker_state=value.get("tracker_state", "idle"))
@@ -1080,9 +1084,17 @@ class BtEngine(QObject):
             self.queue.update_bt(attempt.task, bt, phase=value["phase"])
             self.refresh_files({**task, 'raw_options': {**task['raw_options'], 'bt': bt}})
             self.queue.observe_bt(attempt.task, attempt.attempt, self._profile["generation"], value)
-            self.queue.update_progress(attempt.task, downloaded_bytes=value["downloaded"],
-                total_bytes=value["total"], speed=value["download_rate"],
-                progress=100 * value["downloaded"] / value["total"] if value["total"] else 0)
+            if verified:
+                rate = value['download_rate'] if value['phase'] == 'downloading' else 0
+                remaining = max(0, value['total'] - value['downloaded'])
+                self.queue.update_progress(attempt.task, downloaded_bytes=value['downloaded'],
+                    total_bytes=value['total'], speed=rate,
+                    eta=int(remaining / rate) if rate > 0 and remaining > 0 else None,
+                    progress=100 * value['downloaded'] / value['total'] if value['total'] else 0)
+            else:
+                # A fresh native check has not established current piece state.
+                # Keep persisted bytes/progress, but discard stale speed/ETA.
+                self.queue.update_progress(attempt.task, speed=None, eta=None)
         elif kind == "stopped":
             del self.attempts[attempt.task]
             if attempt.file_operation:

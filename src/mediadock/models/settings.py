@@ -102,7 +102,7 @@ class GeneralSettings:
 @dataclass
 class NetworkSettings:
     proxy_url: str = "http://127.0.0.1:7897"
-    default_route: ProxyMode = ProxyMode.PROXY
+    default_route: ProxyMode = ProxyMode.DIRECT
     connection_timeout: int = 60
     retries: int = 5
     fragment_retries: int = 10
@@ -123,7 +123,7 @@ class NetworkSettings:
         defaults = cls()
         return cls(
             proxy_url=str(data.get("proxy_url", data.get("youtube_proxy", defaults.proxy_url))),
-            default_route=ProxyMode.DIRECT if data.get("default_route") == "direct" else ProxyMode.PROXY,
+            default_route=ProxyMode.DIRECT if data.get("default_route", defaults.default_route.value) == "direct" else ProxyMode.PROXY,
             connection_timeout=max(
                 1, int(data.get("connection_timeout", defaults.connection_timeout))
             ),

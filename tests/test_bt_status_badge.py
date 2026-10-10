@@ -58,7 +58,7 @@ def test_queued_native_phase_updates_badge_without_payload(backend, qapp, tmp_pa
             event = {"phase": value, "upload_rate": 0, "uploaded": 0, "peers": 0,
                      "connected_seeds": 0, "full_seed": False, "file_progress": [0, 0],
                      "resume_state": "missing", "tracker_error": 0, "downloaded": 0,
-                     "total": 100, "download_rate": 0}
+                     "total": 100, "download_rate": 0, "file_verified": True}
             thread = Thread(target=lambda: backend._bt_engine.emit_event(attempt, "progress", event))
             thread.start()
             thread.join(2)

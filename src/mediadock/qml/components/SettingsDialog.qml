@@ -60,7 +60,7 @@ ApplicationWindow {
         themeCombo.currentIndex = Math.max(0, themeCombo.values.indexOf(s.theme || "dark"))
         completionCombo.currentIndex = Math.max(0, completionCombo.values.indexOf(s.completionAction || "none"))
         notificationCheck.checked = s.showNotifications !== false; awakeCheck.checked = s.keepAwake === true; restoreCheck.checked = s.restoreTasks !== false
-        proxyField.text = s.proxyUrl || ""; genericRoute.currentIndex = Math.max(0, genericRoute.values.indexOf(s.defaultRoute || "proxy"))
+        proxyField.text = s.proxyUrl || ""; genericRoute.currentIndex = Math.max(0, genericRoute.values.indexOf(s.defaultRoute || "direct"))
         timeoutField.value = s.socketTimeout || 60; retriesField.value = s.retries === undefined ? 5 : s.retries
         sleepMin.value = s.sleepMin === undefined ? 8 : s.sleepMin; sleepMax.value = s.sleepMax === undefined ? 15 : s.sleepMax
         fragmentRetries.value = s.fragmentRetries === undefined ? 10 : s.fragmentRetries

@@ -1453,7 +1453,8 @@ class AppBackend(QObject):
         self._proxy_available = available
         self._network_status = "代理可用" if available else "代理不可用"
         self._queue.set_proxy_available(available)
-        self._status_message = "代理已恢复" if available else "代理不可用；使用代理的任务将等待网络"
+        if self._workspace != 'bt' and self._settings_model.network.default_route is ProxyMode.PROXY:
+            self._status_message = "代理已恢复" if available else "代理不可用；使用代理的任务将等待网络"
         self.stateChanged.emit()
 
     @Slot(str, result=str)

@@ -133,6 +133,7 @@ def test_explicit_bilibili_none_override_survives_round_trip(tmp_path) -> None:
 def test_loads_nested_app_settings_json_as_flat_controller_data(tmp_path) -> None:
     path = tmp_path / "nested.json"
     nested = AppSettings().to_dict()
+    nested["network"]["default_route"] = "proxy"
     nested["general"]["download_directory"] = r"E:\视频"
     nested["network"]["youtube_require_proxy"] = False
     nested["advanced"]["future_option"] = "kept"

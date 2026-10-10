@@ -45,7 +45,7 @@ def test_progress_event_emits_only_changed_progress_speed_eta_roles() -> None:
     ]
     index = model.index(0, 0)
     assert model.data(index, TaskListModel.ProgressRole) == 20.0
-    assert model.data(index, TaskListModel.SpeedRole) == "2.0 KB/s"
+    assert model.data(index, TaskListModel.SpeedRole) == "2.0 KiB/s"
     assert model.data(index, TaskListModel.EtaRole) == "01:30"
 
 

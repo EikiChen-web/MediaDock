@@ -354,8 +354,9 @@ def test_task_details_qml_plain_text_long_layout_and_deleted_task(backend, qapp,
         window = engine.rootObjects()[0]
         window.setProperty("width", 720)
         QTest.qWait(80)
-        assert visual_child(window.contentItem(), "taskDetailsButton") is not None
-        backend.openTaskDetails(task["id"])
+        from test_bt_tracker_selection_qml import click
+        click(window, visual_child(window.contentItem(), "taskMoreButton"), qapp)
+        click(window, visual_child(window.contentItem(), "taskDetailsButton"), qapp)
         QTest.qWait(60)
         dialog = window.findChild(QObject, "taskDetailsDialog")
         assert dialog is not None and dialog.property("visible")

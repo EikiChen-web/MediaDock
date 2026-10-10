@@ -796,8 +796,9 @@ class TaskQueue:
                     f"Cannot retry task in {task['status']} state"
                 )
             self._admit_user_start(task)
-            task["progress"] = 0.0
-            task["downloaded_bytes"] = 0
+            if not is_bt_task(task):
+                task["progress"] = 0.0
+                task["downloaded_bytes"] = 0
             task["speed"] = None
             task["eta"] = None
             task["progress_indeterminate"] = False

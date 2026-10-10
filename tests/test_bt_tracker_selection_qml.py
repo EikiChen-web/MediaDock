@@ -67,7 +67,11 @@ def test_full_dialog_gives_tracker_rows_a_complete_hit_area(tracker_view):
 def click(window, item, qapp):
     # QML controls can now belong to an independent owned QQuickWindow.
     assert item is not None and item.isVisible() and item.isEnabled()
-    window = item.window() or window
+    # Keep the engine's existing Python wrapper when the item belongs to it.
+    # PySide may invalidate that wrapper when wrapping item.window() again.
+    # Only independent BT/Settings windows need a different event target.
+    if not window.contentItem().isAncestorOf(item):
+        window = item.window() or window
     ancestor = item.parentItem()
     while ancestor is not None:
         content_y = ancestor.property("contentY")
@@ -98,7 +102,7 @@ def test_click_text_selects_identity_highlights_and_crud(tracker_view, backend, 
     # Click on the text editor, which used to consume the row's pointer event.
     text_item = visual_find(window.contentItem(), "trackerRowText_" + identity)
     assert "undefined" not in text_item.property("text")
-    assert "最后错误：未知" in text_item.property("text")
+    assert "最后错误：暂无错误记录" in text_item.property("text")
     click(window, text_item, qapp)
     assert panel.property("selectedTrackerId") == identity
     assert panel.property("validSelection")

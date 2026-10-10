@@ -191,7 +191,7 @@ def test_free_space_uses_nearest_existing_parent_and_formats(
         lambda path: calls.append(Path(path)) or SimpleNamespace(free=1536 * 1024**3),
     )
 
-    assert SystemDiagnostics.free_space_text(str(requested)) == "1.5 TB"
+    assert SystemDiagnostics.free_space_text(str(requested)) == "1.5 TiB"
     assert calls == [existing]
 
 

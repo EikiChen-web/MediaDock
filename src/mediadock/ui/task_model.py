@@ -17,8 +17,8 @@ def format_bytes(value: Any) -> str:
         size = float(value)
     except (TypeError, ValueError):
         return "—"
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if size < 1024.0 or unit == "TB":
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024.0 or unit == "TiB":
             return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
         size /= 1024.0
     return "—"
@@ -70,6 +70,8 @@ def _status_text(task: Mapping[str, Any]) -> str:
         # Queue lifecycle remains authoritative for stopped/terminal rows.
         # Native phase describes active work, even when payload is unchanged.
         if status in {"analyzing", "checking", "downloading", "sharing"}:
+            if task['raw_options']['bt'].get('restoring'):
+                return '正在恢复'
             phase = task["raw_options"]["bt"].get("phase")
             if phase in _BT_PHASE_LABELS:
                 return _BT_PHASE_LABELS[phase]
@@ -177,8 +179,8 @@ class TaskListModel(QAbstractListModel):
                 return f"{host} · {transfer.get('connections', 1)} connections"
             if is_bt_task(task):
                 bt = options["bt"]
-                return (f"↑ {format_bytes(bt.get('upload_rate', 0))}/s · "
-                        f"Peers {bt.get('connected_peers', 0)} · Seeds {bt.get('connected_seeds', 0)}")
+                return (f"已连接 {bt.get('connected_peers', 0)}（做种方 {bt.get('connected_seeds', 0)}） · "
+                        f"↑ {format_bytes(bt.get('upload_rate', 0))}/s")
             duration = (options.get("metadata") or {}).get("duration", task.get("duration"))
             return str(task.get("container", "mkv")).upper() + (" · " + format_eta(duration) if duration else "")
         if role == self.TaskIdRole:
@@ -205,6 +207,10 @@ class TaskListModel(QAbstractListModel):
             progress = task.get("progress")
             return -1.0 if progress is None else float(progress)
         if role == self.SpeedRole:
+            if str(task.get('status')) in {'completed', 'skipped', 'paused', 'cancelled', 'failed'}:
+                return ''
+            if is_bt_task(task) and task['raw_options']['bt'].get('restoring'):
+                return ''
             speed = task.get("speed")
             return f"{format_bytes(speed)}/s" if speed else ""
         if role == self.SizeTextRole:
@@ -214,6 +220,10 @@ class TaskListModel(QAbstractListModel):
                 return f"{format_bytes(downloaded or 0)} / {format_bytes(total)}"
             return format_bytes(downloaded) if downloaded else ""
         if role == self.EtaRole:
+            if task.get('status') != 'downloading' or not task.get('speed'):
+                return ''
+            if is_bt_task(task) and (task['raw_options']['bt'].get('restoring') or task['raw_options']['bt'].get('phase') != 'downloading'):
+                return ''
             return format_eta(task.get("eta"))
         if role == self.ResolutionRole:
             if is_bt_task(task):
@@ -247,9 +257,16 @@ class TaskListModel(QAbstractListModel):
                 phase = _status_text(task)
                 seeds = bt.get('connected_seeds', 0)
                 leechers = max(0, bt.get('connected_peers', 0) - seeds)
-                if bt.get('phase') == 'sharing' and not bt.get('upload_rate', 0) and not leechers:
-                    phase += " · 等待下载方"
-                return f"{phase} · 上传 {format_bytes(bt.get('upload_rate', 0))}/s · 已连接下载方 {leechers} · 已连接做种方 {seeds} · 全网 seed 未知"
+                if task.get('status') in {'checking', 'downloading'} and bt.get('restoring'):
+                    return '正在恢复；校验后更新进度'
+                if task.get('status') == 'sharing':
+                    waiting = '等待下载方 · ' if not bt.get('upload_rate', 0) and not leechers else ''
+                    return f"{waiting}已连接下载方 {leechers} · 已连接做种方 {seeds}"
+                if task.get('status') == 'downloading' and bt.get('phase') == 'waiting_peers':
+                    if bt.get('tracker_error'):
+                        return 'Tracker 返回错误；可在任务设置 → Tracker 查看。尚未连接不代表没有分享方。'
+                    return '等待可连接节点；可在任务设置 → Tracker / BT 检查来源，不能据此判断无人分享。'
+                return ''
             if is_file_task(task) and task.get("status") == "downloading":
                 transfer = task["raw_options"][NAMESPACE]
                 if transfer.get("reconnecting"):

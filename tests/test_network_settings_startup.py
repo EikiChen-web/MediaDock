@@ -137,6 +137,7 @@ def test_file_route_snapshot_is_generic_and_loopback_safe(qapp, tmp_path, monkey
     backend = make_backend(tmp_path, monkeypatch)
     backend._file_tool_status["available"] = True
     backend._settings_model.network.proxy_url = "http://127.0.0.1:23456"
+    backend._settings_model.network.default_route = ProxyMode.PROXY
     try:
         assert backend.addFileDownloads(url, str(tmp_path / "files"), "file.zip", 4, True, False)
         backend._settings_model.network.proxy_url = "http://127.0.0.1:34567"

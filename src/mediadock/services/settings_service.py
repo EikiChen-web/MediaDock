@@ -184,10 +184,17 @@ def _normalise_payload(
 ) -> dict[str, Any]:
     payload = deepcopy(dict(payload))
     network = dict(payload.get("network") or {})
+    if network.get('proxy_url') and 'default_route' not in network:
+        # Older files with an explicitly saved proxy had a Proxy default.
+        # Preserve that interpretation; an absent settings file is Direct.
+        network['default_route'] = 'proxy'
     if "proxy_url" not in network:
         legacy_proxy = payload.get("youtube_proxy", network.get("youtube_proxy"))
         if legacy_proxy is not None:
             network["proxy_url"] = legacy_proxy
+            # An explicitly saved legacy proxy is an existing user's route;
+            # the new-user Direct default must not silently replace it.
+            network.setdefault("default_route", "proxy")
     # Legacy site rules are deliberately retired, never converted to overrides.
     for key in ("youtube_proxy", "youtube_proxy_required", "youtube_require_proxy",
                 "bilibili_force_direct", "generic_route_mode", "generic_default_mode", "domain_routes"):

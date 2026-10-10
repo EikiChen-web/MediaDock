@@ -221,6 +221,10 @@ def status_rows(config, native, profile):
         if not infos and "last_error" in item:
             infos = [item]
         errors = [info.get("last_error", {}).get("value", 0) for info in infos]
+        last_error = next((info.get('last_error', {}) for info in infos if info.get('last_error', {}).get('value')), {})
+        error_category = str(last_error.get('category') or '')
+        if not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', error_category):
+            error_category = ''
         def timestamp(value):
             if isinstance(value, datetime):
                 value = (value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value).timestamp()
@@ -233,6 +237,7 @@ def status_rows(config, native, profile):
                  )
         result.append({"id": row["id"], "label": safe_label(row["url"]), "tier": row["tier"],
                        "source": row["source"], "state": state, "error_code": next((n for n in errors if n), None),
+                       "error_category": error_category,
                        "unavailable_code": "" if category == "supported_tracker" else category,
                        "next_allowed": max(next_times) if next_times else None})
     return result

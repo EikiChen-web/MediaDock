@@ -27,7 +27,7 @@ Item {
                     anchors.fill: parent; anchors.margins: 4; spacing: 2
                     RowLayout {
                         Layout.fillWidth: true
-                        CheckBox { objectName: "btManagedCheck"; Accessible.name: row.model.path; tristate: true; checkState: row.model.checkState; enabled: !root.state.busy; nextCheckState: function() { return checkState === Qt.Checked ? Qt.Unchecked : Qt.Checked }; onClicked: root.controller.managedFileModel.selectNode(row.key, checkState === Qt.Checked, row.generation); Layout.preferredWidth: 28; Layout.preferredHeight: 28 }
+                        CheckBox { objectName: "btManagedCheck"; Accessible.name: row.model.path; Accessible.description: "task_id=" + root.state.task_id + ";file_index=" + row.model.fileIndex + ";generation=" + row.generation; tristate: true; checkState: row.model.checkState; enabled: !root.state.busy; nextCheckState: function() { return checkState === Qt.Checked ? Qt.Unchecked : Qt.Checked }; onClicked: root.controller.managedFileModel.selectNode(row.key, checkState === Qt.Checked, row.generation); Layout.preferredWidth: 28; Layout.preferredHeight: 28 }
                         Item { Layout.preferredWidth: Math.min(row.model.depth, 12) * 10 }
                         ToolButton { text: row.model.directory ? (row.model.expanded ? "▾" : "▸") : "▤"; enabled: row.model.directory; Layout.preferredWidth: 28; Layout.preferredHeight: 28; onClicked: root.controller.managedFileModel.toggleExpanded(row.key, row.generation) }
                         Text {
@@ -35,7 +35,7 @@ Item {
                             HoverHandler { id: names }
                             ToolTip.visible: names.hovered; ToolTip.text: row.model.path
                         }
-                        ThemedComboBox { objectName: "btManagedPriority"; theme: root.theme; Layout.preferredWidth: 92; Layout.preferredHeight: 28; model: ["不下载", "普通", "高"]; property var values: [0, 4, 7]; currentIndex: values.indexOf(row.model.priority); enabled: !root.state.busy; onActivated: { root.controller.managedFileModel.setPriority(row.key, values[currentIndex], row.generation); currentIndex = Qt.binding(function() { return values.indexOf(row.model.priority) }) } }
+                        ThemedComboBox { objectName: "btManagedPriority"; Accessible.description: "task_id=" + root.state.task_id + ";file_index=" + row.model.fileIndex + ";generation=" + row.generation; theme: root.theme; Layout.preferredWidth: 92; Layout.preferredHeight: 28; model: ["不下载", "普通", "高"]; property var values: [0, 4, 7]; currentIndex: values.indexOf(row.model.priority); enabled: !root.state.busy; onActivated: { root.controller.managedFileModel.setPriority(row.key, values[currentIndex], row.generation); currentIndex = Qt.binding(function() { return values.indexOf(row.model.priority) }) } }
                     }
                     RowLayout {
                         Layout.fillWidth: true

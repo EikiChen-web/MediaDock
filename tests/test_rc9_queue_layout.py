@@ -33,10 +33,10 @@ def fill_queues(backend, tmp_path):
         video = backend._queue.enqueue({"id": f"video-{index}", "url": f"https://example.test/{index}", "title": title, "proxy_mode": "direct"})
         http = backend._queue.enqueue(make_file_task(f"https://example.test/{index}.bin", str(tmp_path / "files"), f"{index}.bin"))
         tasks = [video, http]
-        if index < 12:
+        if index < 16:
             directory = tmp_path / str(index)
             directory.mkdir()
-            tasks.append(new_task(backend, directory, format(index + 1, "x")))
+            tasks.append(new_task(backend, directory, format(index, "x")))
         for task in tasks:
             backend._queue.update_metadata(task["id"], title=title)
 
@@ -88,8 +88,7 @@ def test_queue_fills_remaining_area_without_scrolling_import_form(backend, qapp,
             if physical == (1366, 768) and scale == 1:
                 record_property(kind + "_layout", {"window_height": window.height(), "input_height": entry.height(), "viewport_height": viewport.height(), "visible": counts})
                 assert counts["cards"] >= 4, (kind, window.height(), entry.height(), viewport.height(), counts)
-                if kind != "bt":
-                    assert counts["list"] >= 8, (kind, viewport.height(), counts)
+                assert counts["list"] >= 8, (kind, viewport.height(), counts)
         assert not warnings, warnings
         assert not backend._queue.running_ids
     finally:
