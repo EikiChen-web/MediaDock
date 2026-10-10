@@ -62,6 +62,7 @@ class BtEngine(QObject):
     eventReady = Signal(object, str, object)
     toastRequested = Signal(str)
     metadataFinished = Signal(object, str)
+    taskCreated = Signal(str, str)
 
     def __init__(self, command, root, parent=None, *, source_root=None, profile=None, save_profile=None, component_directory=None):
         super().__init__(parent)
@@ -557,6 +558,13 @@ class BtEngine(QObject):
             if self._submission["phase"] in {"database_queue", "start_requested"}:
                 self._submission_step("workspace_visible", "PASS", task_id=task_id)
             self.stateChanged.emit()
+        self._notify_created()
+
+    def _notify_created(self):
+        if (self._submission.get("creation_accepted") and self._submission.get("workspace_visible")
+                and not self._submission.get("window_ack")):
+            self._submission["window_ack"] = True
+            self.taskCreated.emit(self._submission["task_id"], self._submission["operation_id"])
 
     @Slot(str, bool, int, int, result=bool)
     def enqueue(self, directory, start, down_limit, up_limit):
@@ -786,6 +794,9 @@ class BtEngine(QObject):
                 if self.blocked():
                     raise BtInputError("组件正在更新或应用正在退出，本次任务未提交；请稍后重试")
                 value["task"]["raw_options"]["bt"]["submission_id"] = self._submission["operation_id"]
+                if not value["start"]:
+                    from mediadock.core.recovery_intent import USER_START_HOLD
+                    value["task"]["raw_options"][USER_START_HOLD] = True
                 self.queue.enqueue(value["task"], start=False)
                 self._reserved = None
                 self.preview = None
@@ -797,6 +808,8 @@ class BtEngine(QObject):
                         self._message = "BT 任务已加入队列，但启动请求失败（" + type(error).__name__ + "）；请在任务卡中重试"
                         self._submission_step("start_failed", "FAIL", type(error).__name__)
                         self.toastRequested.emit(self._message)
+                        self._submission["creation_accepted"] = True
+                        self._notify_created()
                         self.stateChanged.emit()
                         return
                     self._submission_step("start_requested", "PASS")
@@ -810,6 +823,9 @@ class BtEngine(QObject):
                     self._message += "；额外 Tracker 超过生效上限，已跳过 " + str(snapshot["skipped_limit"]) + " 项"
                 if snapshot.get("skipped_unavailable"):
                     self._message += "；按任务 profile 跳过不可用 Tracker " + str(snapshot["skipped_unavailable"]) + " 项"
+                self.toastRequested.emit(self._message)
+                self._submission["creation_accepted"] = True
+                self._notify_created()
             except Exception as error:
                 self._discard_reservation(value.get("task"))
                 self._submission_failure(error)

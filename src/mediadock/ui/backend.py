@@ -41,6 +41,7 @@ from mediadock.core.command_builder import (
     validate_custom_arguments,
 )
 from mediadock.core.network_checker import NetworkChecker
+from mediadock.core.recovery_intent import USER_START_HOLD, sync_options
 from mediadock.core.media_metadata import canonical_media_metadata
 from mediadock.core.playlist import canonical_single_video_url
 from mediadock.core.tool_resolver import ResolvedTool, ToolResolver, ToolSource
@@ -678,19 +679,28 @@ class AppBackend(QObject):
 
     @Slot(str, result="QVariantMap")
     def settingsGeometry(self, screen_name):
+        return self._window_geometry("settings_window", screen_name, (1000, 740), (900, 600))
+
+    @Slot(str, str, result="QVariantMap")
+    def btWindowGeometry(self, kind, screen_name):
+        if kind not in {"add", "files"}:
+            return {}
+        return self._window_geometry("bt_" + kind + "_window", screen_name, (940, 640), (640, 420))
+
+    def _window_geometry(self, key, screen_name, defaults, minima):
         screen = next((screen for screen in QGuiApplication.screens() if screen.name() == screen_name),
                       QGuiApplication.primaryScreen())
         area = screen.availableGeometry()
         bounds = {"x": area.x(), "y": area.y() + 32, "width": area.width(), "height": max(1, area.height() - 32)}
-        saved = self._settings_service.get("settings_window", {})
+        saved = self._settings_service.get(key, {})
         if not isinstance(saved, dict):
             saved = {}
         def dimension(key, default, minimum, maximum):
             value = saved.get(key, default)
             value = value if type(value) is int else default
             return max(min(minimum, maximum), min(value, maximum))
-        width = dimension("width", 1000, 900, bounds["width"])
-        height = dimension("height", 740, 600, bounds["height"])
+        width = dimension("width", defaults[0], minima[0], bounds["width"])
+        height = dimension("height", defaults[1], minima[1], bounds["height"])
         x = saved.get("x", bounds["x"] + (bounds["width"] - width) // 2)
         y = saved.get("y", bounds["y"] + (bounds["height"] - height) // 2)
         x = x if type(x) is int else bounds["x"]
@@ -702,6 +712,15 @@ class AppBackend(QObject):
     @Slot(int, int, int, int)
     def saveSettingsGeometry(self, x, y, width, height):
         self._settings_service.set("settings_window", {"x": x, "y": y, "width": width, "height": height}, save=True)
+
+    @Slot(str, int, int, int, int)
+    def saveBtWindowGeometry(self, kind, x, y, width, height):
+        if kind not in {"add", "files"}:
+            return
+        try:
+            self._settings_service.set("bt_" + kind + "_window", {"x": x, "y": y, "width": width, "height": height}, save=True)
+        except OSError:
+            self.toastRequested.emit("BT 窗口位置未能保存", "warning")
 
     @Property(QObject, constant=True)
     def playlistEntryModel(self) -> QObject:
@@ -2273,6 +2292,8 @@ class AppBackend(QObject):
                     output_path=output_directory,
                     raw_options=raw_options,
                 )
+                if not immediate:
+                    task.raw_options[USER_START_HOLD] = True
                 prepared.append((task, entry))
                 if identity:
                     seen_identities.add(identity)
@@ -2352,6 +2373,9 @@ class AppBackend(QObject):
                 proxy = resolve_route(url, "proxy" if use_proxy else "direct", self._settings_model.network.proxy_url)
                 name = filename if len(lines) == 1 else suggested_filename(url)
                 task = make_file_task(url, directory.strip() or self.fileDownloadDirectory, name, connections=connections, proxy=proxy)
+                if not immediate:
+                    task["raw_options"][USER_START_HOLD] = True
+                    sync_options(task)
                 assert_target_available(task, self._queue.tasks + staged)
                 staged.append(task)
             for task in staged:
@@ -2365,8 +2389,8 @@ class AppBackend(QObject):
             self.toastRequested.emit(message, "error")
             return False
 
-    @Slot(str, bool, str, str, str, bool, str, str)
-    @Slot(str, bool, str, str, str, bool, str, str, str)
+    @Slot(str, bool, str, str, str, bool, str, str, result=bool)
+    @Slot(str, bool, str, str, str, bool, str, str, str, result=bool)
     def addDownload(
         self,
         url: str,
@@ -2378,7 +2402,7 @@ class AppBackend(QObject):
         generic_route: str,
         custom_format: str,
         download_scope: str = "",
-    ) -> None:
+    ) -> bool:
         url = url.strip()
         try:
             if immediate and self._tool_updates.updating:
@@ -2459,11 +2483,13 @@ class AppBackend(QObject):
                     "metadata": analysis_metadata,
                 },
             )
+            if not immediate:
+                task.raw_options[USER_START_HOLD] = True
             snapshot = self._queue.enqueue(task, start=bool(immediate))
             started_task = self._queue.get_task(str(snapshot.get("id") or ""))
             if immediate and str((started_task or {}).get("status") or "") == "failed":
                 self.stateChanged.emit()
-                return
+                return True  # Persisted creation; retry uses this existing Task ID.
             action = "已开始调度" if immediate else "已加入队列"
             self._status_message = f"{action}：{snapshot.get('title') or hostname}"
             self.toastRequested.emit(self._status_message, "info")
@@ -2477,11 +2503,13 @@ class AppBackend(QObject):
                     "warning",
                 )
             self.stateChanged.emit()
+            return True
         except (TypeError, ValueError, OSError, UnsafeCustomArgumentError) as exc:
             self._status_message = f"无法添加任务：{exc}"
             self._log.append(str(exc), level="error", source="队列")
             self.toastRequested.emit(self._status_message, "error")
             self.stateChanged.emit()
+            return False
 
     @Slot(str)
     def pauseTask(self, task_id: str) -> None:
@@ -2667,7 +2695,11 @@ class AppBackend(QObject):
         if self._tool_updates.updating:
             self.toastRequested.emit("媒体工具正在更新，请稍后启动任务", "warning")
             return
-        started = self._queue.pump(kind=self._workspace)
+        try:
+            started = self._queue.start_all(kind=self._workspace)
+        except (OSError, ValueError) as error:
+            self.toastRequested.emit("开始请求未完成：" + type(error).__name__ + "；请稍后重试", "error")
+            return
         self._status_message = f"已启动 {len(started)} 个任务" if started else "当前没有可启动的任务"
         self.stateChanged.emit()
 

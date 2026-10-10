@@ -75,7 +75,7 @@ Item {
                 }
             }
             RowLayout {
-                PrimaryButton { objectName: "fileEnqueue"; theme: root.theme; compact: true; text: "加入队列"; enabled: !!root.tool.available && urls.text.trim().length > 0; onClicked: if (root.submit(false)) options.close() }
+                PrimaryButton { objectName: "fileEnqueue"; theme: root.theme; compact: true; text: "仅加入队列"; enabled: !!root.tool.available && urls.text.trim().length > 0; onClicked: if (root.submit(false)) options.close() }
                 Item { Layout.fillWidth: true }
                 PrimaryButton { objectName: "fileGlobalSettingsLink"; theme: root.theme; compact: true; text: "全局默认设置"; onClicked: { options.close(); root.backend.openSettings("file") } }
                 PrimaryButton { theme: root.theme; compact: true; text: "完成"; onClicked: options.close() }
@@ -95,7 +95,7 @@ Item {
             }
             RowLayout {
                 PrimaryButton { objectName: "fileBatchStart"; theme: root.theme; compact: true; primary: true; text: "下载"; enabled: !!root.tool.available; onClicked: if (root.submit(true, batchText.text)) { urls.text = batchText.text; batchDialog.close() } }
-                PrimaryButton { objectName: "fileBatchEnqueue"; theme: root.theme; compact: true; text: "加入队列"; enabled: !!root.tool.available; onClicked: if (root.submit(false, batchText.text)) { urls.text = batchText.text; batchDialog.close() } }
+                PrimaryButton { objectName: "fileBatchEnqueue"; theme: root.theme; compact: true; text: "仅加入队列"; enabled: !!root.tool.available; onClicked: if (root.submit(false, batchText.text)) { urls.text = batchText.text; batchDialog.close() } }
                 Item { Layout.fillWidth: true }
                 PrimaryButton { theme: root.theme; compact: true; text: "取消"; onClicked: batchDialog.close() }
             }

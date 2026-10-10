@@ -65,7 +65,9 @@ def test_full_dialog_gives_tracker_rows_a_complete_hit_area(tracker_view):
 
 
 def click(window, item, qapp):
+    # QML controls can now belong to an independent owned QQuickWindow.
     assert item is not None and item.isVisible() and item.isEnabled()
+    window = item.window() or window
     ancestor = item.parentItem()
     while ancestor is not None:
         content_y = ancestor.property("contentY")

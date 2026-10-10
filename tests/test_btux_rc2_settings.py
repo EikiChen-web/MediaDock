@@ -50,7 +50,7 @@ def test_global_authority_navigation_import_and_readonly_details(backend, qapp, 
         click(window, window.findChild(QObject, "btGlobalSettingsLink"), qapp)
         assert dialog.property("currentSection") == "bt"
         dialog.close(); settle(qapp)
-        window.findChild(QObject, "btImportDialog").close(); settle(qapp)
+        window.findChild(QObject, "btImportWindow").close(); settle(qapp)
         files = window.findChild(QObject, "httpInputArea")
         backend.setWorkspace("http"); settle(qapp)
         assert not files.findChild(QObject, "fileHttpProxy")

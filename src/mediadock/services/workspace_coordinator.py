@@ -158,6 +158,9 @@ class DownloadCoordinator:
 
     start_pending = pump
 
+    def start_all(self, *, kind):
+        return self.queue_for(kind).start_all()
+
     def category_usage(self):
         return {"file" if kind == "http" else kind: len(queue.running_ids)
                 for kind, queue in self.queues.items()}

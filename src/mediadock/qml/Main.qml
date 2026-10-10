@@ -120,6 +120,7 @@ ApplicationWindow {
 
     Popup {
         id: toast
+        objectName: "taskToast"
         property string message: ""
         property string kind: "info"
         x: window.width - width - 28
@@ -139,6 +140,7 @@ ApplicationWindow {
         }
         contentItem: Text {
             id: toastText
+            objectName: "taskToastText"
             text: toast.message
             color: theme.text
             wrapMode: Text.Wrap
@@ -331,7 +333,7 @@ ApplicationWindow {
                         }
                     Flow {
                         Layout.fillWidth: true; spacing: 8
-                        PrimaryButton { objectName: "videoEnqueue"; theme: window.appTheme; compact: true; text: "加入队列"; enabled: !backend.toolUpdateService.updating && urlField.text.trim().length > 0 && (window.selectedDownloadScope !== "playlist" || window.analysisMatchesSelection); onClicked: { backend.addDownload(urlField.text, false, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text, window.selectedDownloadScope); videoOptions.close() } }
+                        PrimaryButton { objectName: "videoEnqueue"; theme: window.appTheme; compact: true; text: "仅加入队列"; enabled: !backend.toolUpdateService.updating && urlField.text.trim().length > 0 && (window.selectedDownloadScope !== "playlist" || window.analysisMatchesSelection); onClicked: if (backend.addDownload(urlField.text, false, qualityCombo.currentText, containerCombo.currentText, pathField.text, forceDirect.checked, routeCombo.values[routeCombo.currentIndex], customFormatField.text, window.selectedDownloadScope)) videoOptions.close() }
                         PrimaryButton { theme: window.appTheme; compact: true; text: "粘贴"; onClicked: backend.requestPaste() }
                         PrimaryButton { theme: window.appTheme; compact: true; text: "清空链接"; onClicked: { urlField.clear(); videoOptions.close(); urlField.forceActiveFocus() } }
                         PrimaryButton { theme: window.appTheme; compact: true; text: "全局默认设置"; onClicked: { videoOptions.close(); backend.openSettings("video") } }
@@ -482,16 +484,28 @@ ApplicationWindow {
     }
 
     function openBtImport(source) {
-        btImportDialog.open()
+        btImportWindow.expectedOperation = ""
+        btImportWindow.open()
         btImportPane.sourceText = source
         if (source.trim().length > 0) backend.btImports.submitPreviewInput(source, "", false, false)
     }
-    Dialog {
-        id: btImportDialog; objectName: "btImportDialog"; parent: Overlay.overlay; anchors.centerIn: parent
-        title: "添加 BT 任务"; modal: true; width: Math.min(900, window.width - 32); height: Math.min(640, window.height - 32)
-        onClosed: backend.btImports.cancelInputPreview()
-        background: Rectangle { color: theme.surface; radius: 12; border.width: 1; border.color: theme.border }
-        contentItem: BtImportPane { id: btImportPane; theme: window.appTheme; backend: window.backend }
+    BtAuxiliaryWindow {
+        id: btImportWindow; objectName: "btImportWindow"; title: "MediaDock · 添加 BT 任务"
+        windowKind: "add"; ownerWindow: window; backend: window.appBackend; theme: window.appTheme
+        modality: Qt.WindowModal
+        property string expectedOperation: ""
+        onVisibleChanged: if (!visible) { expectedOperation = ""; backend.btImports.cancelInputPreview() }
+        BtImportPane {
+            id: btImportPane; anchors.fill: parent; anchors.margins: 12
+            theme: window.appTheme; backend: window.backend
+            onSubmissionStarted: function(operationId) { btImportWindow.expectedOperation = operationId }
+        }
+        Connections {
+            target: backend.btController
+            function onTaskCreated(taskId, operationId) {
+                if (btImportWindow.visible && operationId === btImportWindow.expectedOperation) btImportWindow.close()
+            }
+        }
     }
 
     Dialog {
@@ -508,9 +522,10 @@ ApplicationWindow {
     }
     onClosing: function(close) {
         close.accepted = window.backend.requestExit()
+        if (close.accepted) { btImportWindow.close(); settingsDialog.close() }
     }
     Connections {
         target: window.backend
-        function onExitReady() { window.close() }
+        function onExitReady() { btImportWindow.close(); settingsDialog.close(); window.close() }
     }
 }

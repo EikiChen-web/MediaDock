@@ -4,6 +4,7 @@ from __future__ import annotations
 from mediadock.core.file_transfer import NAMESPACE, is_file_task
 from mediadock.core.bt_transfer import is_bt_task
 from mediadock.core.queue_identity import task_identity
+from mediadock.core.recovery_intent import USER_START_HOLD
 from urllib.parse import urlsplit
 
 from typing import Any, Mapping
@@ -59,6 +60,8 @@ _BT_PHASE_LABELS = {
 
 def _status_text(task: Mapping[str, Any]) -> str:
     status = str(task.get("status", "pending"))
+    if status == "pending" and (task.get("raw_options") or {}).get(USER_START_HOLD):
+        return "尚未开始"
     if status in {"pending", "waiting_network"} and task.get("wait_reason"):
         return "排队：" + task["wait_reason"]
     if is_bt_task(task):

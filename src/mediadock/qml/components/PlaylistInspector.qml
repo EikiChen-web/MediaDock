@@ -315,7 +315,7 @@ Popup {
             }
             PrimaryButton {
                 theme: root.theme
-                text: "加入下载队列"
+                text: "仅加入队列"
                 primary: true
                 enabled: !root.backend.playlistAnalysisBusy && root.backend.playlistSelectedCount > 0
                 onClicked: root.backend.enqueuePlaylistSelection(

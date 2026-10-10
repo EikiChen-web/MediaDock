@@ -201,11 +201,12 @@ def test_fixed_bt_actions_tree_queue_and_settings_routes(backend, qapp, size):
     try:
         window = engine.rootObjects()[0]; window.setWidth(size[0]); window.setHeight(size[1]); backend.setWorkspace("bt"); settle(qapp)
         click(window, window.findChild(QObject, "btAddTask"), qapp)
+        import_window = window.findChild(QObject, "btImportWindow")
         files = window.findChild(QObject, "btPreviewFiles")
         files.setProperty("contentY", 4000); settle(qapp)
         for name in ("btDirectory", "btBrowseDirectory", "btEnqueue", "btStart"):
             item = window.findChild(QObject, name); position = item.mapToScene(QPointF(0, 0))
-            assert position.y() >= 0 and position.y() + item.height() <= window.height(), (name, position, window.height())
+            assert position.y() >= 0 and position.y() + item.height() <= import_window.height(), (name, position, import_window.height())
         assert files.height() >= 56
         queue = window.findChild(QObject, "workspaceTaskArea")
         assert queue.height() >= 90

@@ -335,7 +335,8 @@ def test_local_creation_feedback_is_visible_and_bound_to_created_snapshot(backen
         backend.btController._apply(calls[0][3], 'preview', {'value': value, 'error': '', 'cancelled': False})
         click(window, window.findChild(QObject, 'btEnqueue'), qapp)
         until(qapp, lambda: bool(backend._queue.tasks)); settle(qapp)
-        visible = window.findChild(QObject, 'btPreviewStatus')
+        assert not window.findChild(QObject, 'btImportWindow').isVisible()
+        visible = window.findChild(QObject, 'taskToastText')
         expected = '本次未附加 URL 来源' if notice == 'no_cache' else '已跳过 5 项'
         assert visible.property('visible') and expected in visible.property('text')
         backend.btImports._message = '上次其他来源的结果'; backend.btImports.stateChanged.emit(); settle(qapp)

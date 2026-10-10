@@ -10,6 +10,11 @@ Item {
     property bool directoryEdited: false
     property bool batchExpanded: false
     property alias sourceText: source.text
+    signal submissionStarted(string operationId)
+    function submit(start) {
+        if (root.controller.enqueue(directory.text, start, 0, 0))
+            submissionStarted(root.controller.submission.operation_id)
+    }
     Component.onCompleted: directory.text = backend.btDownloadDirectory
     Connections {
         target: root.backend
@@ -93,8 +98,8 @@ Item {
                 PrimaryButton { objectName: "btBrowseDirectory"; theme: root.theme; compact: true; text: "浏览"; onClicked: { var path = root.backend.chooseDownloadDirectory(directory.text); if (path) { root.directoryEdited = true; directory.text = path } } }
             }
             RowLayout {
-                PrimaryButton { objectName: "btEnqueue"; theme: root.theme; compact: true; text: "加入队列"; enabled: root.controller.ready; onClicked: root.controller.enqueue(directory.text, false, 0, 0) }
-                PrimaryButton { objectName: "btStart"; theme: root.theme; compact: true; primary: true; text: "开始"; enabled: root.controller.ready; onClicked: root.controller.enqueue(directory.text, true, 0, 0) }
+                PrimaryButton { objectName: "btEnqueue"; theme: root.theme; compact: true; text: "仅加入队列"; enabled: root.controller.ready; onClicked: root.submit(false) }
+                PrimaryButton { objectName: "btStart"; theme: root.theme; compact: true; primary: true; text: "下载"; enabled: root.controller.ready; onClicked: root.submit(true) }
             }
         }
         Text { objectName: "btSubmissionStatus"; Accessible.role: Accessible.StaticText; Accessible.name: text; text: root.controller.submission.result === "FAIL" || root.controller.submission.phase === "workspace_visible" ? root.controller.message : "仅预览不下载内容；BT 下载期间可能上传，所选完成默认停止分享。"; textFormat: Text.PlainText; color: root.theme.text; font.pixelSize: 11; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; Layout.fillWidth: true }

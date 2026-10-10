@@ -31,7 +31,7 @@ from mediadock.core.bt_transfer import is_bt_task, assert_unique
 from mediadock.core.queue_policy import category, validate_policy, legacy_policy
 from mediadock.core.queue_identity import task_identity
 from mediadock.core.recovery_intent import (
-    EXIT_INTENT, STARTUP_HOLD, RECOVERABLE, interruption, mark_interruption,
+    EXIT_INTENT, STARTUP_HOLD, USER_START_HOLD, RECOVERABLE, interruption, mark_interruption,
     recoverable_exit, clear_interruption, sync_options,
 )
 
@@ -380,6 +380,8 @@ class TaskQueue:
                     task["status"] = "paused"
                 if admitted_exit:
                     task["status"] = "pending"
+                elif original_status == "pending" and task["raw_options"].get(USER_START_HOLD):
+                    task["status"] = "pending"
                 task["speed"] = task["eta"] = None
                 sync_options(task)
                 task["updated_at"] = _now()
@@ -490,7 +492,7 @@ class TaskQueue:
                     continue
                 if task["status"] not in {"pending", "waiting_network"}:
                     continue
-                if task["raw_options"].get(STARTUP_HOLD):
+                if task["raw_options"].get(STARTUP_HOLD) or task["raw_options"].get(USER_START_HOLD):
                     continue
                 if task["id"] in self._running:
                     continue
@@ -561,6 +563,21 @@ class TaskQueue:
 
     start_pending = pump
 
+    def start_all(self):
+        """Explicit consent for this queue's pending rows, through normal gates."""
+        with self._lock:
+            for task in self._tasks.values():
+                if task["status"] in {"pending", "waiting_network"}:
+                    self._admit_user_start(task)
+        return self.pump()
+
+    def _admit_user_start(self, task):
+        candidate = deepcopy(task)
+        clear_interruption(candidate, clear_user_hold=True)
+        self._persist(candidate)
+        task["raw_options"] = candidate["raw_options"]
+        task["raw_options_json"] = candidate["raw_options_json"]
+
     def start(self, task_id: str) -> dict[str, Any]:
         """Admit only the selected pending task through the usual queue gates."""
         task_id = str(task_id)
@@ -570,8 +587,7 @@ class TaskQueue:
                 raise KeyError(task_id)
             if task["status"] != "pending":
                 raise InvalidTaskTransition(f"Cannot start task in {task['status']} state")
-            clear_interruption(task)
-            self._persist(task)
+            self._admit_user_start(task)
         self.pump(only_task_id=task_id)
         return self.get_task(task_id)
 
@@ -702,8 +718,7 @@ class TaskQueue:
             if task is None:
                 raise KeyError(task_id)
             if (is_file_task(task) or is_bt_task(task)) and task_id in self._running:
-                clear_interruption(task)
-                self._persist(task)
+                self._admit_user_start(task)
                 deferred = getattr(self.process_manager, "resume_after_stop", None)
                 if is_file_task(task) and deferred and deferred(task_id, "resume", start):
                     return deepcopy(task)
@@ -713,7 +728,7 @@ class TaskQueue:
                 raise InvalidTaskTransition(
                     f"Cannot resume task in {task['status']} state"
                 )
-            clear_interruption(task)
+            self._admit_user_start(task)
             snapshot = self._set_status(task, "pending")
         self._emit("resumed", snapshot)
         if start:
@@ -757,8 +772,7 @@ class TaskQueue:
             if task is None:
                 raise KeyError(task_id)
             if (is_file_task(task) or is_bt_task(task)) and task_id in self._running:
-                clear_interruption(task)
-                self._persist(task)
+                self._admit_user_start(task)
                 deferred = getattr(self.process_manager, "resume_after_stop", None)
                 if is_file_task(task) and deferred and deferred(task_id, "retry", start):
                     return deepcopy(task)
@@ -774,7 +788,7 @@ class TaskQueue:
                 raise InvalidTaskTransition(
                     f"Cannot retry task in {task['status']} state"
                 )
-            clear_interruption(task)
+            self._admit_user_start(task)
             task["progress"] = 0.0
             task["downloaded_bytes"] = 0
             task["speed"] = None
