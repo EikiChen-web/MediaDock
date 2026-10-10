@@ -55,6 +55,7 @@ class BtAttempt:
     tracker_config: dict | None = None
     announce_revision: int | None = None
     retry_stop: Event = field(default_factory=Event)
+    file_operation: dict | None = None
 
 
 class BtEngine(QObject):
@@ -63,6 +64,8 @@ class BtEngine(QObject):
     toastRequested = Signal(str)
     metadataFinished = Signal(object, str)
     taskCreated = Signal(str, str)
+    fileManagementChanged = Signal()
+    fileManagementRequested = Signal()
 
     def __init__(self, command, root, parent=None, *, source_root=None, profile=None, save_profile=None, component_directory=None):
         super().__init__(parent)
@@ -103,6 +106,12 @@ class BtEngine(QObject):
         self._preview_diagnostics = {"error_code": ""}
         self.files = BtFileModel(self)
         self.files.selectionChanged.connect(self.stateChanged.emit)
+        self.managed_files = BtFileModel(self)
+        self.managed_files.selectionChanged.connect(self.fileManagementChanged.emit)
+        self._files_task = ''
+        self._files_revision = 0
+        self._files_message = ''
+        self._file_pending, self._file_receipts = {}, {}
         self.blocked = lambda: False
         self.prepare_metadata = lambda metadata: metadata
         self.eventReady.connect(self._apply, Qt.ConnectionType.QueuedConnection)
@@ -250,6 +259,181 @@ class BtEngine(QObject):
     def fileModel(self):
         return self.files
 
+    @Property(QObject, constant=True)
+    def managedFileModel(self):
+        return self.managed_files
+
+    @Property('QVariantMap', notify=fileManagementChanged)
+    def fileManagementState(self):
+        task = self.queue.get_task(self._files_task) if self.queue and self._files_task else None
+        if not task:
+            return {'task_id': '', 'busy': False, 'message': self._files_message}
+        bt = task['raw_options']['bt']
+        op = bt.get('file_operation', {})
+        return {'task_id': task['id'], 'title': task['title'], 'revision': self._files_revision,
+                'can_retry_save': task['id'] in self._file_receipts,
+                'busy': bool(op), 'phase': op.get('phase', task['status']), 'message': self._files_message,
+                'selected': sum(bool(p) for p in self.managed_files.choices),
+                'total_files': sum(not f.get('pad') for f in bt['files']),
+                'profile': bt['network'], 'root': bt['root']}
+
+    @Slot(str, result=bool)
+    def openFiles(self, task_id):
+        task = self.queue.get_task(task_id)
+        if not task or 'bt' not in task['raw_options']:
+            return False
+        bt = task['raw_options']['bt']
+        self._files_task, self._files_revision = str(task_id), int(bt.get('file_revision', 0))
+        self._files_message = '修改后先停止并校验，保存 native 确认；完成后请手动恢复。取消选择不会删除文件。'
+        self.managed_files.reset(bt['files'])
+        self.managed_files.choices = list(bt['priorities'])
+        self.managed_files._changed()
+        self.refresh_files(task)
+        self.fileManagementRequested.emit()
+        return True
+
+    @Slot()
+    def closeFiles(self):
+        self._files_task = ''
+
+    def _file_message(self, task_id, message):
+        if task_id == self._files_task:
+            self._files_message = message
+            self.fileManagementChanged.emit()
+
+    def refresh_files(self, task):
+        if task['id'] != self._files_task:
+            return
+        bt = task['raw_options'].get('bt', {})
+        self.managed_files.update_progress(bt.get('file_progress', []), bt.get('file_transferred', []), bt.get('file_verified', False))
+
+    @Slot(str, int, str, result=bool)
+    def applyFiles(self, task_id, revision, kind):
+        if task_id != self._files_task or kind not in {'priorities', 'recheck'}:
+            return False
+        try:
+            if self.closed.is_set() or self.blocked() or self._switching:
+                raise BtInputError('退出或更新期间不能提交文件操作')
+            if task_id in self._file_receipts:
+                self._finish_files(task_id)
+                return True
+            task = self.queue.get_task(task_id)
+            bt = task['raw_options']['bt']
+            if int(bt.get('file_revision', 0)) != revision:
+                raise BtInputError('文件配置已改变；请重新打开文件管理')
+            if task_id in self._file_pending:
+                raise BtInputError('文件操作正在处理，请等待或取消')
+            if task_profile(bt) != self._profile:
+                raise BtInputError('任务 profile 不匹配；请在任务设置中明确确认')
+            selected = priorities(bt['files'], list(self.managed_files.choices) if kind == 'priorities' else list(bt['priorities']))
+            operation = {'id': uuid4().hex, 'revision': revision + 1, 'kind': kind,
+                         'priorities': selected, 'phase': 'pausing'}
+            self.queue.prepare_bt_files(task_id, operation)
+            self._file_pending[task_id] = deepcopy(operation)
+            self._files_message = '正在确认原写入者停止；随后校验并确认文件优先级。'
+            if task_id in self.attempts:
+                self.queue.pause(task_id, schedule=False)
+            else:
+                self._start_files(task_id)
+            self.fileManagementChanged.emit()
+            return True
+        except Exception as error:
+            self._files_message = str(error)
+            self.fileManagementChanged.emit()
+            return False
+
+    @Slot(str, result=bool)
+    def cancelFiles(self, task_id):
+        if task_id != self._files_task:
+            return False
+        operation = self._file_pending.get(task_id)
+        if operation:
+            operation['cancelled'] = True
+            if task_id in self.attempts:
+                self.stop_task(task_id)
+                self._files_message = '正在取消并确认停止；保留文件及任务名额。'
+                self.fileManagementChanged.emit()
+                return True
+        task = self.queue.get_task(task_id)
+        if task and task['raw_options']['bt'].get('file_operation') and not self.is_running(task_id):
+            try:
+                op = task['raw_options']['bt']['file_operation']
+                self.queue.finish_bt_files(task_id, op['id'], message='文件操作已取消；原优先级和文件保留')
+                self._file_pending.pop(task_id, None)
+                self._file_receipts.pop(task_id, None)
+                self._files_message = '文件操作已取消；原优先级和文件保留'
+                self.fileManagementChanged.emit()
+                self._schedule_file_queue()
+                return True
+            except Exception:
+                self._files_message = '取消结果未能保存；请重试，名额和文件保持保留'
+                self.fileManagementChanged.emit()
+        return False
+
+    def _start_files(self, task_id):
+        operation = self._file_pending[task_id]
+        if operation.get('cancelled') or self.queue.get_task(task_id)['status'] == 'cancelled':
+            self.queue.finish_bt_files(task_id, operation['id'], message='文件操作已取消')
+            self._file_pending.pop(task_id, None)
+            self._file_message(task_id, '文件操作已取消；原优先级和文件保留')
+            self._schedule_file_queue()
+            return
+        try:
+            task = self.queue.admit_bt_files(task_id, operation['id'])
+            bt = deepcopy(task['raw_options']['bt'])
+            bt['attempt'] = int(bt.get('attempt', 0)) + 1
+            self.queue.update_bt(task_id, bt)
+            bt.update(priorities=list(operation['priorities']), share=False)
+            attempt = BtAttempt(task_id, bt['attempt'], bt, file_operation=deepcopy(operation))
+            self.attempts[task_id] = attempt
+            attempt.thread = Thread(target=self._run, args=(attempt,), daemon=True, name='bt-files')
+            try:
+                attempt.thread.start()
+            except Exception:
+                if attempt.thread.ident is None:
+                    self.attempts.pop(task_id, None)
+                else:
+                    attempt.stop.set()
+                raise
+            self._file_message(task_id, '正在校验本任务文件；此操作不进行内容传输。')
+        except Exception as error:
+            if task_id in self.attempts:
+                self._file_message(task_id, '文件操作启动异常；正在确认停止，名额保留。')
+                return
+            # No native writer was started. Leave old priorities authoritative.
+            self._file_receipts[task_id] = {'accepted': None, 'message': str(error)}
+            self._finish_files(task_id)
+        self.fileManagementChanged.emit()
+
+    def _finish_files(self, task_id):
+        receipt = self._file_receipts[task_id]
+        operation = self._file_pending[task_id]
+        try:
+            finished = self.queue.finish_bt_files(task_id, operation['id'], accepted=receipt['accepted'], message=receipt['message'])
+            if task_id == self._files_task:
+                self._files_revision = int(finished['raw_options']['bt'].get('file_revision', 0))
+                self._files_message = receipt['message'] or '校验与文件优先级已由 native 确认并保存；请手动恢复传输。'
+            self._file_receipts.pop(task_id, None)
+            self._file_pending.pop(task_id, None)
+            task = self.queue.get_task(task_id)
+            if task_id == self._files_task and receipt['accepted'] is not None:
+                self.managed_files.choices = list(task['raw_options']['bt']['priorities'])
+                self.managed_files._changed()
+            self.refresh_files(task)
+        except Exception:
+            self._file_message(task_id, 'native 已停止，但确认结果未能保存；请重试保存，名额保留，不启动新写入者。')
+        else:
+            self._schedule_file_queue()
+        self.fileManagementChanged.emit()
+
+    def _schedule_file_queue(self):
+        # The maintenance commit has already succeeded. A different task's
+        # admission failure must not resurrect its saved receipt.
+        try:
+            self.queue.pump()
+        except Exception:
+            self.toastRequested.emit('文件操作结果已保存；后续队列调度失败，请稍后重试。')
+
     @Property(str, notify=stateChanged)
     def message(self):
         return self._message
@@ -309,7 +493,8 @@ class BtEngine(QObject):
     def project_trackers(task_id, bt, active, stopping, blocked, switching, closed):
         """Pure projection, also usable by a worker without reading Qt objects."""
         config = configuration(bt)
-        matched = active and config["applied_revision"] == config["revision"]
+        maintenance = bool(bt.get('file_operation'))
+        matched = active and not maintenance and config["applied_revision"] == config["revision"]
         # ACK may arrive before the next status frame. Build row identity and
         # labels from the effective revision, never from an older cached frame.
         states = status_rows(config, [], bt["profile"])
@@ -323,7 +508,7 @@ class BtEngine(QObject):
                 "editable": not bool(bt.get("private")) and (bt.get("private") is False or bool(bt.get("public_tracker_consent")))
                     and not blocked and not switching and not closed,
                 "can_announce": bool(matched and not stopping and not blocked and not switching),
-                "application": "运行配置已确认生效" if matched else "已保存；等待运行配置确认" if active else "已保存；开始或恢复时应用"}
+                "application": "文件维护期间不通告；已保存的 Tracker 在显式恢复传输时应用" if maintenance else "运行配置已确认生效" if matched else "已保存；等待运行配置确认" if active else "已保存；开始或恢复时应用"}
 
     @Slot(str, str, str, str, result=bool)
     def editTracker(self, task_id, action, identity, text):
@@ -339,7 +524,7 @@ class BtEngine(QObject):
             bt["trackers"] = edit_trackers(bt, action, identity=identity, url=text, text=text)
             self.queue.update_bt(task_id, bt)
             attempt = self.attempts.get(task_id)
-            if attempt and not attempt.stop.is_set():
+            if attempt and not attempt.file_operation and not attempt.stop.is_set():
                 attempt.tracker_config = deepcopy(bt["trackers"])
             self._message = "Tracker 配置已保存"
             self.stateChanged.emit()
@@ -641,7 +826,11 @@ class BtEngine(QObject):
         return True
 
     def prepare_stop(self, task_id, mode):
-        pass
+        if mode == 'cancel' and task_id in self._file_pending:
+            self._file_pending[task_id]['cancelled'] = True
+            receipt = self._file_receipts.get(task_id)
+            if receipt is not None:
+                receipt.update(accepted=None, message='任务已取消；原优先级和文件保留')
 
     def stop_task(self, task_id):
         attempt = self.attempts.get(str(task_id))
@@ -659,13 +848,14 @@ class BtEngine(QObject):
             self.owner.request("hello")
             self._sync_limits(self.owner)
             self.owner.add_converged("add", attempt.task, attempt.attempt,
-                                    {"bt": attempt.bt, "network": attempt.bt["network"], "profile": task_profile(attempt.bt)})
+                                    {"bt": attempt.bt, "network": attempt.bt["network"], "profile": task_profile(attempt.bt),
+                                     "maintenance": attempt.file_operation is not None})
             added = True
             self._sync_limits(self.owner)
             self.emit_event(attempt, "network_bound", {"bound_at": time.time()})
             while not attempt.stop.wait(.25) and not self.closed.is_set():
                 config = attempt.tracker_config
-                if config is not None and not self.blocked():
+                if config is not None and not attempt.file_operation and not self.blocked():
                     try:
                         receipt = self.owner.request("trackers", attempt.task, attempt.attempt, {"config": config})
                         self.emit_event(attempt, "tracker_applied", receipt)
@@ -674,7 +864,7 @@ class BtEngine(QObject):
                     if attempt.tracker_config is config:
                         attempt.tracker_config = None
                 announce = attempt.announce_revision
-                if announce is not None and not self.blocked():
+                if announce is not None and not attempt.file_operation and not self.blocked():
                     try:
                         self.owner.request("announce", attempt.task, attempt.attempt, {"revision": announce})
                     except Exception:
@@ -685,6 +875,11 @@ class BtEngine(QObject):
                 if latest["error"]:
                     raise RuntimeError(latest["error"])
                 self.emit_event(attempt, "progress", latest)
+                if attempt.file_operation and latest.get('file_operation_complete'):
+                    if latest.get('file_priorities') != attempt.bt['priorities'] or latest.get('payload') or latest.get('payload_upload'):
+                        raise BtInputError('文件操作 native 确认或零传输边界校验失败')
+                    finished = True
+                    break
                 if latest["complete"] and not attempt.bt["share"]:
                     finished = True
                     break
@@ -696,8 +891,14 @@ class BtEngine(QObject):
                     attempt.retry_stop.clear()
                     try:
                         stopped = self.owner.stop_converged(attempt.task, attempt.attempt)
+                        if attempt.file_operation and stopped.get('stopped') is not True:
+                            raise BtStopUncertain('文件操作停止未确认；保留尝试及名额')
                         if stopped.get("error"):
                             failure = stopped["error"]
+                        elif attempt.file_operation and (not isinstance(stopped.get('traffic'), dict)
+                                or any(type(stopped['traffic'].get(key)) is not int or stopped['traffic'][key] != 0
+                                       for key in ('payload_download', 'payload_upload'))):
+                            failure = '文件维护的最终零传输边界未确认；原优先级保留'
                         elif not stopped["resume_saved"]:
                             failure = "BT 检查点保存失败；内容保留，恢复时将重新校验"
                         break
@@ -858,10 +1059,15 @@ class BtEngine(QObject):
         elif kind == "progress":
             if attempt.stop.is_set():
                 return
+            if attempt.file_operation:
+                if attempt.task == self._files_task:
+                    self.managed_files.update_progress(value['file_progress'], value.get('file_transferred', []), value.get('file_verified', False))
+                return
             bt.update(phase=value["phase"], upload_rate=value["upload_rate"],
                       uploaded=value["uploaded"], connected_peers=value["peers"], connected_seeds=value["connected_seeds"],
                       full_seed=value["full_seed"], file_progress=value["file_progress"],
                       resume_state=value["resume_state"], tracker_error=value["tracker_error"])
+            bt.update(file_transferred=value.get('file_transferred', []), file_verified=value.get('file_verified', False))
             bt.update(network_status=value.get("network_status", {}), peer_sources=value.get("peer_sources", {}),
                       protocol_download=value.get("protocol_download", 0), host_version=HOST_VERSION,
                       tracker_state=value.get("tracker_state", "idle"))
@@ -872,12 +1078,24 @@ class BtEngine(QObject):
             self._network_status = dict(value.get("network_status", {}))
             self.stateChanged.emit()
             self.queue.update_bt(attempt.task, bt, phase=value["phase"])
+            self.refresh_files({**task, 'raw_options': {**task['raw_options'], 'bt': bt}})
             self.queue.observe_bt(attempt.task, attempt.attempt, self._profile["generation"], value)
             self.queue.update_progress(attempt.task, downloaded_bytes=value["downloaded"],
                 total_bytes=value["total"], speed=value["download_rate"],
                 progress=100 * value["downloaded"] / value["total"] if value["total"] else 0)
         elif kind == "stopped":
             del self.attempts[attempt.task]
+            if attempt.file_operation:
+                operation = self._file_pending.get(attempt.task)
+                if not operation or operation['id'] != attempt.file_operation['id']:
+                    return
+                accepted = value['latest'] if value['finished'] and not operation.get('cancelled') else None
+                message = value['error'] or ('文件操作已取消；原优先级和文件保留' if operation.get('cancelled') else '')
+                if accepted is None and not message:
+                    message = '文件操作已停止或未完成；原优先级和文件保留，请重试。'
+                self._file_receipts[attempt.task] = {'accepted': accepted, 'message': message}
+                self._finish_files(attempt.task)
+                return
             bt.update(phase="paused", share=False, upload_rate=0)
             if value["stop"] and value["stop"].get("resume_saved"):
                 bt["resume_generation"] = bt.get("resume_generation", 0) + 1
@@ -891,7 +1109,13 @@ class BtEngine(QObject):
             elif value["finished"] and task["status"] not in {"paused", "cancelled"}:
                 self.queue.complete(attempt.task, final_filepath=bt["root"])
             else:
-                self.queue.process_stopped(attempt.task)
+                self.queue.process_stopped(attempt.task, schedule=attempt.task not in self._file_pending)
+            if attempt.task in self._file_pending:
+                if value['error']:
+                    self._file_receipts[attempt.task] = {'accepted': None, 'message': value['error']}
+                    self._finish_files(attempt.task)
+                else:
+                    self._start_files(attempt.task)
 
     @Slot(str)
     def share(self, task_id):

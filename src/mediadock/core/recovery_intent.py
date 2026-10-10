@@ -67,4 +67,5 @@ def recoverable_exit(task, *, token=None, confirmed=True):
     return bool(value and (token is None or value["token"] == token)
                 and value.get("stop_confirmed") is True and task.get("status") == "paused"
                 and not options.get(USER_START_HOLD)
+                and not bt.get("file_operation")
                 and not task.get("error_code") and not bt.get("selected_complete"))

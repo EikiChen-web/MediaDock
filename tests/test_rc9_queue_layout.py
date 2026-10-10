@@ -74,8 +74,10 @@ def test_queue_fills_remaining_area_without_scrolling_import_form(backend, qapp,
                 for row in visible:
                     progress = row.findChild(QObject, "taskProgress")
                     assert 10 <= progress.height() <= 14
-                    for marker in ("taskPrimaryAction", "taskMoreButton"):
+                    for marker in ("taskPrimaryAction", "taskFilesButton", "taskMoreButton"):
                         button = row.findChild(QObject, marker)
+                        if not button.property('visible'):
+                            continue
                         point = button.mapToItem(row, QPointF(0, 0))
                         assert point.x() >= 0 and point.x() + button.width() <= row.width()
                         assert point.y() >= 0 and point.y() + button.height() <= row.height()

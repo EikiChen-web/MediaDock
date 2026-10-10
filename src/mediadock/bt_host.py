@@ -425,6 +425,10 @@ class Host:
                 params.renamed_files = {}
                 params.peers = []
                 params.banned_peers = []
+                # Resume's per-piece priorities can override the new file
+                # selection even when get_file_priorities() reports its ACK.
+                # Task file priorities are the sole selection authority.
+                params.piece_priorities = []
                 config = self.checked_tracker_config(bt, meta, info)
                 effective = native_rows(config, profile)
                 params = self.restricted(params, profile, info, peers,
@@ -432,6 +436,15 @@ class Host:
                 params.file_priorities = bt["priorities"]
                 params.trackers = [item["url"] for item in effective]
                 params.tracker_tiers = [item["tier"] for item in effective]
+            maintenance = data.get("maintenance", False)
+            if type(maintenance) is not bool or (maintenance and op != "add"):
+                raise BtInputError("BT 文件操作类型无效")
+            if maintenance:
+                peers = []
+                params.trackers = []
+                params.tracker_tiers = []
+                params.flags |= (lt.torrent_flags.stop_when_ready | lt.torrent_flags.disable_dht
+                                 | lt.torrent_flags.disable_pex | lt.torrent_flags.disable_lsd)
             identity = self.identity(info) if info else hashes({
                 **({"v1": str(params.info_hashes.v1)} if params.info_hashes.has_v1() else {}),
                 **({"v2": str(params.info_hashes.v2)} if params.info_hashes.has_v2() else {})})
@@ -443,6 +456,7 @@ class Host:
             entry = {"handle": handle, "attempt": request["attempt"], "preview": op == "preview",
                      "peers": peers, "bt": bt, "metadata": None, "checked": False,
                      "recheck_requested": False,
+                     "maintenance": maintenance,
                      "hashes": identity, "trackers": list(params.trackers), "tracker_tiers": list(params.tracker_tiers),
                      "original_blob": blob if info else None,
                      "tracker_config": config,
@@ -472,6 +486,8 @@ class Host:
                     "stop": self.stopped.get((task, request["attempt"]))}
         if entry is None or entry["attempt"] != request["attempt"]:
             raise BtInputError("BT 任务或尝试已过期")
+        if entry.get('maintenance') and op in {'trackers', 'announce'}:
+            raise BtInputError('文件维护期间不允许 Tracker 通告或运行时修改')
         handle = entry["handle"]
         if op == "trackers":
             if task in self.pending or entry["preview"]:
@@ -509,6 +525,7 @@ class Host:
             self.poll()
             selected = entry["bt"]["priorities"] if entry["bt"] else []
             progress = list(handle.file_progress(self.lt.file_progress_flags_t.piece_granularity)) if meta else []
+            transferred = list(handle.file_progress()) if meta else []
             total = sum(f["size"] for f, p in zip(meta["files"], selected) if p) if meta else 0
             done = sum(n for n, p in zip(progress, selected) if p)
             complete = bool(total > 0 and done == total and entry["checked"] and entry["priority_confirmed"]
@@ -535,6 +552,9 @@ class Host:
                     "peers": status.num_peers, "connected_seeds": status.num_seeds,
                     "all_seeds": None, "complete": complete, "full_seed": bool(status.is_seeding),
                     "file_progress": progress, "error": entry["error"], "tracker_error": entry["tracker_error"],
+                    "file_transferred": transferred, "file_verified": bool(entry["checked"] and entry["priority_confirmed"]),
+                    "file_operation_complete": bool(entry.get("maintenance") and entry["checked"] and entry["priority_confirmed"]),
+                    "file_priorities": list(handle.get_file_priorities()) if meta else [],
                     "error_code": entry.get("error_code", "native_host_failure") if entry["error"] else "",
                     "tracker_state": entry.get("tracker_state", "idle"),
                     "trackers": status_rows(entry["tracker_config"], handle.trackers(), self.profile),
@@ -633,7 +653,11 @@ class Host:
                     # 2.1.1 ignores force_recheck during checking_resume_data.
                     # Wait for initial load, then require a fresh disk check.
                     entry["recheck_requested"] = True
+                    if entry.get("maintenance"):
+                        handle.set_flags(lt.torrent_flags.stop_when_ready)
                     handle.force_recheck()
+                    if entry.get("maintenance"):
+                        handle.resume()
                 else:
                     entry["checked"] = True
                     handle.prioritize_files(entry["bt"]["priorities"])
@@ -643,10 +667,14 @@ class Host:
                     handle.pause()
                 else:
                     entry["priority_confirmed"] = True
-                    entry["phase"] = "sharing" if entry["bt"]["share"] else "downloading"
-                    handle.unset_flags(lt.torrent_flags.upload_mode)
-                    for host, port in entry["peers"]:
-                        handle.connect_peer((host, port))
+                    if entry.get("maintenance"):
+                        entry["phase"] = "file_operation_complete"
+                        handle.pause()
+                    else:
+                        entry["phase"] = "sharing" if entry["bt"]["share"] else "downloading"
+                        handle.unset_flags(lt.torrent_flags.upload_mode)
+                        for host, port in entry["peers"]:
+                            handle.connect_peer((host, port))
             elif isinstance(alert, lt.torrent_paused_alert):
                 entry["pause_confirmed"] = True
                 if pending and pending["stage"] == "pause":

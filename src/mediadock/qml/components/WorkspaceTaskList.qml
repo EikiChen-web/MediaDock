@@ -47,6 +47,7 @@ ListView {
         onSettingsRequested: function(id) { root.backend.openTaskSettings(id) }
         onCopyUrlRequested: function(id) { root.backend.copyTaskUrl(id) }
         onShareRequested: function(id) { root.backend.btController.share(id) }
+        onFilesRequested: function(id) { root.backend.btController.openFiles(id) }
     }
     footer: Item { width: root.width; height: 6 }
     Text {

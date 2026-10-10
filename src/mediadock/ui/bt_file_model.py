@@ -14,13 +14,15 @@ class BtFileModel(QAbstractListModel):
     selectionChanged = Signal()
     roles = {Qt.UserRole + i + 1: name.encode() for i, name in enumerate((
         "path", "selected", "bytes", "directory", "fileIndex", "progressBytes",
-        "basename", "depth", "expanded", "checkState", "nodeKey", "treeGeneration", "sizeText", "kindText"))}
+        "basename", "depth", "expanded", "checkState", "nodeKey", "treeGeneration", "sizeText", "kindText",
+        "priority", "transferredBytes", "verifiedText", "fileState", "percent"))}
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.files, self.choices, self.rows, self.progress = [], [], [], []
         self.nodes, self.children, self.expanded = {}, {}, set()
         self.generation = 0
+        self.transferred, self.verified_known = [], False
 
     def roleNames(self):
         return self.roles
@@ -34,6 +36,9 @@ class BtFileModel(QAbstractListModel):
         row = self.rows[index.row()]
         selected = [bool(self.choices[i]) for i in row["indices"]]
         size = sum(self.files[i]["size"] for i in row["indices"])
+        verified = sum(self.progress[i] if i < len(self.progress) else 0 for i in row["indices"])
+        transferred = sum(self.transferred[i] if i < len(self.transferred) else 0 for i in row["indices"])
+        priority = max((self.choices[i] for i in row['indices']), default=0)
         key = row["key"]
         values = {"path": row["path"], "selected": all(selected), "bytes": str(size),
             "directory": row["directory"], "fileIndex": -1 if row["directory"] else row["indices"][0],
@@ -41,7 +46,11 @@ class BtFileModel(QAbstractListModel):
             "basename": key.rsplit("/", 1)[-1], "depth": key.count("/"),
             "expanded": key in self.expanded, "checkState": 2 if all(selected) else 1 if any(selected) else 0,
             "nodeKey": key, "treeGeneration": self.generation, "sizeText": readable_bytes(size),
-            "kindText": "文件夹" if row["directory"] else (key.rsplit(".", 1)[-1].upper()[:12] if "." in key.rsplit("/", 1)[-1] else "文件")}
+            "kindText": "文件夹" if row["directory"] else (key.rsplit(".", 1)[-1].upper()[:12] if "." in key.rsplit("/", 1)[-1] else "文件"),
+            "priority": priority, "transferredBytes": str(transferred),
+            "verifiedText": readable_bytes(verified) + ' / ' + readable_bytes(size),
+            "fileState": '不下载' if not priority else '待校验' if not self.verified_known else '已验证' if verified >= size else '未完成',
+            "percent": 100 * verified / size if size else 0}
         name = self.roles.get(role)
         return values.get(name.decode()) if name else None
 
@@ -59,6 +68,7 @@ class BtFileModel(QAbstractListModel):
         self.beginResetModel()
         self.generation += 1
         self.files, self.progress = list(files), []
+        self.transferred, self.verified_known = [], False
         self.choices = [0 if f.get("pad") else 4 for f in files]
         self.nodes, self.children, self.expanded = {}, {}, set()
         for file in files:
@@ -87,6 +97,15 @@ class BtFileModel(QAbstractListModel):
         self._changed()
         return True
 
+    @Slot(str, int, int, result=bool)
+    def setPriority(self, key, value, generation):
+        if generation != self.generation or key not in self.nodes or value not in {0, 4, 7}:
+            return False
+        for index in self.nodes[key]['indices']:
+            self.choices[index] = value
+        self._changed()
+        return True
+
     @Slot(str, int, result=bool)
     def toggleExpanded(self, key, generation):
         if generation != self.generation or not self.nodes.get(key, {}).get("directory"):
@@ -112,10 +131,28 @@ class BtFileModel(QAbstractListModel):
 
     def _changed(self):
         if self.rows:
-            self.dataChanged.emit(self.index(0), self.index(len(self.rows) - 1), [Qt.UserRole + 2, Qt.UserRole + 10])
+            self.dataChanged.emit(self.index(0), self.index(len(self.rows) - 1), [Qt.UserRole + 2, Qt.UserRole + 10, Qt.UserRole + 15, Qt.UserRole + 18])
         self.selectionChanged.emit()
 
-    def update_progress(self, values):
-        self.progress = list(values)
-        if self.rows:
-            self.dataChanged.emit(self.index(0), self.index(len(self.rows) - 1), [Qt.UserRole + 6])
+    def update_progress(self, values, transferred=None, verified=None):
+        values = [max(0, min(int(n), f['size'])) for f, n in zip(self.files, values)]
+        fresh = list(transferred) if transferred is not None else values
+        changed = {i for i in range(len(self.files)) if
+                   (values[i] if i < len(values) else 0) != (self.progress[i] if i < len(self.progress) else 0)
+                   or (fresh[i] if i < len(fresh) else 0) != (self.transferred[i] if i < len(self.transferred) else 0)}
+        known_changed = verified is not None and bool(verified) != self.verified_known
+        self.progress, self.transferred = values, fresh
+        if verified is not None:
+            self.verified_known = bool(verified)
+        roles = [Qt.UserRole + n for n in (6, 16, 17, 18, 19)]
+        first = last = None
+        for row, node in enumerate(self.rows):
+            if known_changed or changed.intersection(node['indices']):
+                if first is None:
+                    first = row
+                last = row
+            elif first is not None:
+                self.dataChanged.emit(self.index(first), self.index(last), roles)
+                first = last = None
+        if first is not None:
+            self.dataChanged.emit(self.index(first), self.index(last), roles)

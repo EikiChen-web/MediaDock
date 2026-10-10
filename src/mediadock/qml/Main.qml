@@ -516,16 +516,23 @@ ApplicationWindow {
         }
         standardButtons: Dialog.Close
     }
+    BtAuxiliaryWindow {
+        id: btFilesWindow; objectName: "btFilesWindow"; title: "MediaDock · BT 文件管理"
+        windowKind: "files"; ownerWindow: window; backend: window.appBackend; theme: window.appTheme
+        onVisibleChanged: if (!visible) backend.btController.closeFiles()
+        BtFileManagerPane { anchors.fill: parent; anchors.margins: 12; theme: window.appTheme; controller: window.backend.btController }
+        Connections { target: backend.btController; function onFileManagementRequested() { btFilesWindow.open() } }
+    }
     Component.onCompleted: {
         window.refreshUrlContext()
         window.backend.uiReady()
     }
     onClosing: function(close) {
         close.accepted = window.backend.requestExit()
-        if (close.accepted) { btImportWindow.close(); settingsDialog.close() }
+        if (close.accepted) { btImportWindow.close(); btFilesWindow.close(); settingsDialog.close() }
     }
     Connections {
         target: window.backend
-        function onExitReady() { btImportWindow.close(); settingsDialog.close(); window.close() }
+        function onExitReady() { btImportWindow.close(); btFilesWindow.close(); settingsDialog.close(); window.close() }
     }
 }

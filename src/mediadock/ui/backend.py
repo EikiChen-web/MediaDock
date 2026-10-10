@@ -2656,9 +2656,12 @@ class AppBackend(QObject):
 
     @Slot(str)
     def removeTask(self, task_id: str) -> None:
-        self._engine_router.prepare_stop(task_id, "cancel")
-        if not self._queue.remove(task_id):
-            self.toastRequested.emit("任务不存在", "warning")
+        try:
+            self._engine_router.prepare_stop(task_id, "cancel")
+            if not self._queue.remove(task_id):
+                self.toastRequested.emit("任务不存在", "warning")
+        except ValueError as error:
+            self.toastRequested.emit(str(error), "warning")
 
     @Slot(str)
     def openTaskFolder(self, task_id: str) -> None:

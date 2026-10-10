@@ -382,6 +382,9 @@ class TaskQueue:
                     task["status"] = "pending"
                 elif original_status == "pending" and task["raw_options"].get(USER_START_HOLD):
                     task["status"] = "pending"
+                if is_bt_task(task) and task["raw_options"]["bt"].get("file_operation"):
+                    task["status"] = "cancelled" if original_status == "cancelled" else "paused"
+                    task["raw_options"]["bt"]["file_operation"]["phase"] = "interrupted"
                 task["speed"] = task["eta"] = None
                 sync_options(task)
                 task["updated_at"] = _now()
@@ -492,7 +495,8 @@ class TaskQueue:
                     continue
                 if task["status"] not in {"pending", "waiting_network"}:
                     continue
-                if task["raw_options"].get(STARTUP_HOLD) or task["raw_options"].get(USER_START_HOLD):
+                if (task["raw_options"].get(STARTUP_HOLD) or task["raw_options"].get(USER_START_HOLD)
+                        or task["raw_options"].get("bt", {}).get("file_operation")):
                     continue
                 if task["id"] in self._running:
                     continue
@@ -572,6 +576,8 @@ class TaskQueue:
         return self.pump()
 
     def _admit_user_start(self, task):
+        if task["raw_options"].get("bt", {}).get("file_operation"):
+            raise InvalidTaskTransition("文件操作未完成；请在文件管理中重试或取消，然后恢复")
         candidate = deepcopy(task)
         clear_interruption(candidate, clear_user_hold=True)
         self._persist(candidate)
@@ -674,7 +680,8 @@ class TaskQueue:
                 raise InvalidTaskTransition(
                     f"Cannot pause task in {task['status']} state"
                 )
-            if exit_token and task_id in self._running and task["status"] in RECOVERABLE:
+            if (exit_token and task_id in self._running and task["status"] in RECOVERABLE
+                    and not task["raw_options"].get("bt", {}).get("file_operation")):
                 mark_interruption(task, exit_token)
             elif not exit_token and not scheduler and user_initiated:
                 clear_interruption(task)
@@ -801,6 +808,85 @@ class TaskQueue:
         return self.get_task(task_id) or snapshot
 
     retry_task = retry
+
+    def prepare_bt_files(self, task_id, operation):
+        """Persist maintenance intent before stopping; never grants transfer consent."""
+        from mediadock.core.bt_transfer import priorities
+        with self._lock:
+            task = self._tasks[str(task_id)]
+            if not is_bt_task(task) or task['status'] == 'cancelled':
+                raise InvalidTaskTransition("此任务不可进行文件操作")
+            bt = task['raw_options']['bt']
+            if operation['revision'] != int(bt.get('file_revision', 0)) + 1:
+                raise InvalidTaskTransition("文件配置已改变；请重新打开文件管理")
+            selected = priorities(bt['files'], operation['priorities'])
+            candidate = deepcopy(task)
+            clear_interruption(candidate)
+            candidate['raw_options']['bt']['file_operation'] = {**deepcopy(operation), 'priorities': selected}
+            sync_options(candidate)
+            self._persist(candidate)
+            task.clear(); task.update(candidate)
+            snapshot = deepcopy(task)
+        self._emit('bt_state', snapshot)
+        return snapshot
+
+    def admit_bt_files(self, task_id, operation_id):
+        """Reserve the same BT slot after positive writer stop; check existing gates."""
+        with self._lock:
+            task = self._tasks[str(task_id)]
+            operation = task['raw_options']['bt'].get('file_operation', {})
+            if task['status'] == 'cancelled':
+                raise InvalidTaskTransition("任务已取消；不能启动文件维护")
+            if operation.get('id') != operation_id or task_id in self._running or self._process_is_running(task_id):
+                raise InvalidTaskTransition("仍在确认原写入者停止；名额保持占用")
+            if self._scheduling_blocked:
+                raise InvalidTaskTransition("等待退出或更新结束")
+            reason = self._admission_reason(task)
+            if reason:
+                raise InvalidTaskTransition(reason)
+            candidate = deepcopy(task)
+            candidate['status'] = 'checking'
+            candidate['speed'] = candidate['eta'] = None
+            candidate['error_code'] = candidate['error_message'] = None
+            candidate['raw_options']['bt']['file_operation']['phase'] = 'checking'
+            sync_options(candidate)
+            self._persist(candidate)
+            task.clear(); task.update(candidate)
+            self._running.add(str(task_id))
+            snapshot = deepcopy(task)
+        self._emit('bt_state', snapshot)
+        return snapshot
+
+    def finish_bt_files(self, task_id, operation_id, *, accepted=None, message=''):
+        """Commit matching native ACK only after stop; persist before releasing slot."""
+        with self._lock:
+            task = self._tasks[str(task_id)]
+            old = task['raw_options']['bt']
+            operation = old.get('file_operation', {})
+            if operation.get('id') != operation_id:
+                raise InvalidTaskTransition("文件操作身份已过期")
+            if self._process_is_running(task_id):
+                raise InvalidTaskTransition("文件操作停止尚未确认")
+            candidate = deepcopy(task)
+            bt = candidate['raw_options']['bt']
+            if accepted is not None and task['status'] != 'cancelled':
+                bt.update(priorities=list(operation['priorities']), file_revision=operation['revision'],
+                          file_progress=list(accepted['file_progress']), file_transferred=list(accepted['file_transferred']),
+                          file_verified=True, selected_complete=False)
+                total = sum(f['size'] for f, p in zip(bt['files'], bt['priorities']) if p)
+                done = sum(n for n, p in zip(bt['file_progress'], bt['priorities']) if p)
+                candidate.update(total_bytes=total, downloaded_bytes=done, progress=100 * done / total if total else 0)
+            bt.pop('file_operation', None)
+            bt.update(phase='paused', share=False, upload_rate=0)
+            candidate.update(status='cancelled' if task['status'] == 'cancelled' else 'paused',
+                             speed=None, eta=None, error_code=None, error_message=message or None)
+            clear_interruption(candidate)
+            self._persist(candidate)
+            task.clear(); task.update(candidate)
+            self._running.discard(str(task_id))
+            snapshot = deepcopy(task)
+        self._emit('bt_state', snapshot)
+        return snapshot
 
     def update_bt(self, task_id, bt, *, phase=None):
         with self._lock:
@@ -1177,6 +1263,9 @@ class TaskQueue:
 
     def remove(self, task_id: str, *, cancel_running: bool = True) -> bool:
         task_id = str(task_id)
+        current = self.get_task(task_id)
+        if current and current['raw_options'].get('bt', {}).get('file_operation'):
+            raise InvalidTaskTransition('文件操作期间不能删除；请先在文件管理中完成或取消操作')
         if cancel_running and self.process_manager is not None:
             prepare = getattr(self.process_manager, "prepare_stop", None)
             if prepare:

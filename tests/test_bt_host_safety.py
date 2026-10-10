@@ -7,6 +7,20 @@ from mediadock.bt_host import Host, raw_paths
 from mediadock.core.bt_network import default_profile
 
 
+@pytest.mark.parametrize('op', ['trackers', 'announce'])
+def test_maintenance_rejects_tracker_reinjection_before_any_native_call(op):
+    calls = []
+    host = Host.__new__(Host)
+    host.generation = 'owned'; host.pending = {}
+    host.entries = {'abc': {'attempt': 1, 'maintenance': True,
+        'handle': SimpleNamespace(torrent_file=lambda: calls.append('torrent_file'),
+                                status=lambda: calls.append('status'))}}
+    with pytest.raises(ValueError, match='文件维护期间'):
+        host.dispatch({'request': 'owned', 'task': 'abc', 'attempt': 1,
+                       'generation': 'owned', 'op': op, 'data': {}})
+    assert not calls
+
+
 @pytest.mark.parametrize("preview", [False, True])
 def test_stop_freezes_final_traffic_before_save_or_removal(preview):
     calls = []

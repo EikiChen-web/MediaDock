@@ -56,6 +56,7 @@ Rectangle {
     signal settingsRequested(string taskId)
     signal copyUrlRequested(string taskId)
     signal shareRequested(string taskId)
+    signal filesRequested(string taskId)
 
     implicitHeight: listMode ? (hasReason ? 82 : 64) : 108
     radius: theme.radius
@@ -115,7 +116,7 @@ Rectangle {
             }
         }
         Flow {
-            Layout.preferredWidth: root.listMode ? 152 : 232
+            Layout.preferredWidth: root.listMode && root.queueKind !== "bt" ? 152 : 232
             spacing: 6
             PrimaryButton {
                 objectName: "taskPrimaryAction"; theme: root.theme; compact: true; primary: true
@@ -124,6 +125,7 @@ Rectangle {
                 onClicked: root.active ? root.pauseRequested(root.taskId) : root.status === "pending" ? root.startRequested(root.taskId) : root.status === "failed" || root.status === "cancelled" ? root.retryRequested(root.taskId) : root.resumeRequested(root.taskId)
             }
             PrimaryButton { objectName: "taskOpenFolderButton"; visible: !root.listMode; theme: root.theme; compact: true; text: "打开目录"; onClicked: root.openFolderRequested(root.taskId) }
+            PrimaryButton { objectName: "taskFilesButton"; visible: root.queueKind === "bt"; theme: root.theme; compact: true; text: "文件管理"; onClicked: root.filesRequested(root.taskId) }
             PrimaryButton { objectName: "taskSettingsButton"; visible: !root.listMode; theme: root.theme; compact: true; text: "任务设置"; onClicked: root.settingsRequested(root.taskId) }
             PrimaryButton { objectName: "taskDetailsButton"; visible: !root.listMode; theme: root.theme; compact: true; text: "详情"; onClicked: root.detailsRequested(root.taskId) }
             PrimaryButton { objectName: "taskMoreButton"; theme: root.theme; compact: true; implicitHeight: 32; text: "更多 ⋯"; onClicked: more.open()
