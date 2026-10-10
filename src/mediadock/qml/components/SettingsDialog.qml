@@ -118,7 +118,7 @@ ApplicationWindow {
                         ThemedComboBox { id: completionCombo; objectName: "settingsCompletionCombo"; theme: root.theme; Layout.fillWidth: true; property var values: ["none", "open_folder", "exit"]; model: ["不执行操作", "打开文件夹", "退出 MediaDock"] }
                         CheckBox { id: notificationCheck; text: "显示系统通知" }
                         CheckBox { id: awakeCheck; text: "下载时保持屏幕唤醒" }
-                        CheckBox { id: restoreCheck; text: "启动时恢复未完成任务" }
+                        CheckBox { id: restoreCheck; objectName: "settingsRestoreTasks"; text: "启动时恢复正常退出中断的任务" }
                         ConcurrencySettingsPane { id: queuePane; theme: root.theme; backend: root.backend; Layout.fillWidth: true }
                     }
                 }

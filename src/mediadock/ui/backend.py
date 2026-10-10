@@ -336,14 +336,17 @@ class AppBackend(QObject):
             self._settings_model.queue = migrated_policy
             self._settings_service.save_model(self._settings_model)
         self._lifecycle_gate = False
+        self._ui_ready = False
         self._queue = WorkspaceCoordinator(
             self._database,
             self._engine_router,
             network_checker=self._proxy_available_now,
             policy=self._settings_model.queue,
-            restore=self._settings_model.general.restore_incomplete_tasks,
-            auto_resume=False,
+            restore=True,
+            auto_resume=self._settings_model.general.restore_incomplete_tasks,
         )
+        self._startup_has_history = bool(self._queue.task_count)
+        self._queue.set_scheduling_blocked(self._startup_has_history)
         self._engine_router.set_queue(self._queue)
         from mediadock.core.rate_policy import adopt_global_rates
         for task in self._queue.tasks:
@@ -479,6 +482,8 @@ class AppBackend(QObject):
         self._exit_cleanup_threads = []
         self._exit_cleanup_error = ""
         self._exit_checkpoint_thread = None
+        self._exit_checkpoint_owners = ()
+        self._exit_checkpoint_history = []
         self._exit_async_timer = QTimer(self)
         self._exit_async_timer.setInterval(50)
         self._exit_async_timer.timeout.connect(self._poll_exit)
@@ -1306,6 +1311,9 @@ class AppBackend(QObject):
 
     @Slot()
     def uiReady(self) -> None:
+        if self._ui_ready:
+            return
+        self._ui_ready = True
         self._task_model.reset_tasks(
             [self._task_with_file_state(task) for task in self._queue.tasks]
         )
@@ -1321,7 +1329,10 @@ class AppBackend(QObject):
             self._startup_update_timer.start()
         restored = len(self._queue.tasks)
         if restored:
-            self._status_message = f"已恢复 {restored} 个历史任务；未完成任务保持暂停。"
+            self._status_message = (f"已恢复 {restored} 个历史任务；仅重新调度上次正常退出中断的任务。"
+                if self._settings_model.general.restore_incomplete_tasks else
+                f"已加载 {restored} 个历史任务；启动自动恢复已关闭。")
+        self._sync_tool_update_scheduling()
         self.stateChanged.emit()
 
     def _media_tools_busy(self) -> bool:
@@ -1331,7 +1342,8 @@ class AppBackend(QObject):
 
     @Slot()
     def _sync_tool_update_scheduling(self) -> None:
-        blocked = self._exit_prepared or self._lifecycle_gate or self._tool_updates.updating
+        blocked = (self._exit_prepared or self._lifecycle_gate or self._tool_updates.updating
+                   or (self._startup_has_history and not self._ui_ready))
         changed = self._queue.set_scheduling_blocked(blocked)
         if changed and not blocked:
             self._queue.pump()
@@ -2966,7 +2978,7 @@ class AppBackend(QObject):
         self._analyzer.cancel()
         self._playlist_analyzer.cancel()
         self._task_details.close()
-        self._queue.request_safe_stop()
+        self._queue.request_safe_stop(for_exit=True)
         self._status_message = "正在确认所有任务停止并保存状态…"
         self.stateChanged.emit()
         self._exit_async_timer.start()
@@ -2989,24 +3001,44 @@ class AppBackend(QObject):
                 self._engine_router.video.close()  # Queue has confirmed no QProcess writer.
                 self._exit_cleanup_threads = [self._bt_imports.begin_close(),
                     self._bt_engine.begin_close(), self._file_engine.begin_close()]
+                owners = tuple(self._exit_cleanup_threads)
+                result = {'finished': False, 'error': ''}
                 def checkpoint():
                     try:
+                        # Waiting belongs to this worker, never the GUI thread.
+                        # Recovery consent is not committed before native cleanup.
+                        for owner_thread in owners:
+                            owner_thread.join()
+                        if any(not getattr(owner, 'cleanup_result', {}).get('finished')
+                               or getattr(owner, 'cleanup_result', {}).get('error') for owner in owners):
+                            raise RuntimeError("Engine cleanup not confirmed")
                         self._database.pause_active_tasks()
+                        self._database.confirm_normal_exit(self._queue.exit_token,
+                            expected_ids=self._queue.normal_exit_ids())
                     except Exception as error:
-                        self._exit_cleanup_error = type(error).__name__
+                        result['error'] = type(error).__name__
+                        if self._exit_checkpoint_thread is thread:
+                            self._exit_cleanup_error = result['error']
+                    finally:
+                        result['finished'] = True
                 thread = self._exit_checkpoint_thread
-                if thread is None or (not thread.is_alive() and self._exit_cleanup_error):
+                if (thread is None or self._exit_checkpoint_owners != owners
+                        or (not thread.is_alive() and getattr(thread, 'cleanup_result', {}).get('error'))):
                     self._exit_cleanup_error = ""
                     thread = Thread(target=checkpoint, daemon=True, name="exit-checkpoint")
+                    thread.cleanup_result = result
                     self._exit_checkpoint_thread = thread
+                    self._exit_checkpoint_owners = owners
+                    self._exit_checkpoint_history.append(thread)
                     thread.start()
-                self._exit_cleanup_threads.append(thread)
+                self._exit_cleanup_threads.extend(self._exit_checkpoint_history)
                 self._exit_async_phase = "cleanup"
                 self._exit_deadline = time.monotonic() + 45
         elif self._exit_async_phase == "cleanup":
             if not any(thread.is_alive() for thread in self._exit_cleanup_threads):
-                errors = [self._exit_cleanup_error, *(getattr(owner, "_close_error", "")
-                          for owner in (self._bt_imports, self._bt_engine, self._file_engine))]
+                errors = [self._exit_cleanup_error, *(getattr(owner, 'cleanup_result', {}).get('error')
+                          or not getattr(owner, 'cleanup_result', {}).get('finished')
+                          for owner in (*self._exit_checkpoint_owners, self._exit_checkpoint_thread))]
                 if (not any(errors) and self._queue.safe and not self._analyzer.is_running
                         and not self._playlist_analyzer.is_running):
                     self._exit_prepared = True
@@ -3035,7 +3067,7 @@ class AppBackend(QObject):
         self._lifecycle_gate = True
         self._bt_engine.cancelPreview()
         try:
-            safe = self._queue.shutdown(process_events=QGuiApplication.processEvents)
+            safe = self._queue.shutdown(process_events=QGuiApplication.processEvents, for_exit=True)
         finally:
             self._exit_draining = False
         if not safe:
@@ -3043,7 +3075,6 @@ class AppBackend(QObject):
             self.toastRequested.emit(self._status_message, "warning")
             self.stateChanged.emit()
             return False
-        self._exit_prepared = True
         self._network_test.close()
         self._startup_update_timer.stop()
         self._queue.set_scheduling_blocked(True)
@@ -3059,7 +3090,21 @@ class AppBackend(QObject):
         self._queue_timer.stop()
         self._bt_imports.close()
         self._engine_router.close()
-        self._database.pause_active_tasks()
+        owners = (self._bt_imports, self._bt_engine, self._file_engine)
+        if any(getattr(owner, '_close_thread', None) is None or owner._close_thread.is_alive()
+               or getattr(owner._close_thread, 'cleanup_result', {}).get('error') for owner in owners):
+            self._status_message = "清理尚未确认，任务和工作文件已保留；请重试退出"
+            self.stateChanged.emit()
+            return False
+        try:
+            self._database.pause_active_tasks()
+            self._database.confirm_normal_exit(self._queue.exit_token, expected_ids=self._queue.normal_exit_ids())
+        except Exception as error:
+            self._status_message = "退出保存未确认，任务和工作文件已保留；请重试退出"
+            self._log.append(f"退出保存失败：{type(error).__name__}")
+            self.stateChanged.emit()
+            return False
+        self._exit_prepared = True
         self._keep_awake.close()
         if self._tray_icon is not None:
             self._tray_icon.hide()

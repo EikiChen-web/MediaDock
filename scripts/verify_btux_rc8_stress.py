@@ -53,17 +53,23 @@ def main():
     parser.add_argument('--host-sha256', required=True)
     parser.add_argument('--lane', choices=['source', 'packaged'], required=True)
     parser.add_argument('--seconds', type=int, default=180)
-    parser.add_argument('--payload-scale', type=int, choices=[1,4], default=1)
+    parser.add_argument('--payload-scale', type=int, choices=[1,2,4], default=1)
     parser.add_argument('--db-lock', action='store_true')
     parser.add_argument('--baseline', action='store_true')
     parser.add_argument('--geometry-only', action='store_true')
     parser.add_argument('--complete', action='store_true')
     parser.add_argument('--theme', choices=['light','dark'], default='dark')
+    parser.add_argument('--recovery-gate', action='store_true')
+    parser.add_argument('--data-root')
     args = parser.parse_args()
     if not re.fullmatch('[a-z0-9]{4,24}', args.id) or not 120 <= args.seconds <= 900:
         raise ValueError('Bounded fresh stress identity required')
     if args.seconds > 240 and args.payload_scale != 4:
         raise ValueError('Long stress requires the enlarged three-engine payload')
+    if args.recovery_gate and (not args.complete or args.baseline or args.geometry_only or args.db_lock):
+        raise ValueError('C1 requires its complete lifecycle gate without baseline/geometry/lock controls')
+    if bool(args.data_root) != bool(args.recovery_gate):
+        raise ValueError('A short isolated data root is required only for the C1 lane')
     candidate = Path(args.candidate).resolve(strict=True)
     gui = candidate / 'MediaDock.exe'
     host = candidate / 'tools/bt_host/BtEngineHost.exe'
@@ -71,7 +77,16 @@ def main():
         raise ValueError('Candidate SHA mismatch')
     work = ROOT / '.cache/btux' / args.id
     work.mkdir()
-    data = work / 'data'; data.mkdir()
+    if args.recovery_gate:
+        common = Path(subprocess.check_output(['git', 'rev-parse', '--git-common-dir'], cwd=ROOT, text=True).strip()).resolve()
+        allowed_data = common.parent / '.cache/rc9'
+        data = Path(args.data_root).resolve()
+        if (not data.is_relative_to(allowed_data.resolve()) or data == allowed_data.resolve()
+                or data.exists() or len(str(data / 'bt')) >= 150):
+            raise ValueError('Fresh short RC9 data root required')
+        data.mkdir(parents=True)
+    else:
+        data = work / 'data'; data.mkdir()
     for kind in ('bt', 'http', 'video'):
         (data / kind).mkdir()
     settings = SettingsService(data / 'settings.json')
@@ -101,6 +116,9 @@ def main():
     result['payload_scale'] = args.payload_scale
     result['measurement_scripts'] = [{'path': name, 'sha256': digest(ROOT/'scripts'/name)} for name in (
         'verify_btux_rc8_stress.py','btux_rc8_fixture.py','rc8_native_ui.ps1','rc8_profile_gui.py','rc8_windows_observation.py')]
+    if args.recovery_gate:
+        result['measurement_scripts'].append({'path': 'rc9_recovery_gate.py', 'sha256': digest(ROOT/'scripts/rc9_recovery_gate.py')})
+        result['gate'] = 'RC9_C1_NORMAL_EXIT_RECOVERY'
     result['source_snapshot'] = [{'path': str(path.relative_to(ROOT)), 'sha256': digest(path)} for path in
         sorted((ROOT/'src').rglob('*')) if path.is_file() and path.suffix in {'.py','.qml'}]
     lock_thread = None
@@ -261,6 +279,7 @@ def main():
         for key in ('QT_QPA_PLATFORM', 'PYTHONHOME', 'PYTHONPATH', 'MEDIADOCK_BT_HOST', 'MEDIADOCK_BT_PYTHON', 'MEDIADOCK_PROJECT_ROOT'):
             env.pop(key, None)
         env['MEDIADOCK_DATA_DIR'] = str(data)
+        env['QML_DISK_CACHE_PATH'] = str(work / 'qmlcache')
         if args.lane == 'source':
             env.update(MEDIADOCK_PROJECT_ROOT=str(ROOT), MEDIADOCK_BT_HOST=str(host), RC8_PROFILE_ROOT=str(work))
             command = [str(ROOT/'.venv/Scripts/python.exe'), '-B', str(ROOT/'scripts/rc8_profile_gui.py')]
@@ -302,6 +321,19 @@ def main():
             sampler = Thread(target=sample, daemon=True, name='rc8-window-probe'); sampler.start()
         launch()
         snapshot()
+        if args.recovery_gate:
+            from rc9_recovery_gate import run_gate
+            run_gate(data=data, work=work, demo=demo, bt_ids=bt_ids, http_id=http_id, video_id=video_id,
+                args=args, action=action, capture=capture, close_gui=close_gui, launch=launch,
+                until=until, tasks=tasks, digest=digest, checks=checks, result=result)
+            delay = [r['wm_null_ms'] for r in measures]
+            result['response_ms'] = {'p50': percentile(delay,.5), 'p95': percentile(delay,.95),
+                'p99': percentile(delay,.99), 'max': max(delay)}
+            result['hung_count'] = sum(r['hung'] for r in measures)
+            result['timeout_count'] = sum(not r['responded'] for r in measures)
+            assert not result['hung_count'] and not result['timeout_count']
+            result['status'] = 'CHECKS_PASS_PENDING_CLEANUP'
+            return
         if args.geometry_only:
             action({'action':'geometry'})
             for kind in ('http', 'video', 'bt'):
@@ -528,8 +560,10 @@ def main():
             success = 'GEOMETRY_MEASURED' if args.geometry_only else 'BASELINE_MEASURED' if args.baseline else 'PASS'
             result['status'] = success if clean else 'FAIL'
         save()
-        if args.geometry_only and result['status'] == 'FAIL':
-            raise RuntimeError('Geometry observation cleanup failed')
+        if (args.geometry_only or args.recovery_gate) and result['status'] == 'FAIL':
+            raise RuntimeError('Owned GUI observation or cleanup failed')
+        if args.recovery_gate:
+            print(json.dumps({'status': result['status'], 'evidence': str(work/'result.json')}), flush=True)
     print(json.dumps({'status':result['status'],'evidence':str(work/'result.json')}), flush=True)
     if result['status'] == 'FAIL':
         raise RuntimeError('Stress failed; retained receipt is authoritative')

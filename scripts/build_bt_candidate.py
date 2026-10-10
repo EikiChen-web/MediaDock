@@ -84,7 +84,7 @@ def compile_owned(command, env, output):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--id", required=True)
-    parser.add_argument("--rc", choices=["RC1", "RC2", "RC3", "RC4", "RC5", "RC6", "RC7", "RC8"], default="RC1")
+    parser.add_argument("--rc", choices=["RC1", "RC2", "RC3", "RC4", "RC5", "RC6", "RC7", "RC8", "RC9"], default="RC1")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch("[a-z0-9]{4,20}", args.id):
@@ -93,7 +93,8 @@ def main():
     candidate = ROOT / "dist/candidates" / ("MediaDock-BT-UX-Beta2-" + args.rc + "-" + args.id)
     if evidence.exists() or candidate.exists():
         raise FileExistsError("Fresh build/evidence/candidate paths required")
-    if run(["git", "branch", "--show-current"]) != "feature/bt-download-ux":
+    expected_branch = "feature/bt-file-management" if args.rc == "RC9" else "feature/bt-download-ux"
+    if run(["git", "branch", "--show-current"]) != expected_branch:
         raise RuntimeError("Unexpected branch")
     run(["git", "diff", "--check"])
     if run(["git", "status", "--porcelain"]):
@@ -105,7 +106,8 @@ def main():
                 "RC5": "b6ff6a5991598844f0528d08c45bc54bac4a782b",
                 "RC6": "b0eb84425e4645a3c7c13896523a9817fafbf4a8",
                 "RC7": "7376bae1f353484f37cf5697cc875e8ef43e3ca8",
-                "RC8": "531b01282b15249a1c051095229d18e5428021d2"}[args.rc]
+                "RC8": "531b01282b15249a1c051095229d18e5428021d2",
+                "RC9": "8b8eb7a3c485190a0fe3fff032237acd5f77942e"}[args.rc]
     run(["git", "merge-base", "--is-ancestor", baseline, head])
     source_manifest = ROOT / "tools/manifest.json"
     baseline_manifest = run(["git", "show", baseline + ":tools/manifest.json"])

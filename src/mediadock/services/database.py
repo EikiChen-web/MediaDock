@@ -18,6 +18,7 @@ import sqlite3
 import threading
 from typing import Any
 from mediadock.core.queue_identity import task_identity
+from mediadock.core.recovery_intent import EXIT_INTENT, recoverable_exit
 
 
 SCHEMA_VERSION = 5
@@ -581,6 +582,32 @@ class Database:
                 (now,),
             )
         return cursor.rowcount
+
+    def confirm_normal_exit(self, token: str, *, expected_ids=None) -> int:
+        """Commit interruption admission only after all engine owners are closed.
+
+        One transaction confirms only this exit's task-bound, positively stopped
+        rows. Manual pauses, uncertain stops and terminal results never qualify.
+        """
+        changed = 0
+        with self.connection(write=True) as connection:
+            rows = connection.execute("SELECT * FROM tasks WHERE status = 'paused'").fetchall()
+            tasks = [self._decode_task(row) for row in rows]
+            if expected_ids is not None:
+                present = {task['id'] for task in tasks
+                    if recoverable_exit(task, token=token, confirmed=False)
+                    or recoverable_exit(task, token=token, confirmed=True)}
+                if present != set(expected_ids):
+                    raise RuntimeError('Normal-exit checkpoint task set does not match stopped owners')
+            for task in tasks:
+                if not recoverable_exit(task, token=token, confirmed=False):
+                    continue
+                options = task["raw_options"]
+                options[EXIT_INTENT]["confirmed"] = True
+                connection.execute("UPDATE tasks SET raw_options_json = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(options, ensure_ascii=False), _utc_now(), task["id"]))
+                changed += 1
+        return changed
 
     def set_setting(self, key: str, value: Any) -> None:
         payload = json.dumps(value, ensure_ascii=False, default=_json_default)

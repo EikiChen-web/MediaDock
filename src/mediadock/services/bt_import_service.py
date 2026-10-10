@@ -663,12 +663,17 @@ class BtImportService(QObject):
         self.cancelBatch()
         self.cancelSources()
         self._close_error = ""
+        result = {'finished': False, 'error': ''}
         def cleanup():
             try:
                 self.pool.shutdown(wait=True, cancel_futures=True)
             except Exception as error:
                 self._close_error = type(error).__name__
+                result['error'] = self._close_error
+            finally:
+                result['finished'] = True
         self._close_thread = Thread(target=cleanup, daemon=True, name="bt-import-shutdown")
+        self._close_thread.cleanup_result = result
         self._close_thread.start()
         return self._close_thread
 

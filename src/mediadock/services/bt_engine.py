@@ -896,6 +896,7 @@ class BtEngine(QObject):
             attempt.stop.set()
         threads = [self.preview_thread, self._switch_thread, self._component_thread, *self._rate_threads, *(a.thread for a in self.attempts.values())]
         self._close_error = ""
+        result = {'finished': False, 'error': ''}
         def cleanup():
             try:
                 deadline = time.monotonic() + 15
@@ -907,7 +908,11 @@ class BtEngine(QObject):
                     owner.close()
             except Exception as error:
                 self._close_error = type(error).__name__
+                result['error'] = self._close_error
+            finally:
+                result['finished'] = True
         self._close_thread = Thread(target=cleanup, daemon=True, name="bt-shutdown")
+        self._close_thread.cleanup_result = result
         self._close_thread.start()
         return self._close_thread
 

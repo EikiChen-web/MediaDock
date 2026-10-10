@@ -211,6 +211,16 @@ $secondBlocked = ''
         if ($target.Current.ProcessId -ne $ProcessId -or -not $target.Current.IsEnabled -or $target.Current.IsOffscreen) { throw 'UI target unavailable' }
         $pattern = $null
         switch ($requestData.action) {
+            'toggle' {
+                if ($requestData.checked -isnot [bool]) { throw 'Boolean checkbox state required' }
+                if (-not $target.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)) { throw 'Checkbox toggle unavailable' }
+                $before = $pattern.Current.ToggleState
+                if ($before -eq [System.Windows.Automation.ToggleState]::Indeterminate) { throw 'Indeterminate checkbox' }
+                $desired = if ($requestData.checked) { [System.Windows.Automation.ToggleState]::On } else { [System.Windows.Automation.ToggleState]::Off }
+                if ($before -ne $desired) { $invokeAttempts++; $pattern.Toggle(); $invokeCalls++ }
+                if ($pattern.Current.ToggleState -ne $desired) { throw 'Checkbox state not confirmed' }
+                Trace-Step 'checkbox_confirmed' ([ordered]@{id=$target.Current.AutomationId;checked=$requestData.checked})
+            }
             'select_tracker' {
                 $bounds = $target.Current.BoundingRectangle
                 $trackerViewport = $viewports[0].Current.BoundingRectangle

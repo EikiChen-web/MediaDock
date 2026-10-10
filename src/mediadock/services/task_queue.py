@@ -30,6 +30,10 @@ from mediadock.core.file_transfer import NAMESPACE, assert_target_available, is_
 from mediadock.core.bt_transfer import is_bt_task, assert_unique
 from mediadock.core.queue_policy import category, validate_policy, legacy_policy
 from mediadock.core.queue_identity import task_identity
+from mediadock.core.recovery_intent import (
+    EXIT_INTENT, STARTUP_HOLD, RECOVERABLE, interruption, mark_interruption,
+    recoverable_exit, clear_interruption, sync_options,
+)
 
 
 TASK_STATUSES = frozenset(
@@ -360,20 +364,26 @@ class TaskQueue:
             self._next_enqueue_seq = 0
             for task in prepared_rows:
                 original_status = task["status"]
+                admitted_exit = auto_resume and recoverable_exit(task)
+                clear_interruption(task)
+                # Legacy/pending rows have no proof of normal-exit interruption.
+                # Keep their visible state, but only an explicit Start can admit them.
+                if original_status in {"pending", "waiting_network"}:
+                    task["raw_options"][STARTUP_HOLD] = True
                 if is_bt_task(task):
                     task["raw_options"]["bt"]["share"] = False
                     if original_status not in {"completed", "cancelled", "failed"}:
                         task["status"] = "paused"
-                    self._persist(task)
                 elif is_file_task(task) and original_status in ACTIVE_STATUSES | {"pending", "waiting_network"}:
                     task["status"] = "paused"
                 elif original_status in ACTIVE_STATUSES:
-                    task["status"] = "pending" if auto_resume else "paused"
-                elif auto_resume and original_status in {"paused", "waiting_network"}:
+                    task["status"] = "paused"
+                if admitted_exit:
                     task["status"] = "pending"
-                if task["status"] != original_status:
-                    task["updated_at"] = _now()
-                    self._persist(task)
+                task["speed"] = task["eta"] = None
+                sync_options(task)
+                task["updated_at"] = _now()
+                self._persist(task)
                 self._tasks[task["id"]] = task
                 self._next_enqueue_seq = max(
                     self._next_enqueue_seq, int(task.get("enqueue_seq") or 0)
@@ -449,6 +459,9 @@ class TaskQueue:
         task["updated_at"] = _now()
         task["error_code"] = error_code
         task["error_message"] = error_message
+        if status in TERMINAL_STATUSES or status == "pending":
+            # Automatic network/scheduler transitions are not Start consent.
+            clear_interruption(task, clear_hold=status in TERMINAL_STATUSES)
         self._persist(task)
         return deepcopy(task)
 
@@ -476,6 +489,8 @@ class TaskQueue:
                 if only_task_id is not None and task["id"] != only_task_id:
                     continue
                 if task["status"] not in {"pending", "waiting_network"}:
+                    continue
+                if task["raw_options"].get(STARTUP_HOLD):
                     continue
                 if task["id"] in self._running:
                     continue
@@ -555,6 +570,8 @@ class TaskQueue:
                 raise KeyError(task_id)
             if task["status"] != "pending":
                 raise InvalidTaskTransition(f"Cannot start task in {task['status']} state")
+            clear_interruption(task)
+            self._persist(task)
         self.pump(only_task_id=task_id)
         return self.get_task(task_id)
 
@@ -597,6 +614,16 @@ class TaskQueue:
         """Release a concurrency slot after an asynchronous child has exited."""
 
         with self._lock:
+            task = self._tasks.get(str(task_id))
+            value = interruption(task) if task else None
+            if value and not self._process_is_running(task_id):
+                value["stop_confirmed"] = True
+                if task["error_code"] in {"rpc_stop_uncertain", "bt_stop_uncertain"}:
+                    task["error_code"] = task["error_message"] = None
+                sync_options(task)
+                self._persist(task)
+            # If the recovery ACK cannot be saved, retain the conservative
+            # permit. A same-owner safe-stop retry can persist it and release.
             self._running.discard(str(task_id))
             self._peer_wait.pop(str(task_id), None)
             if task_id in self._yielding:
@@ -611,7 +638,8 @@ class TaskQueue:
                     self._emit("yielded", task)
         return self.pump() if schedule else []
 
-    def pause(self, task_id: str, *, schedule: bool = True, scheduler: bool = False) -> dict[str, Any]:
+    def pause(self, task_id: str, *, schedule: bool = True, scheduler: bool = False,
+              exit_token: str | None = None, user_initiated: bool = True) -> dict[str, Any]:
         task_id = str(task_id)
         prepare = getattr(self.process_manager, "prepare_stop", None)
         if prepare:
@@ -630,6 +658,10 @@ class TaskQueue:
                 raise InvalidTaskTransition(
                     f"Cannot pause task in {task['status']} state"
                 )
+            if exit_token and task_id in self._running and task["status"] in RECOVERABLE:
+                mark_interruption(task, exit_token)
+            elif not exit_token and not scheduler and user_initiated:
+                clear_interruption(task)
             was_running = task_id in self._running or task["status"] in ACTIVE_STATUSES
             snapshot = self._set_status(task, "paused")
         if was_running:
@@ -670,6 +702,8 @@ class TaskQueue:
             if task is None:
                 raise KeyError(task_id)
             if (is_file_task(task) or is_bt_task(task)) and task_id in self._running:
+                clear_interruption(task)
+                self._persist(task)
                 deferred = getattr(self.process_manager, "resume_after_stop", None)
                 if is_file_task(task) and deferred and deferred(task_id, "resume", start):
                     return deepcopy(task)
@@ -679,6 +713,7 @@ class TaskQueue:
                 raise InvalidTaskTransition(
                     f"Cannot resume task in {task['status']} state"
                 )
+            clear_interruption(task)
             snapshot = self._set_status(task, "pending")
         self._emit("resumed", snapshot)
         if start:
@@ -722,6 +757,8 @@ class TaskQueue:
             if task is None:
                 raise KeyError(task_id)
             if (is_file_task(task) or is_bt_task(task)) and task_id in self._running:
+                clear_interruption(task)
+                self._persist(task)
                 deferred = getattr(self.process_manager, "resume_after_stop", None)
                 if is_file_task(task) and deferred and deferred(task_id, "retry", start):
                     return deepcopy(task)
@@ -737,6 +774,7 @@ class TaskQueue:
                 raise InvalidTaskTransition(
                     f"Cannot retry task in {task['status']} state"
                 )
+            clear_interruption(task)
             task["progress"] = 0.0
             task["downloaded_bytes"] = 0
             task["speed"] = None
@@ -1176,6 +1214,11 @@ class TaskQueue:
         return self.pump()
 
     network_changed = set_proxy_available
+
+    def normal_exit_ids(self, token):
+        with self._lock:
+            return frozenset(task['id'] for task in self._tasks.values()
+                             if recoverable_exit(task, token=token, confirmed=False))
 
     def set_max_concurrent(self, value: int) -> list[str]:
         new_value = int(value)

@@ -1,6 +1,7 @@
 """Application lifecycle owner; scheduling belongs to three persistent queues."""
 from copy import deepcopy
 import time
+from uuid import uuid4
 
 from mediadock.core.queue_identity import task_identity
 from mediadock.core.queue_policy import RECOMMENDED, validate_policy
@@ -26,13 +27,13 @@ class WorkspaceQueue(TaskQueue):
         self.max_concurrent = policy["file" if self.KIND == "http" else self.KIND]
         super().configure_policy(policy, schedule=schedule)
 
-    def request_safe_stop(self):
+    def request_safe_stop(self, *, exit_token=None):
         self.set_scheduling_blocked(True)
         errors = []
         for task in self.tasks:
             if task["id"] in self.running_ids or task["status"] in ACTIVE_STATUSES:
                 try:
-                    self.pause(task["id"], schedule=False)
+                    self.pause(task["id"], schedule=False, exit_token=exit_token)
                 except Exception as exc:
                     errors.append((task["id"], type(exc).__name__))
         return errors
@@ -76,6 +77,7 @@ class DownloadCoordinator:
                        for kind, cls in (("video", VideoQueue), ("http", HttpQueue), ("bt", BtQueue))}
         self.configure_policy(policy or RECOMMENDED, schedule=False)
         self.stop_errors = []
+        self.exit_token = None
 
     def queue_for(self, kind):
         return self.queues["http" if kind == "file" else kind]
@@ -184,18 +186,23 @@ class DownloadCoordinator:
     def rotate_waiting_bt(self, **kwargs):
         return self.queue_for("bt").rotate_waiting_bt(**kwargs)
 
-    def request_safe_stop(self):
+    def request_safe_stop(self, *, for_exit=False):
         self.set_scheduling_blocked(True)
+        if for_exit and self.exit_token is None:
+            self.exit_token = uuid4().hex
         self.stop_errors = [(kind, *error) for kind, queue in self.queues.items()
-                            for error in queue.request_safe_stop()]
+                            for error in queue.request_safe_stop(exit_token=self.exit_token if for_exit else None)]
 
     @property
     def safe(self):
         return all(queue.safe for queue in self.queues.values()) and not bool(
             self.process_manager and self.process_manager.has_active_processes)
 
-    def drain(self, *, timeout=20, process_events=None):
-        self.request_safe_stop()
+    def normal_exit_ids(self):
+        return frozenset().union(*(queue.normal_exit_ids(self.exit_token) for queue in self.queues.values()))
+
+    def drain(self, *, timeout=20, process_events=None, for_exit=False):
+        self.request_safe_stop(for_exit=for_exit)
         deadline = time.monotonic() + timeout
         while not self.safe and time.monotonic() < deadline:
             if process_events:

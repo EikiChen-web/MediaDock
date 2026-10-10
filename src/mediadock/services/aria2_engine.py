@@ -465,7 +465,7 @@ class Aria2Engine(QObject):
         elif kind == "ready":
             if self.queue.scheduling_blocked:
                 attempt.stopped.set()
-                self.queue.pause(task_id)
+                self.queue.pause(task_id, user_initiated=False)
             else:
                 attempt.permitted.set()
         elif kind == "progress" and not attempt.stopped.is_set():
@@ -505,7 +505,7 @@ class Aria2Engine(QObject):
                 self.queue.fail(task_id, code=error[0], message=error[1])
                 return
             if task.get("error_code") == "rpc_stop_uncertain" and task["status"] == "paused":
-                self.queue.pause(task_id, schedule=False)
+                self.queue.pause(task_id, schedule=False, user_initiated=False)
             self.queue.process_stopped(task_id)
             return
         completed = getattr(attempt, "completion", None)
@@ -537,6 +537,7 @@ class Aria2Engine(QObject):
             attempt.stopped.set()
         attempts = list(self.attempts.values())
         self._close_error = ""
+        result = {'finished': False, 'error': ''}
         def cleanup():
             try:
                 self.owner.close()
@@ -547,7 +548,11 @@ class Aria2Engine(QObject):
                     thread.join(timeout=.2)
             except Exception as error:
                 self._close_error = type(error).__name__
+                result['error'] = self._close_error
+            finally:
+                result['finished'] = True
         self._close_thread = Thread(target=cleanup, daemon=True, name="aria2-shutdown")
+        self._close_thread.cleanup_result = result
         self._close_thread.start()
         return self._close_thread
 

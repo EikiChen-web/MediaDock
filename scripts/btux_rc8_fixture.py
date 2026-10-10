@@ -26,7 +26,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", required=True)
     parser.add_argument("--healthy", type=int, choices=[3, 4], default=3)
-    parser.add_argument("--payload-scale", type=int, choices=[1, 4], default=1)
+    parser.add_argument("--payload-scale", type=int, choices=[1, 2, 4], default=1)
     args = parser.parse_args()
     work = Path(args.root).resolve()
     allowed = (ROOT / ".cache/btux").resolve()
@@ -143,7 +143,7 @@ def main():
         (work / "ordinary.bin").write_bytes(bytes(range(256)) * (65536 * args.payload_scale))
         # Keep every engine transferring throughout the 900-second GUI lane.
         # The longer video remains bounded enough to finish after the restart.
-        video_seconds = 60 if args.payload_scale == 1 else 150
+        video_seconds = 60 if args.payload_scale in {1, 2} else 150
         subprocess.run([str(ROOT / "tools/ffmpeg/ffmpeg.exe"), "-nostdin", "-hide_banner", "-loglevel", "error",
             "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24", "-t", str(video_seconds), "-c:v", "mpeg4", "-q:v", "2", "-an", str(work / "media.mp4")],
             check=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
