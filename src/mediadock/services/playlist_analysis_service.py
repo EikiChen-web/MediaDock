@@ -80,8 +80,16 @@ class PlaylistAnalysisService(QObject):
     def cancel(self) -> bool:
         if not self.is_running:
             return False
+        previous_cancelled = self._cancelled
         self._cancelled = True
-        return self._process.request_stop("playlist_analysis_cancelled")
+        try:
+            accepted = self._process.request_stop("playlist_analysis_cancelled")
+        except Exception:
+            self._cancelled = previous_cancelled
+            raise
+        if not accepted:
+            self._cancelled = previous_cancelled
+        return accepted
 
     def close(self) -> None:
         self._cancelled = True
