@@ -1,0 +1,2 @@
+# Preserve the upstream inventory bytes used by its SHA256 provenance test.
+bt_schema2_inventory.json -text
