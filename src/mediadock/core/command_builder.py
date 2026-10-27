@@ -235,6 +235,7 @@ def _validate_custom_args(custom_args: Sequence[str]) -> list[str]:
         "--alias",
         "--load-info-json",
         "--proxy",
+        "--encoding",
         "--cookies",
         "--cookies-from-browser",
         "--no-cookies",
@@ -416,7 +417,7 @@ class CommandBuilder:
         from mediadock.core.network_routing import resolve_route
 
         effective_proxy = resolve_route(url, route.value, proxy_url or self.settings.network.proxy_url)
-        arguments: list[str] = ["--proxy", _validate_proxy_url(effective_proxy) if effective_proxy else ""]
+        arguments: list[str] = ["--encoding", "utf-8", "--proxy", _validate_proxy_url(effective_proxy) if effective_proxy else ""]
 
         effective_cookie = _coerce_optional_enum(CookieMode, cookie_mode)
         if effective_cookie is None:

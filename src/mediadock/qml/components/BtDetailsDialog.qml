@@ -29,7 +29,7 @@ Dialog {
                     color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true
                 }
                 Text { text: root.details.full_seed ? "完整内容可用；是否上传由当前任务状态决定" : "仅所选内容；不是完整 seed"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                Text { text: "已连接下载方 " + (root.details.connected_downloaders || 0) + " · 已连接做种方 " + (root.details.connected_seeds || 0) + "（不是全网数量）"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { text: (root.details.connections_current ? "当前连接：" : "最后观测：") + "下载方 " + (root.details.connected_downloaders || 0) + " · 做种方 " + (root.details.connected_seeds || 0) + "（不是全网数量）"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 Text { text: "任务 profile：" + JSON.stringify(root.details.profile || {}); textFormat: Text.PlainText; color: root.theme.muted; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
                 Text { text: "DHT / PEX：" + (root.details.private ? "private 已禁用" : ((root.details.profile || {}).dht ? "DHT 开" : "DHT 关") + " / " + ((root.details.profile || {}).pex ? "PEX 开" : "PEX 关")); color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 Text { text: "Tracker revision / ACK：" + (root.details.tracker_revision || 0) + " / " + (root.details.tracker_applied === null ? "待确认" : root.details.tracker_applied === undefined ? "未知" : root.details.tracker_applied); color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }

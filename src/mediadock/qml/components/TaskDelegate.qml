@@ -35,6 +35,7 @@ Rectangle {
     property bool listMode: false
     readonly property bool intersectsTaskViewport: !ListView.view || (y + height > ListView.view.contentY && y < ListView.view.contentY + ListView.view.height)
     readonly property bool active: ["downloading", "merging", "checking", "sharing", "analyzing"].indexOf(status) >= 0
+    readonly property bool canCancel: ["pending", "analyzing", "waiting_network", "downloading", "checking", "merging", "paused", "sharing"].indexOf(status) >= 0
     readonly property string displayedPath: finalFilepath || expectedFilename
     readonly property string displayedFilename: (displayedPath || "").replace(/\\/g, "/").split("/").pop()
     readonly property bool hasReason: errorMessage.length > 0 || recoveryText.length > 0 || (status === "completed" && !fileExists)
@@ -135,33 +136,62 @@ Rectangle {
                 onClicked: root.active ? root.pauseRequested(root.taskId) : root.status === "pending" ? root.startRequested(root.taskId) : root.status === "failed" || root.status === "cancelled" ? root.retryRequested(root.taskId) : root.resumeRequested(root.taskId)
             }
             PrimaryButton { objectName: "taskFilesButton"; visible: root.queueKind === "bt"; theme: root.theme; compact: true; text: "文件管理"; onClicked: root.filesRequested(root.taskId) }
-            PrimaryButton { objectName: "taskMoreButton"; theme: root.theme; compact: true; implicitHeight: 32; text: "更多 ⋯"; onClicked: more.open()
+            PrimaryButton { id: moreButton; objectName: "taskMoreButton"; theme: root.theme; compact: true; implicitHeight: 32; text: "更多 ⋯"; onClicked: more.open()
     Menu {
         id: more
         objectName: "taskMoreMenu"
+        // Render in the window overlay, not inside the clipped task ListView.
+        parent: Overlay.overlay
+        popupType: Popup.Item
+        width: Math.min(300, parent ? parent.width - 16 : 300)
+        height: Math.min(implicitHeight, parent ? parent.height - 16 : implicitHeight)
+        x: parent ? Math.max(8, Math.min(moreButton.mapToItem(parent, 0, 0).x, parent.width - width - 8)) : 0
+        y: parent ? Math.max(8, Math.min(moreButton.mapToItem(parent, 0, moreButton.height).y, parent.height - height - 8)) : 0
+        margins: 8
+        focus: true
+        background: Rectangle { color: root.theme.comboPopupBackground; border.color: root.theme.comboPopupBorder; radius: root.theme.radiusSmall }
         property string boundTaskId: ""
         readonly property string identity: "task_id=" + boundTaskId + ";queue=" + root.queueKind + ";registered=" + (root.backend ? root.backend.queueContainsTask(root.queueKind, boundTaskId) : "unknown")
         onAboutToShow: boundTaskId = root.taskId
         onClosed: boundTaskId = ""
         function current() { return boundTaskId.length > 0 && boundTaskId === root.taskId && (!root.backend || root.backend.queueContainsTask(root.queueKind, boundTaskId)) }
-        MenuItem { objectName: "taskSettingsButton"; Accessible.description: more.identity; text: "任务设置"; onTriggered: if (more.current()) root.settingsRequested(more.boundTaskId) }
-        MenuItem { objectName: "taskDetailsButton"; Accessible.description: more.identity; text: "详情"; onTriggered: if (more.current()) root.detailsRequested(more.boundTaskId) }
-        MenuItem { objectName: "taskOpenFolderButton"; Accessible.description: more.identity; text: "打开目录"; onTriggered: if (more.current()) root.openFolderRequested(more.boundTaskId) }
-        MenuItem { text: "复制 URL（脱敏）"; onTriggered: if (more.current()) root.copyUrlRequested(more.boundTaskId) }
-        MenuItem { text: "取消任务"; enabled: ["pending", "analyzing", "waiting_network", "downloading", "checking", "merging", "paused"].indexOf(root.status) >= 0; onTriggered: if (more.current()) root.cancelRequested(more.boundTaskId) }
-        MenuItem { text: "从头新下载（保留旧断点）"; visible: root.resolution === "普通文件" && ["failed", "paused", "cancelled"].indexOf(root.status) >= 0; onTriggered: if (more.current()) root.redownloadRequested(more.boundTaskId) }
-        MenuItem { objectName: "taskOpenFileButton"; text: "打开文件"; visible: ["普通文件", "BT / 磁力"].indexOf(root.resolution) < 0 && root.status === "completed" && root.finalFilepath.length > 0; enabled: root.fileExists; onTriggered: if (more.current()) root.openFileRequested(more.boundTaskId) }
-        MenuItem { objectName: "taskRedownloadButton"; text: "重新下载"; visible: ["普通文件", "BT / 磁力"].indexOf(root.resolution) < 0 && ["completed", "skipped"].indexOf(root.status) >= 0; onTriggered: if (more.current()) root.redownloadRequested(more.boundTaskId) }
-        MenuSeparator {}
-        MenuItem { objectName: "taskRemoveMenuItem"; text: "删除任务"; enabled: !root.active; onTriggered: if (more.current()) removeConfirmation.open() }
+        TaskMenuItem { objectName: "taskSettingsButton"; text: "任务设置"; onTriggered: if (more.current()) root.settingsRequested(more.boundTaskId) }
+        TaskMenuItem { objectName: "taskDetailsButton"; text: "详情"; onTriggered: if (more.current()) root.detailsRequested(more.boundTaskId) }
+        TaskMenuItem { objectName: "taskOpenFolderButton"; text: "打开目录"; onTriggered: if (more.current()) root.openFolderRequested(more.boundTaskId) }
+        TaskMenuItem { text: "复制 URL（脱敏）"; onTriggered: if (more.current()) root.copyUrlRequested(more.boundTaskId) }
+        TaskMenuItem { objectName: "taskCancelMenuItem"; text: "取消任务"; visible: root.canCancel; enabled: root.canCancel; onTriggered: if (enabled && visible && more.current()) root.cancelRequested(more.boundTaskId) }
+        TaskMenuItem { text: "从头新下载（保留旧断点）"; visible: root.resolution === "普通文件" && ["failed", "paused", "cancelled"].indexOf(root.status) >= 0; onTriggered: if (visible && more.current()) root.redownloadRequested(more.boundTaskId) }
+        TaskMenuItem { objectName: "taskOpenFileButton"; text: "打开文件"; visible: ["普通文件", "BT / 磁力"].indexOf(root.resolution) < 0 && root.status === "completed" && root.finalFilepath.length > 0; enabled: root.fileExists; onTriggered: if (enabled && visible && more.current()) root.openFileRequested(more.boundTaskId) }
+        TaskMenuItem { objectName: "taskRedownloadButton"; text: "重新下载"; visible: ["普通文件", "BT / 磁力"].indexOf(root.resolution) < 0 && ["completed", "skipped"].indexOf(root.status) >= 0; onTriggered: if (visible && more.current()) root.redownloadRequested(more.boundTaskId) }
+        MenuSeparator { padding: 4; contentItem: Rectangle { implicitHeight: 1; color: root.theme.border } }
+        TaskMenuItem { objectName: "taskRemoveMenuItem"; text: "删除任务"; enabled: !root.active; onTriggered: if (enabled && more.current()) removeConfirmation.open() }
     }
             }
+        }
+    }
+    component TaskMenuItem: MenuItem {
+        id: entry
+        Accessible.description: more.identity
+        implicitHeight: visible ? 36 : 0
+        height: visible ? implicitHeight : 0
+        contentItem: Text {
+            text: entry.text; textFormat: Text.PlainText; verticalAlignment: Text.AlignVCenter
+            color: !entry.enabled ? root.theme.comboDisabledText : entry.highlighted ? root.theme.comboHoverText : root.theme.comboItemText
+            font: entry.font; elide: Text.ElideRight
+        }
+        background: Rectangle {
+            color: !entry.enabled ? root.theme.comboDisabledBackground : entry.highlighted ? root.theme.comboHoverBackground : root.theme.comboPopupBackground
         }
     }
     Dialog {
         id: removeConfirmation; objectName: "taskRemoveConfirmation"; parent: Overlay.overlay; anchors.centerIn: parent; modal: true; title: "删除任务"
         property string boundTaskId: ""; width: Math.min(440, parent.width - 32); implicitHeight: 220
         standardButtons: Dialog.Yes | Dialog.No
+        onOpened: {
+            standardButton(Dialog.Yes).text = "删除"
+            standardButton(Dialog.No).text = "取消"
+            standardButton(Dialog.No).forceActiveFocus()
+        }
         contentItem: Text { text: "确认从队列删除此任务记录？已有下载文件和断点不会在此删除。"; color: root.theme.text; wrapMode: Text.Wrap; textFormat: Text.PlainText; font.pixelSize: 13; verticalAlignment: Text.AlignVCenter }
         onAboutToShow: boundTaskId = root.taskId
         onAccepted: if (boundTaskId && (!root.backend || root.backend.queueContainsTask(root.queueKind, boundTaskId))) root.removeRequested(boundTaskId)

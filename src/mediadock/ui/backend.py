@@ -855,7 +855,7 @@ class AppBackend(QObject):
         bt = task["raw_options"]["bt"]
         from mediadock.services.task_details import redact_text
         return {"task_id": task["id"], "name": task["title"], "hashes": bt["hashes"],
-                "downloaded": task.get("downloaded_bytes", 0), "error": redact_text(task.get("error_message", "")),
+                "downloaded": task.get("downloaded_bytes", 0), "error": redact_text(task.get("error_message") or ""),
                 "tracker_revision": bt.get("trackers", {}).get("revision", 0),
                 "tracker_applied": bt.get("trackers", {}).get("applied_revision"),
                 "phase": bt.get("phase", "paused"), "version": "2.1.1.0",
@@ -867,6 +867,7 @@ class AppBackend(QObject):
                 "rate_status": self._bt_engine.rateStatus, "rate_source": "BT 全局会话",
                 "full_seed": bt.get("full_seed", False), "private": bt.get("private", False),
                 "host_version": bt.get("host_version", HOST_VERSION), "profile": bt.get("profile", {}),
+                "connections_current": task.get('status') in {'checking', 'downloading', 'sharing', 'analyzing'},
                 "connected_downloaders": max(0, bt.get("connected_peers", 0) - bt.get("connected_seeds", 0)),
                 "connected_seeds": bt.get("connected_seeds", 0), "network_status": bt.get("network_status", {}),
                 "can_adopt": not self._bt_engine.is_running(task["id"]) and not self._bt_engine.switching,
@@ -1175,8 +1176,7 @@ class AppBackend(QObject):
         if is_bt_task(task):
             self._bt_details_id = task_id
             bt = task["raw_options"]["bt"]
-            self._bt_detail_files.reset(bt["files"])
-            self._bt_detail_files.choices = list(bt["priorities"])
+            self._bt_detail_files.reset(bt["files"], bt["priorities"])
             self._bt_detail_files.update_progress(bt.get("file_progress", []))
             self.stateChanged.emit()
             self.btDetailsRequested.emit()
@@ -2095,7 +2095,7 @@ class AppBackend(QObject):
         self._analysis_busy = False
         if request is not None and not self._active_request_is_current(request):
             if raw or message:
-                self._log.append(raw or message, level="warning", source="陈旧分析")
+                self._log.append(message or "分析失败，请查看日志", level="warning", source="陈旧分析")
             self._clear_analysis_view()
             self.stateChanged.emit()
             self._launch_pending_analysis()
@@ -2104,7 +2104,9 @@ class AppBackend(QObject):
         self._analysis_url = ""
         self._analysis_scope = ""
         self._status_message = message
-        self._log.append(raw or message, level="error", source="分析")
+        # MediaAnalyzer already streamed stderr through logLine. Append the
+        # user-facing outcome once, not the full stderr transcript a second time.
+        self._log.append(message, level="error", source="分析")
         self.toastRequested.emit(message, "error")
         self._connectivity_test = ""
         self.stateChanged.emit()

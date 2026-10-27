@@ -509,12 +509,13 @@ ApplicationWindow {
     }
 
     Dialog {
-        id: btLogDialog; title: "运行日志"; modal: true; parent: Overlay.overlay; anchors.centerIn: parent
+        id: btLogDialog; objectName: "runtimeLogDialog"; title: "运行日志"; modal: true; parent: Overlay.overlay; anchors.centerIn: parent
         width: Math.min(900, window.width - 40); height: Math.min(600, window.height - 40)
         contentItem: ScrollView {
             TextArea { text: backend.logsText; readOnly: true; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere; color: theme.text }
         }
         standardButtons: Dialog.Close
+        onOpened: standardButton(Dialog.Close).text = "关闭"
     }
     BtAuxiliaryWindow {
         id: btFilesWindow; objectName: "btFilesWindow"; title: "MediaDock · BT 文件管理"

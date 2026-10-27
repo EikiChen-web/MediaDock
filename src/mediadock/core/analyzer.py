@@ -171,6 +171,7 @@ class MediaAnalyzer(QObject):
 
     def _on_failed_to_start(self, detail: str) -> None:
         self._stderr.append(detail)
+        self.logLine.emit(detail)
         classified = self._classifier.classify(detail, url=self._url)
         message = (
             "无法启动 yt-dlp，请在设置中检查可执行文件路径。"
@@ -220,6 +221,7 @@ def build_analysis_arguments(url: str, options: AnalysisOptions | None = None) -
     _validate_media_url(url)
     opts = options or AnalysisOptions()
     args = [
+        "--encoding", "utf-8",
         "--dump-single-json",
         "--skip-download",
         "--no-warnings",

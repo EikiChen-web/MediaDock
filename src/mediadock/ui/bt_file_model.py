@@ -64,12 +64,36 @@ class BtFileModel(QAbstractListModel):
         walk("")
         self.rows = rows
 
-    def reset(self, files):
+    @staticmethod
+    def _priorities(files, values):
+        # Native indexes address the vectors; reject malformed snapshots before
+        # publishing a reset or mutating any existing selection.
+        if any(type(f.get('index')) is not int or f['index'] != i for i, f in enumerate(files)):
+            raise ValueError('BT 文件索引无效')
+        if (not isinstance(values, list) or len(values) != len(files)
+                or any(type(v) is not int or v not in {0, 4, 7} for v in values)
+                or any(v and f.get('pad') for f, v in zip(files, values))):
+            raise ValueError('BT 文件优先级无效')
+        return list(values)
+
+    def apply_priorities(self, values, generation):
+        if type(generation) is not int or generation != self.generation:
+            return False
+        choices = self._priorities(self.files, values)
+        if choices != self.choices:
+            self.choices = choices
+            self._changed()
+        return True
+
+    def reset(self, files, priorities=None):
+        files = list(files)
+        choices = self._priorities(files, priorities if priorities is not None else
+                                   [0 if f.get('pad') else 4 for f in files])
         self.beginResetModel()
         self.generation += 1
         self.files, self.progress = list(files), []
         self.transferred, self.verified_known = [], False
-        self.choices = [0 if f.get("pad") else 4 for f in files]
+        self.choices = choices
         self.nodes, self.children, self.expanded = {}, {}, set()
         for file in files:
             if file.get("pad"):

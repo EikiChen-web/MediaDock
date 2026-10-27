@@ -285,9 +285,7 @@ class BtEngine(QObject):
         bt = task['raw_options']['bt']
         self._files_task, self._files_revision = str(task_id), int(bt.get('file_revision', 0))
         self._files_message = '修改后先停止并校验，保存 native 确认；完成后请手动恢复。取消选择不会删除文件。'
-        self.managed_files.reset(bt['files'])
-        self.managed_files.choices = list(bt['priorities'])
-        self.managed_files._changed()
+        self.managed_files.reset(bt['files'], bt['priorities'])
         self.refresh_files(task)
         self.fileManagementRequested.emit()
         return True
@@ -417,8 +415,7 @@ class BtEngine(QObject):
             self._file_pending.pop(task_id, None)
             task = self.queue.get_task(task_id)
             if task_id == self._files_task and receipt['accepted'] is not None:
-                self.managed_files.choices = list(task['raw_options']['bt']['priorities'])
-                self.managed_files._changed()
+                self.managed_files.apply_priorities(task['raw_options']['bt']['priorities'], self.managed_files.generation)
             self.refresh_files(task)
         except Exception:
             self._file_message(task_id, 'native 已停止，但确认结果未能保存；请重试保存，名额保留，不启动新写入者。')

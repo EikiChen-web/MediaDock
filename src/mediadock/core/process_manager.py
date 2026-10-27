@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import codecs
 from typing import Any, Mapping, Sequence
 
 from .progress_parser import sanitize_log_line
@@ -124,6 +125,7 @@ class ProcessManager(QObject):
         self._kill_timer: Any | None = None
         self._stdout_buffer = ""
         self._stderr_buffer = ""
+        self._reset_decoders()
         self._stop_reason = ""
         self._last_spec: ProcessSpec | None = None
 
@@ -192,6 +194,7 @@ class ProcessManager(QObject):
         self._last_spec = spec
         self._stdout_buffer = ""
         self._stderr_buffer = ""
+        self._reset_decoders()
         self._stop_reason = ""
         if self._kill_timer is not None:
             self._kill_timer.stop()
@@ -257,7 +260,7 @@ class ProcessManager(QObject):
     def _read_stdout(self) -> None:
         if self._process is None:
             return
-        data = bytes(self._process.readAllStandardOutput()).decode("utf-8", errors="replace")
+        data = self._stdout_decoder.decode(bytes(self._process.readAllStandardOutput()))
         self._stdout_buffer = self._consume_lines(
             self._stdout_buffer + data, "stdout"
         )
@@ -265,10 +268,16 @@ class ProcessManager(QObject):
     def _read_stderr(self) -> None:
         if self._process is None:
             return
-        data = bytes(self._process.readAllStandardError()).decode("utf-8", errors="replace")
+        data = self._stderr_decoder.decode(bytes(self._process.readAllStandardError()))
         self._stderr_buffer = self._consume_lines(
             self._stderr_buffer + data, "stderr"
         )
+
+    def _reset_decoders(self) -> None:
+        # Keep multibyte sequences across QProcess chunks. Unexpected bytes are
+        # shown as escapes, retaining diagnostics rather than silently dropping.
+        self._stdout_decoder = codecs.getincrementaldecoder('utf-8')(errors='backslashreplace')
+        self._stderr_decoder = codecs.getincrementaldecoder('utf-8')(errors='backslashreplace')
 
     def _consume_lines(self, buffer: str, channel: str) -> str:
         normalized = buffer.replace("\r\n", "\n").replace("\r", "\n")
@@ -301,6 +310,8 @@ class ProcessManager(QObject):
     def _on_finished(self, exit_code: int, exit_status: Any) -> None:
         self._read_stdout()
         self._read_stderr()
+        self._stdout_buffer = self._consume_lines(self._stdout_buffer + self._stdout_decoder.decode(b'', final=True), 'stdout')
+        self._stderr_buffer = self._consume_lines(self._stderr_buffer + self._stderr_decoder.decode(b'', final=True), 'stderr')
         self._flush_partial_lines()
         if self._timeout_timer is not None:
             self._timeout_timer.stop()

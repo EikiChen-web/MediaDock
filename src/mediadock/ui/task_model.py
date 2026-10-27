@@ -179,6 +179,8 @@ class TaskListModel(QAbstractListModel):
                 return f"{host} · {transfer.get('connections', 1)} connections"
             if is_bt_task(task):
                 bt = options["bt"]
+                if task.get('status') not in {'analyzing', 'checking', 'downloading', 'sharing'}:
+                    return _status_text(task)
                 return (f"已连接 {bt.get('connected_peers', 0)}（做种方 {bt.get('connected_seeds', 0)}） · "
                         f"↑ {format_bytes(bt.get('upload_rate', 0))}/s")
             duration = (options.get("metadata") or {}).get("duration", task.get("duration"))
