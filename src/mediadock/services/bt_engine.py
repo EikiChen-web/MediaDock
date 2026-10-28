@@ -269,6 +269,7 @@ class BtEngine(QObject):
 
     @Property('QVariantMap', notify=fileManagementChanged)
     def fileManagementState(self):
+        from mediadock.core.display_text import detail_code
         task = self.queue.get_task(self._files_task) if self.queue and self._files_task else None
         if not task:
             return {'task_id': '', 'busy': False, 'message': self._files_message}
@@ -277,6 +278,8 @@ class BtEngine(QObject):
         return {'task_id': task['id'], 'title': task['title'], 'revision': self._files_revision,
                 'can_retry_save': task['id'] in self._file_receipts,
                 'busy': bool(op), 'phase': op.get('phase', task['status']), 'message': self._files_message,
+                'phase_text': detail_code('file_phase', op.get('phase', task['status'])),
+                'profile_text': detail_code('network', bt['network']), 'private': bt.get('private', False),
                 'selected': sum(bool(p) for p in self.managed_files.choices),
                 'total_files': sum(not f.get('pad') for f in bt['files']),
                 'profile': bt['network'], 'root': bt['root']}

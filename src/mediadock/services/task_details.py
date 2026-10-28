@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from mediadock.core.file_transfer import NAMESPACE, is_file_task
-from mediadock.core.display_text import display_code
+from mediadock.core.display_text import display_code, detail_code
 
 from collections.abc import Mapping
 from copy import deepcopy
@@ -278,8 +278,10 @@ class TaskDetailsService(QObject):
                 ("任务下载目录", task.get("output_path")), ("最终文件", task.get("final_filepath")),
                 ("工作文件", transfer.get("part") if not task.get("final_filepath") else None),
                 ("错误摘要", task.get("error_message")),
-                ("错误原因", display_code('failure', code) if code else None), ("停止 / 恢复", recovery),
-                ("上次错误分类", display_code('failure', failure.get("category")) if failure else None),
+                ("错误原因", detail_code('failure', code, status=task.get('status'))
+                 if code else None), ("停止 / 恢复", recovery),
+                ("上次错误分类", detail_code('failure', failure.get("category"), status=task.get('status'))
+                 if failure or task.get('status') == 'failed' else None),
             ])
             self._snapshot["requested"] = rows([
                 ("引擎", "aria2 HTTP"), ("连接数", transfer.get("connections")),
@@ -314,9 +316,10 @@ class TaskDetailsService(QObject):
             ("更新时间", task.get("updated_at") or "未记录"),
             ("开始时间", task.get("started_at") or "未记录"),
             ("完成时间", task.get("completed_at") or "未记录"),
-            ("失败阶段", display_code('failure', task.get("failure_stage") or raw.get("failure_stage"))
+            ("失败阶段", detail_code('failure', task.get("failure_stage") or raw.get("failure_stage"), status=task.get('status'))
              if task.get("failure_stage") or raw.get("failure_stage") else None),
-            ("错误原因", display_code('failure', task.get("error_code")) if task.get("error_code") else None),
+            ("错误原因", detail_code('failure', task.get("error_code"), status=task.get('status'))
+             if task.get("error_code") or task.get('status') == 'failed' else None),
             ("错误摘要", task.get("error_message")),
         ])
         self._snapshot["requested"] = rows([

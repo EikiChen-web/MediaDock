@@ -870,8 +870,26 @@ class AppBackend(QObject):
         if not task or not is_bt_task(task):
             return {}
         bt = task["raw_options"]["bt"]
+        from mediadock.core.display_text import detail_code, display_code
+        status = task.get('status', '')
+        started = bool(task.get('started_at')) or (type(bt.get('attempt')) is int and bt['attempt'] > 0)
+        code = bt.get('tracker_error')
+        tracker_error_text = ('暂无错误记录' if code is None or type(code) is int and code == 0 else
+            f'最近一次错误代码{code}（具体原因未确认，可查看诊断）' if type(code) is int else
+            '错误代码暂不可识别（可复制诊断）')
+        private = bt.get('private') is True
+        dht_text = ('DHT已禁用（私有种子限制）；节点数量未验证' if private else
+            'DHT已启用，节点数量未验证（无采集时点）' if bt.get('profile', {}).get('dht') is True else 'DHT已禁用')
         from mediadock.services.task_details import redact_text
         return {"task_id": task["id"], "name": task["title"], "hashes": bt["hashes"],
+                "task_status": status, "status_text": display_code('status', status),
+                "engine_phase_label": '停机阶段（最后记录）' if status in {'cancelled', 'completed', 'failed'} else '引擎阶段',
+                "engine_phase_text": detail_code('bt_phase', bt.get('phase'), status=status, started=started),
+                "resume_text": detail_code('resume', bt.get('resume_state'), status=status, started=started),
+                "tracker_state_text": detail_code('tracker', bt.get('tracker_state'), status=status, started=started),
+                "tracker_error_text": tracker_error_text, "dht_text": dht_text,
+                "download_limit_text": self.formatRate(self._settings_model.limit_for('bt')),
+                "upload_limit_text": self.formatRate(self._settings_model.limit_for('bt', 'upload')),
                 "downloaded": task.get("downloaded_bytes", 0), "error": redact_text(task.get("error_message") or ""),
                 "tracker_revision": bt.get("trackers", {}).get("revision", 0),
                 "tracker_applied": bt.get("trackers", {}).get("applied_revision"),
@@ -889,6 +907,12 @@ class AppBackend(QObject):
                 "connected_seeds": bt.get("connected_seeds", 0), "network_status": bt.get("network_status", {}),
                 "can_adopt": not self._bt_engine.is_running(task["id"]) and not self._bt_engine.switching,
                 "profile_matches": bt.get("profile", {}) == self._bt_engine.networkProfile}
+
+    @Slot('QVariant', result=str)
+    def formatRate(self, value):
+        if type(value) is not int or not 0 <= value <= 1024**3:
+            return '限速值无效（可复制诊断）'
+        return '不限速' if value == 0 else format_bytes(value) + '/s'
 
     @Property("QVariantMap", notify=stateChanged)
     def btTrackers(self):
@@ -1173,7 +1197,8 @@ class AppBackend(QObject):
     @Slot()
     def copyBtDiagnostics(self):
         details = self.btDetails
-        safe = {key: details.get(key) for key in ("phase", "version", "resume", "tracker_error", "network", "full_seed")}
+        safe = {key: details.get(key) for key in ("task_status", "phase", "version", "resume", "tracker_error", "network", "full_seed",
+            "download_limit", "upload_limit")}
         safe["host"] = self._bt_engine.owner.diagnostics()
         profile = details.get("profile", {})
         safe["profile"] = {key: profile.get(key) for key in ("id", "generation", "mode")}

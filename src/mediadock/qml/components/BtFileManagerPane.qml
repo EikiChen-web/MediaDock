@@ -10,7 +10,7 @@ Item {
     ColumnLayout {
         anchors.fill: parent; spacing: 8
         Text { Layout.fillWidth: true; text: root.state.title || "文件管理"; textFormat: Text.PlainText; color: root.theme.text; font.pixelSize: 16; elide: Text.ElideMiddle }
-        Text { Layout.fillWidth: true; text: "已选 " + (root.state.selected || 0) + "/" + (root.state.total_files || 0) + " 个文件 · " + (root.state.phase || "") + " · " + (root.state.profile || ""); color: root.theme.muted; elide: Text.ElideRight }
+        Text { objectName: "btFileManagerSubtitle"; Layout.fillWidth: true; text: "已选 " + (root.state.selected || 0) + "/" + (root.state.total_files || 0) + " 个文件 · " + (root.state.phase_text || "无记录") + " · " + (root.state.profile_text || "无记录") + (root.state.private ? " · 私有种子" : ""); color: root.theme.muted; elide: Text.ElideRight }
         Text { Layout.fillWidth: true; text: root.state.root || ""; textFormat: Text.PlainText; color: root.theme.muted; elide: Text.ElideMiddle }
         ListView {
             id: files; objectName: "btManagedFiles"
