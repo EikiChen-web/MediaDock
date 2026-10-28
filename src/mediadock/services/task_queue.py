@@ -283,6 +283,8 @@ class TaskQueue:
             }
         )
         record["engine"], record["queue_kind"] = task_identity(record)
+        if 'total_bytes_estimate' not in record:
+            record['total_bytes_estimate'] = record['raw_options'].get('progress_total_bytes_estimate')
         return record
 
     def _persist(self, task: Mapping[str, Any]) -> dict[str, Any]:
@@ -1148,6 +1150,13 @@ class TaskQueue:
                             task["title"] = str(value)
                 else:
                     task[destination] = value
+            if 'total_bytes_estimate' in progress:
+                estimate = task.get('total_bytes_estimate')
+                if type(estimate) is int and estimate > 0:
+                    task['raw_options']['progress_total_bytes_estimate'] = estimate
+                else:
+                    task['raw_options'].pop('progress_total_bytes_estimate', None)
+                task['raw_options_json'] = json.dumps(task['raw_options'], ensure_ascii=False)
             task["updated_at"] = _now()
             self._persist(task)
             snapshot = deepcopy(task)

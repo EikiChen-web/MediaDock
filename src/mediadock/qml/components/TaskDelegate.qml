@@ -111,7 +111,7 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
                 Text { objectName: "taskTypeSummary"; Layout.fillWidth: true; text: root.typeSummary; color: root.theme.muted; font.pixelSize: 11; elide: Text.ElideRight }
-                Text { text: root.speed || (root.status === "completed" ? "已完成" : "速度待更新"); color: root.theme.text; font.pixelSize: 12 }
+                Text { objectName: "taskSpeedText"; text: root.speed || (root.status === "completed" ? "已完成" : root.active ? "速度待更新" : ""); color: root.theme.text; font.pixelSize: 12 }
                 Text { text: root.sizeText; color: root.theme.muted; font.pixelSize: 12 }
                 Text { text: root.eta && root.status !== "completed" ? "剩余 " + root.eta : ""; color: root.theme.muted; font.pixelSize: 12 }
                 Text { visible: root.totalItems > 1; text: root.currentItem + "/" + root.totalItems; color: root.theme.muted; font.pixelSize: 11 }
@@ -144,15 +144,45 @@ Rectangle {
         parent: Overlay.overlay
         popupType: Popup.Item
         width: Math.min(300, parent ? parent.width - 16 : 300)
+        readonly property real visibleItemsHeight: {
+            var total = 0
+            for (var i = 0; i < count; ++i) {
+                var entry = itemAt(i)
+                if (entry && entry.visible) total += entry.implicitHeight
+            }
+            return total
+        }
+        implicitHeight: visibleItemsHeight + topPadding + bottomPadding
         height: Math.min(implicitHeight, parent ? parent.height - 16 : implicitHeight)
-        x: parent ? Math.max(8, Math.min(moreButton.mapToItem(parent, 0, 0).x, parent.width - width - 8)) : 0
-        y: parent ? Math.max(8, Math.min(moreButton.mapToItem(parent, 0, moreButton.height).y, parent.height - height - 8)) : 0
+        // mapToItem() does not track ancestor layout translations. Read the
+        // live anchor on each opening, after card layout has settled.
+        function positionAtButton() {
+            if (!parent) return
+            var anchor = moreButton.mapToItem(parent, 0, 0)
+            x = Math.max(8, Math.min(anchor.x, parent.width - width - 8))
+            var below = anchor.y + moreButton.height
+            y = Math.max(8, Math.min(below + height <= parent.height - 8 ? below : anchor.y - height,
+                                      parent.height - height - 8))
+        }
         margins: 8
         focus: true
+        contentItem: ListView {
+            implicitHeight: more.visibleItemsHeight; model: more.contentModel
+            currentIndex: more.currentIndex; clip: true
+            interactive: contentHeight > height
+            ScrollIndicator.vertical: ScrollIndicator {}
+        }
         background: Rectangle { color: root.theme.comboPopupBackground; border.color: root.theme.comboPopupBorder; radius: root.theme.radiusSmall }
         property string boundTaskId: ""
         readonly property string identity: "task_id=" + boundTaskId + ";queue=" + root.queueKind + ";registered=" + (root.backend ? root.backend.queueContainsTask(root.queueKind, boundTaskId) : "unknown")
-        onAboutToShow: boundTaskId = root.taskId
+        onAboutToShow: { boundTaskId = root.taskId; positionAtButton() }
+        onOpened: positionAtButton()
+        onHeightChanged: if (visible) positionAtButton()
+        Connections {
+            target: more.parent
+            function onWidthChanged() { if (more.visible) more.positionAtButton() }
+            function onHeightChanged() { if (more.visible) more.positionAtButton() }
+        }
         onClosed: boundTaskId = ""
         function current() { return boundTaskId.length > 0 && boundTaskId === root.taskId && (!root.backend || root.backend.queueContainsTask(root.queueKind, boundTaskId)) }
         TaskMenuItem { objectName: "taskSettingsButton"; text: "任务设置"; onTriggered: if (more.current()) root.settingsRequested(more.boundTaskId) }

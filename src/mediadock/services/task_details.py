@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from mediadock.core.file_transfer import NAMESPACE, is_file_task
+from mediadock.core.display_text import display_code
 
 from collections.abc import Mapping
 from copy import deepcopy
@@ -254,6 +255,9 @@ class TaskDetailsService(QObject):
         raw = _mapping(task.get("raw_options"))
         metadata = _mapping(raw.get("metadata"))
         context = _mapping(raw.get("playlist_context"))
+        transfer = _mapping(raw.get(NAMESPACE))
+        self._snapshot['diagnostics'] = {key: task.get(key) for key in ('status', 'error_code', 'failure_stage')}
+        self._snapshot['diagnostics'].update({key: transfer.get(key) for key in ('gid', 'attempt', 'last_failure')})
 
         def rows(pairs):
             return [{"label": label, "value": str(value)} for label, value in pairs
@@ -261,34 +265,30 @@ class TaskDetailsService(QObject):
 
         if is_file_task(task):
             transfer = raw[NAMESPACE]
-            def error_code(value):
-                return str(value) if re.fullmatch(r"[A-Za-z0-9_]{1,64}", str(value or "")) else "unknown"
             failure = _mapping(transfer.get("last_failure"))
             code = str(task.get("error_code") or "")
-            recovery = ("停止确认中；原 writer 名额和工作文件仍保留" if code == "rpc_stop_uncertain" else
+            recovery = ("停止确认中；原写入任务名额和工作文件仍保留" if code == "rpc_stop_uncertain" else
                         "引擎进程不可用；工作文件保留" if code.startswith("engine_") else
                         "RPC 通信失败；工作文件保留" if code.startswith("rpc_") else
                         "HTTP 传输失败；工作文件保留" if task.get("status") == "failed" and failure.get("category") == "http" else "")
             self._snapshot["is_file"] = True
             self._snapshot["basic"] = rows([
-                ("文件名", transfer.get("filename")), ("Task ID", task.get("id")),
-                ("状态", task.get("status")), ("直链", transfer.get("display_url")),
+                ("文件名", transfer.get("filename")), ("任务标识", task.get("id")),
+                ("状态", display_code('status', task.get("status"))), ("直链", transfer.get("display_url")),
                 ("任务下载目录", task.get("output_path")), ("最终文件", task.get("final_filepath")),
                 ("工作文件", transfer.get("part") if not task.get("final_filepath") else None),
                 ("错误摘要", task.get("error_message")),
-                ("错误码", error_code(code) if code else None), ("停止 / 恢复", recovery),
-                ("上次错误分类", error_code(failure.get("category")) if failure else None),
-                ("上次错误码", error_code(failure.get("code")) if failure else None),
+                ("错误原因", display_code('failure', code) if code else None), ("停止 / 恢复", recovery),
+                ("上次错误分类", display_code('failure', failure.get("category")) if failure else None),
             ])
             self._snapshot["requested"] = rows([
                 ("引擎", "aria2 HTTP"), ("连接数", transfer.get("connections")),
-                ("文件大小 (bytes)", task.get("total_bytes")),
-                ("已下载 (bytes)", task.get("downloaded_bytes")),
-                ("速度 (bytes/s)", task.get("speed")), ("ETA (s)", task.get("eta")),
+                ("文件大小（字节）", task.get("total_bytes")),
+                ("已下载（字节）", task.get("downloaded_bytes")),
+                ("速度（字节/秒）", task.get("speed")), ("预计剩余时间（秒）", task.get("eta")),
                 ("ETag", transfer.get("validator", {}).get("etag")),
                 ("Last-Modified", transfer.get("validator", {}).get("modified")),
                 ("网络", "配置代理" if transfer.get("network", {}).get("proxy") else "直连"),
-                ("GID", transfer.get("gid")), ("Attempt", transfer.get("attempt")),
                 ("重试策略", "aria2 最多 8 次，间隔 1 s，超时 60 s；自动恢复最多 2 次"
                  if transfer.get("retry_policy") else "未记录"),
                 ("自动恢复次数", transfer.get("recovery_count", 0)),
@@ -302,8 +302,8 @@ class TaskDetailsService(QObject):
             ("标题", task.get("media_title") or task.get("title") or metadata.get("title")),
             ("作者", task.get("author") or metadata.get("uploader")),
             ("站点", task.get("site") or metadata.get("site")),
-            ("media_id", task.get("media_id") or metadata.get("media_id")),
-            ("Task ID", self._snapshot["task_id"]), ("状态", task.get("status")),
+            ("媒体标识", task.get("media_id") or metadata.get("media_id")),
+            ("任务标识", self._snapshot["task_id"]), ("状态", display_code('status', task.get("status"))),
             ("原始网页", task.get("url")), ("规范网页", metadata.get("webpage_url")),
             ("播放列表", task.get("playlist_id") or metadata.get("playlist_id") or context.get("playlist_id")),
             ("列表标题", context.get("playlist_title") or context.get("title")),
@@ -314,8 +314,10 @@ class TaskDetailsService(QObject):
             ("更新时间", task.get("updated_at") or "未记录"),
             ("开始时间", task.get("started_at") or "未记录"),
             ("完成时间", task.get("completed_at") or "未记录"),
-            ("失败阶段", task.get("failure_stage") or raw.get("failure_stage")),
-            ("错误码", task.get("error_code")), ("错误摘要", task.get("error_message")),
+            ("失败阶段", display_code('failure', task.get("failure_stage") or raw.get("failure_stage"))
+             if task.get("failure_stage") or raw.get("failure_stage") else None),
+            ("错误原因", display_code('failure', task.get("error_code")) if task.get("error_code") else None),
+            ("错误摘要", task.get("error_message")),
         ])
         self._snapshot["requested"] = rows([
             ("画质", task.get("quality") or "未记录"),
@@ -459,6 +461,8 @@ class TaskDetailsService(QObject):
                     continue
                 value = "[路径已隐藏]" if row["label"] in {"任务下载目录", "最终文件", "工作文件"} else redact_text(row["value"])
                 lines.append(f"- {redact_text(row['label'])}：{value}")
+        lines.extend(['', '## 诊断字段（原始代码，已脱敏）',
+                      redact_text(json.dumps(self._snapshot.get('diagnostics', {}), ensure_ascii=False))])
         proxy = {"direct": "直连", "proxy": "启用", "auto": "自动策略（历史实际路由未记录）"}.get(str(self._task.get("proxy_mode")), "未记录")
         cookie = {"none": "无", "file": "文件模式", "firefox": "Firefox", "chrome": "Chrome", "edge": "Edge"}.get(str(self._task.get("cookie_mode")), "未记录")
         lines.extend(["", "- 网页：" + _share_url(self._task), "- 代理模式：" + proxy,

@@ -89,8 +89,8 @@ ColumnLayout {
                     id: rowText; objectName: "trackerRowText_" + row.modelData.id
                     Layout.fillWidth: true; readOnly: true; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere; textFormat: TextEdit.PlainText
                     text: row.modelData.label + "\n" + ({original: "原始", manual: "手动", imported: "来源"})[row.modelData.source]
-                        + " · Tier " + row.modelData.tier + " · " + row.modelData.state
-                        + "\n最后错误：" + (row.modelData.error_code == null ? "暂无错误记录" : (row.modelData.error_category || "未知类别") + ":" + row.modelData.error_code)
+                        + " · 层级 " + row.modelData.tier + " · " + row.modelData.state
+                        + "\n最后错误：" + (row.modelData.error_code == null ? "暂无错误记录" : root.backend.displayCode("failure", row.modelData.error_category || "unknown") + ":" + row.modelData.error_code)
                         + " · 下次允许通告：" + root.announceTime(row.modelData.next_allowed)
                     color: row.selected ? root.theme.comboSelectedText : root.theme.text; selectionColor: root.theme.accent; selectedTextColor: "white"
                     TapHandler {

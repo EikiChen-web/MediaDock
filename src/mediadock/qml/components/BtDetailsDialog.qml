@@ -18,22 +18,22 @@ Dialog {
             id: summary; clip: true; contentWidth: availableWidth; Layout.fillWidth: true; Layout.preferredHeight: Math.min(300, root.height * 0.46)
             ColumnLayout {
                 width: summary.availableWidth; spacing: 8
-                Text { text: "libtorrent " + (root.details.version || "—") + " · Host " + (root.details.host_version || "—") + " · " + (root.details.phase || "—"); color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { text: "libtorrent " + (root.details.version || "—") + " · 引擎 " + (root.details.host_version || "—") + " · " + root.backend.displayCode("bt_phase", root.details.phase || "unknown"); color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 TextEdit { text: JSON.stringify(root.details.hashes || {}); readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText; color: root.theme.muted; wrapMode: TextEdit.WrapAnywhere; Layout.fillWidth: true }
-                Text { text: "恢复：" + (root.details.resume || "—") + " · Tracker：" + (root.details.tracker_state || "idle") + " · 最后错误码：" + (root.details.tracker_error || 0); color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                Text { text: "payload 下载：" + (root.details.downloaded || 0) + " B · 累计上传：" + (root.details.uploaded || 0) + " B"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { text: "恢复：" + root.backend.displayCode("resume", root.details.resume || "") + " · Tracker：" + root.backend.displayCode("tracker", root.details.tracker_state || "idle") + " · 最后错误编号：" + (root.details.tracker_error || 0); color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { text: "已下载有效数据：" + (root.details.downloaded || 0) + " B · 累计上传：" + (root.details.uploaded || 0) + " B"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 Text {
                     objectName: "btGlobalRateDetails"
                     text: "BT 全局会话设定 · 下载：" + (root.details.download_limit || "不限") + " · 上传：" + (root.details.upload_limit || "不限") + "（B/s）· "
                         + ((root.details.rate_status || {}).state === "applied" ? "引擎已确认" : (root.details.rate_status || {}).state === "failed" ? "应用失败，请到 BT 设置重试" : "待引擎确认；启动时应用")
                     color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true
                 }
-                Text { text: root.details.full_seed ? "完整内容可用；是否上传由当前任务状态决定" : "仅所选内容；不是完整 seed"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { text: root.details.full_seed ? "完整内容可用；是否上传由当前任务状态决定" : "仅所选内容；不是完整副本"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 Text { text: (root.details.connections_current ? "当前连接：" : "最后观测：") + "下载方 " + (root.details.connected_downloaders || 0) + " · 做种方 " + (root.details.connected_seeds || 0) + "（不是全网数量）"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                Text { text: "任务 profile：" + JSON.stringify(root.details.profile || {}); textFormat: Text.PlainText; color: root.theme.muted; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
-                Text { text: "DHT / PEX：" + (root.details.private ? "private 已禁用" : ((root.details.profile || {}).dht ? "DHT 开" : "DHT 关") + " / " + ((root.details.profile || {}).pex ? "PEX 开" : "PEX 关")); color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                Text { text: "Tracker revision / ACK：" + (root.details.tracker_revision || 0) + " / " + (root.details.tracker_applied === null ? "待确认" : root.details.tracker_applied === undefined ? "未知" : root.details.tracker_applied); color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                Text { visible: root.details.private || false; text: "Private torrent：仅授权 Tracker；DHT / PEX / LSD 和手动 peer 已禁用。"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { text: "任务网络模式：" + root.backend.displayCode("network", root.details.network || ""); textFormat: Text.PlainText; color: root.theme.muted; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+                Text { text: "DHT / PEX：" + (root.details.private ? "私有种子已禁用" : ((root.details.profile || {}).dht ? "DHT 开" : "DHT 关") + " / " + ((root.details.profile || {}).pex ? "PEX 开" : "PEX 关")); color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { text: "Tracker 配置版本 / 引擎确认：" + (root.details.tracker_revision || 0) + " / " + (root.details.tracker_applied === null ? "待确认" : root.details.tracker_applied === undefined ? "未知" : root.details.tracker_applied); color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { visible: root.details.private || false; text: "私有种子：仅授权 Tracker；其他节点发现和手动节点已禁用。"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 Text { text: root.details.error || ""; visible: text.length > 0; textFormat: Text.PlainText; color: root.theme.warning; wrapMode: Text.Wrap; Layout.fillWidth: true }
             }
         }
@@ -41,7 +41,7 @@ Dialog {
             id: tree; objectName: "btDetailsFiles"
             Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 80; clip: true; reuseItems: true; model: root.backend.btDetailFiles
             ScrollBar.vertical: ScrollBar {}
-            delegate: Text { width: tree.width; height: Math.max(28, implicitHeight); text: (model.selected ? "☑ " : "☐ ") + model.path + "  " + model.progressBytes + " / " + model.bytes + " B"; textFormat: Text.PlainText; color: root.theme.text; wrapMode: Text.WrapAnywhere }
+            delegate: Text { width: tree.width; height: Math.max(28, implicitHeight); text: (model.checkState === 1 ? "− " : model.checkState === 2 ? "☑ " : "☐ ") + model.path + "  " + model.progressBytes + " / " + model.bytes + " B"; textFormat: Text.PlainText; color: root.theme.text; wrapMode: Text.WrapAnywhere }
         }
         RowLayout {
             PrimaryButton { theme: root.theme; text: "复制脱敏诊断"; onClicked: root.backend.copyBtDiagnostics() }

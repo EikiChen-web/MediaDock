@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import json
+import re
 from typing import Any, Mapping, Sequence
 from urllib.parse import urlsplit
 
@@ -198,7 +199,10 @@ class MediaAnalyzer(QObject):
             classified = self._classifier.classify(detail, url=self._url)
             self.analysisFailed.emit(
                 classified.code.value,
-                classified.message,
+                ("分析失败：服务器返回 HTTP 404，资源不存在；请查看运行日志。"
+                 if re.search(r'(?i)HTTP(?:\s+Error)?\s*404\b', detail)
+                 else "分析失败，请查看运行日志中的脱敏原因。" if classified.code.value == 'unknown'
+                 else "分析失败：" + classified.message),
                 classified.raw_detail,
             )
             return

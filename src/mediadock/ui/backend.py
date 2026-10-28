@@ -272,6 +272,7 @@ class AppBackend(QObject):
         )
         self._database = Database(self._data_dir / "mediadock.db")
         self._log = LogBuffer(parent=self)
+        self._transfer_log_states = {}
         self._log.changed.connect(self.stateChanged.emit)
         self._tray_icon: QSystemTrayIcon | None = None
         icon_path = Path(__file__).resolve().parents[1] / "resources" / "icons" / "mediadock.ico"
@@ -310,7 +311,9 @@ class AppBackend(QObject):
             bt_profile = default_profile()
         self._bt_engine = BtEngine(bt_command, self._data_dir, self, source_root=bt_source,
             profile=bt_profile, save_profile=lambda value: self._settings_service.set("bt_profile", value, save=True),
-            component_directory=None if bt_host or bt_python else bt_component)
+            component_directory=None if bt_host or bt_python else bt_component,
+            read_import_directory=lambda: self._settings_service.get('bt_import_directory', ''),
+            save_import_directory=lambda value: self._settings_service.set('bt_import_directory', value, save=True))
         self._bt_engine.stateChanged.connect(self._request_state_update)
         self._bt_engine.blocked = lambda: self._exit_prepared or self._lifecycle_gate or (hasattr(self, "_tool_updates") and self._tool_updates.updating)
         self._bt_engine.toastRequested.connect(lambda message: self.toastRequested.emit(message, "info"))
@@ -475,6 +478,10 @@ class AppBackend(QObject):
         self._tool_status_text = "尚未完成工具检测"
         self._disk_free_text = "磁盘容量待检测"
         self._refresh_current_disk_free()
+        self._disk_refresh_timer = QTimer(self)
+        self._disk_refresh_timer.setInterval(30_000)
+        self._disk_refresh_timer.timeout.connect(self._poll_disk_free)
+        self._disk_refresh_timer.start()
         self._refresh_task_file_watches()
         self._network_status = "网络检测中"
         self._status_message = "就绪"
@@ -565,10 +572,20 @@ class AppBackend(QObject):
         enriched["file_exists"] = self._task_file_exists(enriched)
         return enriched
 
-    def _refresh_current_disk_free(self) -> None:
-        self._disk_free_text = (
-            f"剩余 {SystemDiagnostics.free_space_text(self._current_download_directory)}"
-        )
+    def _refresh_current_disk_free(self) -> bool:
+        text = f"剩余 {SystemDiagnostics.free_space_text(self._current_download_directory)}"
+        changed = text != self._disk_free_text
+        self._disk_free_text = text
+        return changed
+
+    def _poll_disk_free(self):
+        if self._refresh_current_disk_free():
+            self.stateChanged.emit()
+
+    @Slot(str, str, result=str)
+    def displayCode(self, category, value):
+        from mediadock.core.display_text import display_code
+        return display_code(category, value)
 
     def _refresh_task_file_watches(self) -> None:
         desired: set[str] = set()
@@ -2719,6 +2736,22 @@ class AppBackend(QObject):
         self.stateChanged.emit()
 
     def _apply_queue_event(self, event: str, task: dict[str, Any]) -> None:
+        if (task.get('queue_kind') in {'http', 'bt'} and event in {'added', 'restored', 'removed', 'retried',
+                'started', 'downloading', 'checking', 'sharing', 'resumed', 'paused', 'cancelled', 'completed', 'failed', 'bt_state', 'progress'}):
+            from mediadock.core.display_text import display_code
+            import hashlib
+            key = (task['queue_kind'], str(task.get('id', '')))
+            status = task.get('status')
+            previous = self._transfer_log_states.get(key)
+            if event == 'removed':
+                self._transfer_log_states.pop(key, None)
+            else:
+                self._transfer_log_states[key] = status
+                if (event not in {'added', 'restored'} and status != previous
+                        and status in {'downloading', 'checking', 'sharing', 'paused', 'cancelled', 'completed', 'failed'}):
+                    tag = hashlib.sha256(key[1].encode()).hexdigest()[:8]
+                    self._log.append(f"任务 {tag}：{display_code('status', status)}",
+                        level='error' if status == 'failed' else 'info', source='HTTP' if key[0] == 'http' else 'BT')
         if (is_bt_task(task) and task["id"] == self._task_settings_id and self._task_tracker_visible):
             target = self._tracker_context(task)
             if target != self._task_tracker_requested:
@@ -2977,8 +3010,8 @@ class AppBackend(QObject):
         current = str(raw_path or "").strip()
         path_changed = current != self._current_download_directory
         self._current_download_directory = current
-        self._refresh_current_disk_free()
-        if path_changed:
+        disk_changed = self._refresh_current_disk_free()
+        if path_changed or disk_changed:
             self.stateChanged.emit()
 
     @Slot(str, result=str)
@@ -3065,7 +3098,7 @@ class AppBackend(QObject):
                     and self._task_details._process.state().value == 0):
                 self._network_test.close()
                 for timer in (self._startup_update_timer, self._auto_analysis_timer,
-                              self._startup_diagnostics_timer, self._proxy_timer, self._queue_timer):
+                              self._startup_diagnostics_timer, self._proxy_timer, self._queue_timer, self._disk_refresh_timer):
                     timer.stop()
                 self._analyzer.close()
                 self.closePlaylistInspector()
@@ -3156,6 +3189,7 @@ class AppBackend(QObject):
         self._auto_analysis_timer.stop()
         self._startup_diagnostics_timer.stop()
         self._proxy_timer.stop()
+        self._disk_refresh_timer.stop()
         self._analyzer.close()
         self.closePlaylistInspector()
         self._playlist_analyzer.close()

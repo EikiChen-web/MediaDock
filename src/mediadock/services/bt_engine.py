@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import json
 import logging
+import tempfile
 from threading import Event, Thread, RLock
 import time
 from uuid import uuid4
@@ -13,7 +14,7 @@ from uuid import uuid4
 from PySide6.QtCore import QObject, Property, Signal, Slot, Qt, QTimer
 from PySide6.QtWidgets import QFileDialog
 
-from mediadock.core.bt_transfer import assert_unique, make_bt_task, priorities, discard_empty_reservation
+from mediadock.core.bt_transfer import assert_unique, make_bt_task, priorities, discard_empty_reservation, no_reparse
 from mediadock.core.bt_errors import BtInputError, BtRemoteError
 from mediadock.core.bt_network import default_profile, new_profile, task_profile, validate_profile, HOST_VERSION
 from mediadock.core.bt_component import verify_component
@@ -67,9 +68,12 @@ class BtEngine(QObject):
     fileManagementChanged = Signal()
     fileManagementRequested = Signal()
 
-    def __init__(self, command, root, parent=None, *, source_root=None, profile=None, save_profile=None, component_directory=None):
+    def __init__(self, command, root, parent=None, *, source_root=None, profile=None, save_profile=None, component_directory=None,
+                 read_import_directory=None, save_import_directory=None):
         super().__init__(parent)
         self._command, self._root, self._source_root = list(command), root, source_root
+        self._read_import_directory = read_import_directory or (lambda: '')
+        self._save_import_directory = save_import_directory or (lambda value: None)
         self._component_directory = component_directory
         self._component_status = {"state": "checking" if component_directory else "development",
             "source": "bundled" if component_directory else "development",
@@ -584,7 +588,41 @@ class BtEngine(QObject):
 
     @Slot(result=str)
     def chooseTorrent(self):
-        filename, _ = QFileDialog.getOpenFileName(None, "打开 Torrent", "", "Torrent (*.torrent)")
+        root = Path(self._root).absolute()
+        default = root / 'bt-import'
+        saved = self._read_import_directory()
+        preferred = root / saved if (isinstance(saved, str) and not Path(saved).is_absolute()
+            and ':' not in saved and '..' not in Path(saved).parts
+            and Path(saved).parts and Path(saved).parts[0] == 'bt-import') else default
+        start = None
+        for path in dict.fromkeys([preferred, default, root]):
+            try:
+                no_reparse(path)
+                if path == default:
+                    path.mkdir(parents=True, exist_ok=True)
+                if not path.is_dir():
+                    continue
+                with tempfile.TemporaryFile(dir=path):
+                    pass
+                start = path
+                break
+            except (OSError, ValueError):
+                continue
+        if start is None:
+            self._message = '无法使用本次数据目录，请检查目录写入权限后重试'
+            self.stateChanged.emit()
+            return ''
+        filename, _ = QFileDialog.getOpenFileName(None, "打开 Torrent", str(start), "Torrent (*.torrent)")
+        if filename:
+            try:
+                parent = no_reparse(Path(filename).absolute().parent)
+                relative = parent.relative_to(root)
+                if relative.parts and relative.parts[0] == 'bt-import' and parent.is_dir():
+                    self._save_import_directory(relative.as_posix())
+            except (OSError, ValueError):
+                # A selection remains usable if its directory preference could
+                # not be saved or the user deliberately browsed outside QA.
+                pass
         return filename
 
     @Slot(str, str)
