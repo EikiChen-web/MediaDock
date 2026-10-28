@@ -77,6 +77,23 @@ def _stat_worker(jobs: Queue, stopped: Event, ready) -> None:
                 return
 
 
+def _markdown_text(text: str) -> str:
+    """Encode plain text for a single diagnostic Markdown line."""
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", text)
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"([\\`*_{}\[\]()#!|])", r"\\\1", text)
+
+
+# Exact literals defined by _refresh_rows, not a general label/path exemption.
+_FIXED_SLASH_LABELS = frozenset({"停止 / 恢复", "速度（字节/秒）"})
+
+
+def _diagnostic_label(value) -> str:
+    if type(value) is str and value in _FIXED_SLASH_LABELS:
+        return _markdown_text(value)
+    return redact_text(value)
+
+
 def redact_text(value) -> str:
     """Conservative text redaction, also applied to all exported labels/values."""
     text = str(value)[:8000]
@@ -89,10 +106,7 @@ def redact_text(value) -> str:
     text = re.sub(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s<>]+", "[URL 已隐藏]", text)
     text = re.sub(r"(?i)(?:[a-z]:[\\/]|\\\\|(?<!\w)/)[^\r\n]*", "[路径已隐藏]", text)
     text = re.sub(r"\b[A-Za-z0-9_=-]{32,}(?:\.[A-Za-z0-9_=-]+)*\b", "[标识已隐藏]", text)
-    text = re.sub(r"[\x00-\x1f\x7f]", " ", text)
-    # Prevent external titles/errors from injecting Markdown or HTML.
-    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    return re.sub(r"([\\`*_{}\[\]()#!|])", r"\\\1", text)
+    return _markdown_text(text)
 
 
 def _share_url(task: dict) -> str:
@@ -460,10 +474,11 @@ class TaskDetailsService(QObject):
                 continue
             lines.extend(["", "## " + label])
             for row in self._snapshot[section]:
-                if row["label"] in {"原始网页", "规范网页"}:
+                row_label = str(row['label'])
+                if row_label in {"原始网页", "规范网页"}:
                     continue
-                value = "[路径已隐藏]" if row["label"] in {"任务下载目录", "最终文件", "工作文件"} else redact_text(row["value"])
-                lines.append(f"- {redact_text(row['label'])}：{value}")
+                value = "[路径已隐藏]" if row_label in {"任务下载目录", "最终文件", "工作文件"} else redact_text(row["value"])
+                lines.append(f"- {_diagnostic_label(row['label'])}：{value}")
         lines.extend(['', '## 诊断字段（原始代码，已脱敏）',
                       redact_text(json.dumps(self._snapshot.get('diagnostics', {}), ensure_ascii=False))])
         proxy = {"direct": "直连", "proxy": "启用", "auto": "自动策略（历史实际路由未记录）"}.get(str(self._task.get("proxy_mode")), "未记录")
