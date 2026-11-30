@@ -14,7 +14,18 @@ from uuid import uuid4
 from PySide6.QtCore import QObject, Property, Signal, Slot, Qt, QTimer
 from PySide6.QtWidgets import QFileDialog
 
-from mediadock.core.bt_transfer import assert_unique, make_bt_task, priorities, discard_empty_reservation, no_reparse
+from mediadock.core.bt_seeding import DEFAULT_SEEDING_POLICY, task_seeding_policy, validate_seeding_policy
+from mediadock.core.bt_transfer import (
+    LAYOUT_LEGACY,
+    LAYOUT_NATURAL,
+    assert_unique,
+    bt_display_path,
+    discard_empty_reservation,
+    make_bt_task,
+    no_reparse,
+    preview_bt_target,
+    priorities,
+)
 from mediadock.core.bt_errors import BtInputError, BtRemoteError
 from mediadock.core.bt_network import default_profile, new_profile, task_profile, validate_profile, HOST_VERSION
 from mediadock.core.bt_component import verify_component
@@ -69,11 +80,13 @@ class BtEngine(QObject):
     fileManagementRequested = Signal()
 
     def __init__(self, command, root, parent=None, *, source_root=None, profile=None, save_profile=None, component_directory=None,
-                 read_import_directory=None, save_import_directory=None):
+                 read_import_directory=None, save_import_directory=None, read_seeding_policy=None):
         super().__init__(parent)
         self._command, self._root, self._source_root = list(command), root, source_root
         self._read_import_directory = read_import_directory or (lambda: '')
         self._save_import_directory = save_import_directory or (lambda value: None)
+        self._read_seeding_policy = read_seeding_policy or (lambda: deepcopy(DEFAULT_SEEDING_POLICY))
+        self._monotonic = time.monotonic
         self._component_directory = component_directory
         self._component_status = {"state": "checking" if component_directory else "development",
             "source": "bundled" if component_directory else "development",
@@ -282,7 +295,7 @@ class BtEngine(QObject):
                 'profile_text': detail_code('network', bt['network']), 'private': bt.get('private', False),
                 'selected': sum(bool(p) for p in self.managed_files.choices),
                 'total_files': sum(not f.get('pad') for f in bt['files']),
-                'profile': bt['network'], 'root': bt['root']}
+                'profile': bt['network'], 'root': bt_display_path(bt)}
 
     @Slot(str, result=bool)
     def openFiles(self, task_id):
@@ -559,10 +572,13 @@ class BtEngine(QObject):
             if selected != bt["priorities"] and bt.get("attempt", 0) != 0:
                 raise ValueError("已经开始的任务文件选择只读")
             selected = priorities(bt["files"], selected)
-            down, up = changes.get("download_limit", 0), changes.get("upload_limit", 0)
+            down = changes.get("download_limit", bt.get("download_limit", 0))
+            up = changes.get("upload_limit", bt.get("upload_limit", 0))
             if any(type(n) is not int or not 0 <= n <= 1024**3 for n in (down, up)):
                 raise ValueError("限速范围为 0–1048576 KiB/s")
             bt.update(priorities=selected, download_limit=down, upload_limit=up)
+            if "seeding_policy" in changes:
+                bt["seeding_policy"] = validate_seeding_policy(dict(changes["seeding_policy"]))
             from mediadock.core.rate_policy import adopt_global_rates
             bt = adopt_global_rates(bt, "bt")
             self.queue.update_bt(task_id, bt)
@@ -789,8 +805,24 @@ class BtEngine(QObject):
             self._submission["window_ack"] = True
             self.taskCreated.emit(self._submission["task_id"], self._submission["operation_id"])
 
+    @Slot(str, bool, result="QVariantMap")
+    def previewTarget(self, directory, exclusive=False):
+        if not self.preview or not self.preview.get("files"):
+            return {}
+        try:
+            return preview_bt_target(directory, self.preview["files"], exclusive=bool(exclusive))
+        except (BtInputError, ValueError):
+            return {
+                "layout_mode": LAYOUT_LEGACY if exclusive else LAYOUT_NATURAL,
+                "resource_kind": "",
+                "fallback": False,
+                "display_path": "",
+                "note": "",
+            }
+
     @Slot(str, bool, int, int, result=bool)
-    def enqueue(self, directory, start, down_limit, up_limit):
+    @Slot(str, bool, int, int, bool, result=bool)
+    def enqueue(self, directory, start, down_limit, up_limit, exclusive=False):
         if self.creating:
             self._message = "正在创建 BT 任务，请等待本次提交完成"
             self._submission_step("duplicate_click", "BUSY")
@@ -813,6 +845,10 @@ class BtEngine(QObject):
             metadata = deepcopy(self.prepare_metadata(self.preview))
             if validate_profile(metadata.get("profile", default_profile())) != self._profile:
                 raise BtInputError("BT 网络模式尚未确认，请应用网络设置并重新读取文件清单")
+            metadata["layout_mode"] = LAYOUT_LEGACY if exclusive else LAYOUT_NATURAL
+            policy_raw = self._read_seeding_policy()
+            metadata["seeding_policy"] = validate_seeding_policy(dict(policy_raw))
+            metadata["existing_tasks"] = list(self.queue.tasks)
             self._submission_step("confirmed_metadata", "PASS")
         except Exception as error:
             self._submission_failure(error)
@@ -854,7 +890,8 @@ class BtEngine(QObject):
         if "trackers" in bt:
             bt["trackers"]["applied_revision"] = None
         bt["phase"] = "checking"
-        bt.update(restoring=True, upload_rate=0, connected_peers=0, connected_seeds=0, file_verified=False)
+        bt.update(restoring=True, upload_rate=0, connected_peers=0, connected_seeds=0, file_verified=False,
+                  seeding_elapsed=0, seeding_remaining=None, stopping_seeding=False)
         bt.setdefault("network_history", []).append({"attempt": bt["attempt"],
             "profile": deepcopy(self._profile), "requested_at": time.time(), "bound": False})
         self.queue.update_bt(task["id"], bt, phase="checking")
@@ -880,9 +917,16 @@ class BtEngine(QObject):
     def _run(self, attempt):
         finished = False
         failure = ""
+        error_code = ""
         latest = None
         stopped = None
         added = False
+        seeding_started_at = None
+        seeding_elapsed = 0
+        seeding_remaining = None
+        seeding_timed_out = False
+        verified_complete = False
+        yielded_for_download = False
         try:
             self.owner.request("hello")
             self._sync_limits(self.owner)
@@ -912,16 +956,64 @@ class BtEngine(QObject):
                         attempt.announce_revision = None
                 latest = self.owner.request("status", attempt.task, attempt.attempt)
                 if latest["error"]:
+                    error_code = str(latest.get("error_code") or "")
                     raise RuntimeError(latest["error"])
-                self.emit_event(attempt, "progress", latest)
-                if attempt.file_operation and latest.get('file_operation_complete'):
-                    if latest.get('file_priorities') != attempt.bt['priorities'] or latest.get('payload') or latest.get('payload_upload'):
-                        raise BtInputError('文件操作 native 确认或零传输边界校验失败')
-                    finished = True
-                    break
-                if latest["complete"] and not attempt.bt["share"]:
-                    finished = True
-                    break
+                if attempt.file_operation:
+                    self.emit_event(attempt, "progress", latest)
+                    if latest.get('file_operation_complete'):
+                        if latest.get('file_priorities') != attempt.bt['priorities'] or latest.get('payload') or latest.get('payload_upload'):
+                            raise BtInputError('文件操作 native 确认或零传输边界校验失败')
+                        finished = True
+                        break
+                    continue
+                if attempt.bt.get("manual_share") and latest.get("file_verified") and not latest["complete"]:
+                    error_code = "bt_seed_verification_failed"
+                    raise RuntimeError("所选文件内容缺失或校验未通过，无法做种；请检查文件或重新下载")
+                if latest["complete"]:
+                    verified_complete = True
+                    policy = task_seeding_policy(attempt.bt)
+                    is_manual = bool(attempt.bt.get("manual_share") or attempt.bt.get("share"))
+                    if not is_manual and policy["mode"] == "off":
+                        self.emit_event(attempt, "progress", latest)
+                        finished = True
+                        break
+                    if (not is_manual and seeding_started_at is None and self.queue is not None
+                            and getattr(self.queue, "has_waiting_bt_download", lambda _="": False)(attempt.task)):
+                        self.emit_event(attempt, "progress", latest)
+                        yielded_for_download = True
+                        finished = True
+                        break
+                    if seeding_started_at is None:
+                        seeding_started_at = self._monotonic()
+                    seeding_elapsed = max(0, int(self._monotonic() - seeding_started_at))
+                    if not is_manual and policy["mode"] == "timed":
+                        target_seconds = policy["duration_minutes"] * 60
+                        seeding_remaining = max(0, target_seconds - seeding_elapsed)
+                        sample = {
+                            **latest,
+                            "phase": "sharing",
+                            "seeding_elapsed": seeding_elapsed,
+                            "seeding_remaining": seeding_remaining,
+                        }
+                        self.emit_event(attempt, "progress", sample)
+                        if seeding_elapsed >= target_seconds:
+                            seeding_timed_out = True
+                            finished = True
+                            break
+                    else:
+                        seeding_remaining = None
+                        sample = {
+                            **latest,
+                            "phase": "sharing",
+                            "seeding_elapsed": seeding_elapsed,
+                            "seeding_remaining": None,
+                        }
+                        self.emit_event(attempt, "progress", sample)
+                else:
+                    if seeding_started_at is not None:
+                        error_code = "bt_seed_verification_failed"
+                        raise RuntimeError("做种期间文件校验失效或内容缺失，已停止分享")
+                    self.emit_event(attempt, "progress", latest)
         except Exception as error:
             failure = str(error)
         finally:
@@ -951,8 +1043,18 @@ class BtEngine(QObject):
                         self.owner.close()
                         failure = "BT 宿主停止确认失败，已关闭；任务待恢复"
                         break
-            self.emit_event(attempt, "stopped", {"finished": finished and not failure, "error": failure,
-                            "latest": latest, "stop": stopped})
+            self.emit_event(attempt, "stopped", {
+                "finished": finished and not failure,
+                "verified_complete": verified_complete and not failure,
+                "error": failure,
+                "error_code": error_code if failure else "",
+                "seeding_elapsed": seeding_elapsed,
+                "seeding_remaining": seeding_remaining,
+                "seeding_timed_out": seeding_timed_out,
+                "yielded_for_download": yielded_for_download,
+                "latest": latest,
+                "stop": stopped,
+            })
 
     @Slot(object, str, object)
     def _apply(self, token, kind, value):
@@ -1106,7 +1208,11 @@ class BtEngine(QObject):
             bt.update(phase=value["phase"], restoring=not verified, upload_rate=value["upload_rate"] if verified else 0,
                       uploaded=value["uploaded"], connected_peers=value["peers"], connected_seeds=value["connected_seeds"],
                       full_seed=value["full_seed"],
-                      resume_state=value["resume_state"], tracker_error=value["tracker_error"])
+                      resume_state=value["resume_state"], tracker_error=value["tracker_error"],
+                      seeding_elapsed=value.get("seeding_elapsed", bt.get("seeding_elapsed", 0)),
+                      seeding_remaining=value.get("seeding_remaining"))
+            if value.get("complete"):
+                bt["selected_complete"] = True
             bt['file_verified'] = verified
             if verified:
                 bt.update(file_progress=value['file_progress'], file_transferred=value.get('file_transferred', []))
@@ -1146,18 +1252,32 @@ class BtEngine(QObject):
                 self._file_receipts[attempt.task] = {'accepted': accepted, 'message': message}
                 self._finish_files(attempt.task)
                 return
-            bt.update(phase="paused", share=False, upload_rate=0)
+            was_stopping_seeding = bool(bt.get("stopping_seeding"))
+            stop_complete = bool(value["finished"] or (value.get("verified_complete") and was_stopping_seeding))
+            bt.update(
+                phase="paused",
+                share=False,
+                manual_share=False,
+                stopping_seeding=False,
+                upload_rate=0,
+                seeding_elapsed=value.get("seeding_elapsed", bt.get("seeding_elapsed", 0)),
+                seeding_remaining=None,
+            )
+            if isinstance(value.get("latest"), dict) and "uploaded" in value["latest"]:
+                bt["uploaded"] = max(int(bt.get("uploaded", 0)), int(value["latest"].get("uploaded") or 0))
             if value["stop"] and value["stop"].get("resume_saved"):
                 bt["resume_generation"] = bt.get("resume_generation", 0) + 1
-            if value["finished"]:
+            if value["error"] and value.get("error_code") == "bt_seed_verification_failed":
+                bt.update(selected_complete=False, full_seed=False, phase="failed")
+            elif stop_complete and not value["error"]:
                 bt.update(selected_complete=True, phase="selected_complete")
             self.queue.update_bt(attempt.task, bt)
             if self.queue.finish_file_removal(attempt.task):
                 return
             if value["error"]:
-                self.queue.fail(attempt.task, code="bt_recovery_required", message=value["error"])
-            elif value["finished"] and task["status"] not in {"paused", "cancelled"}:
-                self.queue.complete(attempt.task, final_filepath=bt["root"])
+                self.queue.fail(attempt.task, code=value.get("error_code") or "bt_recovery_required", message=value["error"])
+            elif stop_complete and task["status"] not in {"paused", "cancelled"}:
+                self.queue.complete(attempt.task, final_filepath=bt_display_path(bt))
             else:
                 self.queue.process_stopped(attempt.task, schedule=attempt.task not in self._file_pending)
             if attempt.task in self._file_pending:
@@ -1172,6 +1292,14 @@ class BtEngine(QObject):
         if not self.blocked():
             try:
                 self.queue.share_bt(task_id)
+            except Exception as error:
+                self.toastRequested.emit(str(error))
+
+    @Slot(str)
+    def stop_seeding(self, task_id):
+        if not self.blocked():
+            try:
+                self.queue.stop_seeding(task_id)
             except Exception as error:
                 self.toastRequested.emit(str(error))
 

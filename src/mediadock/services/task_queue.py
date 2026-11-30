@@ -27,7 +27,12 @@ from mediadock.core.media_metadata import (
 
 from .database import Database
 from mediadock.core.file_transfer import NAMESPACE, assert_target_available, is_file_task
-from mediadock.core.bt_transfer import is_bt_task, assert_unique
+from mediadock.core.bt_transfer import (
+    assert_bt_targets_available,
+    assert_unique,
+    bt_display_path,
+    is_bt_task,
+)
 from mediadock.core.queue_policy import category, validate_policy, legacy_policy
 from mediadock.core.queue_identity import task_identity
 from mediadock.core.recovery_intent import (
@@ -311,6 +316,7 @@ class TaskQueue:
             assert_target_available(record, list(self._tasks.values()))
             if is_bt_task(record):
                 assert_unique(record["raw_options"]["bt"]["hashes"], self._tasks.values(), record["id"])
+                assert_bt_targets_available(record, list(self._tasks.values()))
             if self.database is not None:
                 # Register while the existing SQLite write transaction is open.
                 # A registration or commit failure rolls back both representations.
@@ -373,9 +379,17 @@ class TaskQueue:
                 if original_status in {"pending", "waiting_network"}:
                     task["raw_options"][STARTUP_HOLD] = True
                 if is_bt_task(task):
-                    task["raw_options"]["bt"]["share"] = False
+                    bt = task["raw_options"]["bt"]
+                    bt["share"] = False
+                    bt["manual_share"] = False
+                    bt["stopping_seeding"] = False
+                    bt["seeding_elapsed"] = 0
+                    bt["seeding_remaining"] = None
+                    task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
                     if original_status not in {"completed", "cancelled", "failed"}:
                         task["status"] = "paused"
+                    else:
+                        self._persist(task)
                 elif is_file_task(task) and original_status in ACTIVE_STATUSES | {"pending", "waiting_network"}:
                     task["status"] = "paused"
                 elif original_status in ACTIVE_STATUSES:
@@ -482,6 +496,8 @@ class TaskQueue:
         to_start: list[dict[str, Any]] = []
         changed: list[tuple[str, dict[str, Any]]] = []
         proxy_available: bool | None = None
+        yield_auto_seeding_id: str | None = None
+        bt_download_waiting = False
         with self._lock:
             if self._scheduling_blocked:
                 for task in self._tasks.values():
@@ -504,6 +520,9 @@ class TaskQueue:
                     continue
                 reason = self._admission_reason(task)
                 if reason:
+                    if (is_bt_task(task) and not task["raw_options"]["bt"].get("share")
+                            and reason in {"等待 BT 额度", "等待 BT 校验额度"}):
+                        bt_download_waiting = True
                     if task.get("wait_reason") != reason:
                         task["wait_reason"] = reason
                         changed.append(("waiting", deepcopy(task)))
@@ -527,6 +546,8 @@ class TaskQueue:
                 if self.policy["mode"] == "shared" and slots <= 0:
                     # Still scan the rest of the queue so every YouTube task
                     # reflects a lost required proxy even while slots are full.
+                    if is_bt_task(task) and not task["raw_options"]["bt"].get("share"):
+                        bt_download_waiting = True
                     continue
                 before_admission = deepcopy(task)
                 task["wait_reason"] = ""
@@ -544,6 +565,17 @@ class TaskQueue:
                 to_start.append(snapshot)
                 changed.append(("started", snapshot))
                 slots -= 1
+            if bt_download_waiting:
+                for active_id in list(self._running):
+                    active_task = self._tasks.get(active_id)
+                    if not active_task or not is_bt_task(active_task):
+                        continue
+                    active_bt = active_task["raw_options"]["bt"]
+                    if (active_task["status"] == "sharing"
+                            and not active_bt.get("manual_share")
+                            and not active_bt.get("stopping_seeding")):
+                        yield_auto_seeding_id = active_id
+                        break
 
         for event, task in changed:
             self._emit(event, task)
@@ -565,6 +597,11 @@ class TaskQueue:
         # Fill slots made available by synchronous start failures.
         if len(successfully_started) < len(to_start):
             successfully_started.extend(self.pump(only_task_id=only_task_id))
+        if yield_auto_seeding_id is not None:
+            try:
+                self.stop_seeding(yield_auto_seeding_id)
+            except Exception:
+                pass
         return successfully_started
 
     start_pending = pump
@@ -993,16 +1030,89 @@ class TaskQueue:
             self.pump()
         return []
 
-    def share_bt(self, task_id):
+    def has_waiting_bt_download(self, exclude_task_id: str = "") -> bool:
+        """Return True if another queued non-sharing BT download is waiting for a slot."""
+        exclude = str(exclude_task_id)
         with self._lock:
-            task = self._tasks[str(task_id)]
-            if not is_bt_task(task) or task_id in self._running or not task["raw_options"]["bt"].get("selected_complete"):
+            if self._scheduling_blocked:
+                return False
+            admission = getattr(self.process_manager, "admission_reason", lambda _: "")
+            for task in self._tasks.values():
+                if task["id"] == exclude or task["id"] in self._running:
+                    continue
+                if task["status"] not in {"pending", "waiting_network"}:
+                    continue
+                if not is_bt_task(task) or task["raw_options"]["bt"].get("share"):
+                    continue
+                if admission(task):
+                    continue
+                return True
+            return False
+
+    def share_bt(self, task_id):
+        task_id = str(task_id)
+        with self._lock:
+            task = self._tasks[task_id]
+            if (not is_bt_task(task) or task_id in self._running
+                    or task["status"] != "completed"
+                    or not task["raw_options"]["bt"].get("selected_complete")):
                 raise ValueError("仅已完成且停止的 BT 任务可以分享")
-            task["raw_options"]["bt"]["share"] = True
+            bt = task["raw_options"]["bt"]
+            bt["share"] = True
+            bt["manual_share"] = True
+            bt["stopping_seeding"] = False
+            bt["seeding_elapsed"] = 0
+            bt["seeding_remaining"] = None
+            task["raw_options"].pop(STARTUP_HOLD, None)
             task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
-            task["status"] = "pending"
-            self._persist(task)
+            task["error_code"] = ""
+            task["error_message"] = ""
+            task["wait_reason"] = ""
+            snapshot = self._set_status(task, "pending")
+        self._emit("bt_state", snapshot)
         self.pump()
+        return self.get_task(task_id) or snapshot
+
+    def stop_seeding(self, task_id: str) -> dict[str, Any]:
+        """Request an orderly stop for a seeding BT task, keeping sharing status until stopped."""
+        task_id = str(task_id)
+        stop_active = False
+        cancelled_pending = False
+        with self._lock:
+            task = self._tasks[task_id]
+            if not is_bt_task(task):
+                raise ValueError("仅 BT 任务支持停止做种")
+            bt = task["raw_options"]["bt"]
+            if task_id in self._running and (task["status"] == "sharing" or bt.get("share")):
+                if bt.get("stopping_seeding"):
+                    return deepcopy(task)
+                bt["stopping_seeding"] = True
+                task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
+                task["updated_at"] = _now()
+                self._persist(task)
+                snapshot = deepcopy(task)
+                stop_active = True
+            elif task["status"] == "pending" and bt.get("share"):
+                bt["share"] = False
+                bt["manual_share"] = False
+                bt["stopping_seeding"] = False
+                bt["phase"] = "completed"
+                task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
+                task["wait_reason"] = ""
+                snapshot = self._set_status(task, "completed")
+                cancelled_pending = True
+            else:
+                raise ValueError("仅正在做种的 BT 任务可停止做种")
+        if stop_active:
+            self._emit("bt_state", snapshot)
+            self._stop_process(task_id)
+            if not self._process_is_running(task_id):
+                self.complete(task_id, final_filepath=bt_display_path(snapshot["raw_options"]["bt"]))
+            return self.get_task(task_id) or snapshot
+        self._emit("completed", snapshot)
+        if cancelled_pending:
+            self.pump()
+        return self.get_task(task_id) or snapshot
 
     def update_metadata(
         self,
@@ -1351,12 +1461,16 @@ class TaskQueue:
                         total_speed += float(task["speed"])
                     except (TypeError, ValueError):
                         pass
+            sharing_active = counts["sharing"]
+            downloading_active = counts["analyzing"] + counts["downloading"] + counts["merging"] + counts["checking"]
         return {
             **counts,
             "waiting": counts["pending"] + counts["waiting_network"],
             "active": counts["analyzing"]
             + counts["downloading"]
             + counts["merging"] + counts["checking"] + counts["sharing"],
+            "downloading_active": downloading_active,
+            "sharing_active": sharing_active,
             "total_speed": total_speed,
         }
 

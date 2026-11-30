@@ -32,7 +32,7 @@ from PySide6.QtCore import (
     Slot,
 )
 from PySide6.QtGui import QClipboard, QDesktopServices, QGuiApplication, QIcon, QPalette
-from PySide6.QtWidgets import QFileDialog, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QFileDialog, QSystemTrayIcon
 
 from mediadock.core.analyzer import MediaAnalyzer
 from mediadock.core.command_builder import (
@@ -66,7 +66,19 @@ from mediadock.services.download_engine_router import DownloadEngineRouter
 from mediadock.services.aria2_engine import Aria2Engine
 from mediadock.services.bt_engine import BtEngine
 from mediadock.services.bt_import_service import BtImportService
-from mediadock.core.bt_transfer import is_bt_task
+from mediadock.core.bt_seeding import (
+    format_seeding_duration,
+    format_seeding_policy,
+    new_seeding_policy,
+    task_seeding_policy,
+)
+from mediadock.core.bt_transfer import (
+    bt_display_path,
+    bt_layout_mode,
+    bt_layout_schema,
+    bt_open_directory,
+    is_bt_task,
+)
 from mediadock.core.bt_network import default_profile, validate_profile, HOST_VERSION
 from mediadock.ui.bt_file_model import BtFileModel
 from mediadock.core.file_transfer import NAMESPACE, is_file_task, make_file_task, suggested_filename, assert_target_available, validate_http_proxy
@@ -232,6 +244,7 @@ class AppBackend(QObject):
     btDetailsRequested = Signal()
     settingsRequested = Signal(str)
     taskSettingsRequested = Signal()
+    cacheChanged = Signal()
 
     def __init__(
         self,
@@ -276,7 +289,7 @@ class AppBackend(QObject):
         self._log.changed.connect(self.stateChanged.emit)
         self._tray_icon: QSystemTrayIcon | None = None
         icon_path = Path(__file__).resolve().parents[1] / "resources" / "icons" / "mediadock.ico"
-        if QSystemTrayIcon.isSystemTrayAvailable():
+        if isinstance(QCoreApplication.instance(), QApplication) and QSystemTrayIcon.isSystemTrayAvailable():
             icon = QIcon(str(icon_path))
             if not icon.isNull():
                 self._tray_icon = QSystemTrayIcon(icon, self)
@@ -313,7 +326,8 @@ class AppBackend(QObject):
             profile=bt_profile, save_profile=lambda value: self._settings_service.set("bt_profile", value, save=True),
             component_directory=None if bt_host or bt_python else bt_component,
             read_import_directory=lambda: self._settings_service.get('bt_import_directory', ''),
-            save_import_directory=lambda value: self._settings_service.set('bt_import_directory', value, save=True))
+            save_import_directory=lambda value: self._settings_service.set('bt_import_directory', value, save=True),
+            read_seeding_policy=lambda: self._settings_model.bt_seeding_policy())
         self._bt_engine.stateChanged.connect(self._request_state_update)
         self._bt_engine.blocked = lambda: self._exit_prepared or self._lifecycle_gate or (hasattr(self, "_tool_updates") and self._tool_updates.updating)
         self._bt_engine.toastRequested.connect(lambda message: self.toastRequested.emit(message, "info"))
@@ -451,6 +465,19 @@ class AppBackend(QObject):
         self._thumbnail_cache = ThumbnailCache(str(self._data_dir / "cache"), self)
         self._thumbnail_cache.ready.connect(self._thumbnail_ready)
         self._thumbnail_cache.failed.connect(self._thumbnail_failed)
+        self._thumbnail_cache.statsReady.connect(self._cache_stats_ready)
+        self._thumbnail_cache.clearFinished.connect(self._cache_clear_finished)
+        self._cache_stats: dict[str, Any] = {
+            **self._thumbnail_cache.measure_cache(),
+            "formatted_total": "0 B",
+            "formatted_thumbnails": "0 B",
+            "formatted_network": "0 B",
+        }
+        self._cache_stats["formatted_total"] = format_bytes(self._cache_stats.get("total_bytes", 0))
+        self._cache_stats["formatted_thumbnails"] = format_bytes(self._cache_stats.get("thumbnail_bytes", 0))
+        self._cache_stats["formatted_network"] = format_bytes(self._cache_stats.get("network_bytes", 0))
+        self._cache_last_result: dict[str, Any] = {}
+        self._last_diagnostics: dict[str, Any] = {}
 
         self._analysis_busy = False
         self._analysis_result: dict[str, Any] = {}
@@ -555,14 +582,24 @@ class AppBackend(QObject):
 
     @staticmethod
     def _task_file_exists(task: Mapping[str, Any]) -> bool:
-        if str(task.get("status") or "") != "completed":
+        if str(task.get("status") or "") not in {"completed", "sharing"}:
             return True
+        if is_bt_task(task):
+            bt = (task.get("raw_options") or {}).get("bt", {})
+            target = bt_display_path(bt) or str(task.get("final_filepath") or task.get("final_file_path") or "").strip()
+            if not target or "\x00" in target:
+                return False
+            try:
+                path = Path(target)
+                if bt.get("resource_kind") == "single_file" and bt_layout_schema(bt) == 2:
+                    return path.is_file()
+                return path.is_dir()
+            except (OSError, RuntimeError, TypeError, ValueError):
+                return False
         raw_path = str(task.get("final_filepath") or task.get("final_file_path") or "").strip()
         if not raw_path or "\x00" in raw_path:
             return False
         try:
-            if is_bt_task(task):
-                return Path(raw_path).is_dir()
             return Path(raw_path).expanduser().is_file()
         except (OSError, RuntimeError, TypeError, ValueError):
             return False
@@ -771,6 +808,116 @@ class AppBackend(QObject):
     def diagnosticsSummary(self) -> str:
         return self._diagnostics_summary
 
+    def _evaluate_workspace_diagnostics(self) -> tuple[bool, str]:
+        result = self._last_diagnostics
+        if not result:
+            return self._diagnostics_ok, self._diagnostics_summary
+        dirs = result.get("directories") or {}
+        tools = result.get("tools") or {}
+        ws = self._workspace
+        if ws == "bt":
+            problems: list[str] = []
+            bt_dir = dirs.get("bt")
+            bt_writable = bt_dir.get("writable", result.get("download_writable", True)) if bt_dir else result.get("download_writable", True)
+            if not bt_writable:
+                problems.append("BT 下载目录不存在或不可写")
+            comp_state = str(self._bt_engine.componentStatus.get("state") or "")
+            if comp_state in {"missing", "invalid", "mismatch"}:
+                problems.append("BT 原生组件不可用")
+            if self._bt_engine.network == "socks5" and not self._proxy_available:
+                problems.append("BT 代理端口不可用")
+            return (not problems, "；".join(problems) if problems else "BT 下载环境正常")
+        if ws == "http":
+            problems = []
+            if "aria2" in tools and not tools["aria2"].get("available"):
+                problems.append("缺少可用 aria2")
+            http_dir = dirs.get("http")
+            http_writable = http_dir.get("writable", result.get("download_writable", True)) if http_dir else result.get("download_writable", True)
+            if not http_writable:
+                problems.append("普通文件下载目录不存在或不可写")
+            if self._settings_model.file_downloads.proxy_mode == "configured" and not self._proxy_available:
+                problems.append("HTTP 代理端口不可用")
+            return (not problems, "；".join(problems) if problems else "普通文件下载环境正常")
+        problems = []
+        missing = [name for name, probe in tools.items() if name != "aria2" and not probe.get("available")]
+        if missing:
+            problems.append("缺少 " + "、".join(missing))
+        video_dir = dirs.get("video")
+        video_writable = video_dir.get("writable", result.get("download_writable", True)) if video_dir else result.get("download_writable", True)
+        if not video_writable:
+            problems.append("视频下载目录不存在或不可写")
+        if self._settings_model.network.default_route is ProxyMode.PROXY and not self._proxy_available:
+            problems.append("代理端口不可用")
+        return (not problems, "；".join(problems) if problems else "本机视频工具与下载目录检测正常")
+
+    @Property(bool, notify=stateChanged)
+    def workspaceDiagnosticsOk(self) -> bool:
+        return self._evaluate_workspace_diagnostics()[0]
+
+    @Property(str, notify=stateChanged)
+    def workspaceDiagnosticsSummary(self) -> str:
+        return self._evaluate_workspace_diagnostics()[1]
+
+    @Property(bool, notify=stateChanged)
+    def currentWorkspaceUsesHttpProxy(self) -> bool:
+        if self._workspace == "bt":
+            return self._bt_engine.network == "socks5"
+        if self._workspace == "http":
+            return self._settings_model.file_downloads.proxy_mode == "configured"
+        return self._settings_model.network.default_route is ProxyMode.PROXY
+
+    @Property("QVariantMap", notify=cacheChanged)
+    def cacheStats(self) -> dict[str, Any]:
+        return dict(self._cache_stats)
+
+    @Property("QVariantMap", notify=cacheChanged)
+    def cacheLastResult(self) -> dict[str, Any]:
+        return dict(self._cache_last_result)
+
+    @Slot(result=bool)
+    def refreshCacheStats(self) -> bool:
+        started = self._thumbnail_cache.refresh_stats()
+        if started:
+            self._cache_stats = {**self._cache_stats, "busy": True}
+            self.cacheChanged.emit()
+        return started
+
+    @Slot(result=bool)
+    def clearThumbnailCache(self) -> bool:
+        started = self._thumbnail_cache.clear_cache()
+        if started:
+            self._cache_stats = {**self._cache_stats, "busy": True}
+            self.cacheChanged.emit()
+        return started
+
+    def _cache_stats_ready(self, stats: dict[str, Any]) -> None:
+        self._cache_stats = {
+            **stats,
+            "busy": False,
+            "formatted_total": format_bytes(stats.get("total_bytes", 0)),
+            "formatted_thumbnails": format_bytes(stats.get("thumbnail_bytes", 0)),
+            "formatted_network": format_bytes(stats.get("network_bytes", 0)),
+        }
+        self.cacheChanged.emit()
+
+    def _cache_clear_finished(self, result: dict[str, Any]) -> None:
+        deleted = int(result.get("deleted_count", 0))
+        freed_text = format_bytes(result.get("deleted_bytes", 0))
+        skipped = int(result.get("skipped_count", 0))
+        errors = int(result.get("error_count", 0))
+        remaining_text = format_bytes(result.get("remaining_bytes", 0))
+        summary = f"已清理 {deleted} 个缓存项（释放 {freed_text}），跳过 {skipped} 个，错误 {errors} 个；剩余 {remaining_text}"
+        self._cache_last_result = {
+            **result,
+            "formatted_freed": freed_text,
+            "formatted_remaining": remaining_text,
+            "summary": summary,
+        }
+        self._status_message = summary
+        self.toastRequested.emit(summary, "warning" if errors else "info")
+        self.cacheChanged.emit()
+        self.stateChanged.emit()
+
     @Property(str, notify=stateChanged)
     def toolStatusText(self) -> str:
         return self._tool_status_text
@@ -906,7 +1053,14 @@ class AppBackend(QObject):
                 "connected_downloaders": max(0, bt.get("connected_peers", 0) - bt.get("connected_seeds", 0)),
                 "connected_seeds": bt.get("connected_seeds", 0), "network_status": bt.get("network_status", {}),
                 "can_adopt": not self._bt_engine.is_running(task["id"]) and not self._bt_engine.switching,
-                "profile_matches": bt.get("profile", {}) == self._bt_engine.networkProfile}
+                "profile_matches": bt.get("profile", {}) == self._bt_engine.networkProfile,
+                "layout_mode_text": "独立任务目录（UUID）" if bt_layout_mode(bt) == "exclusive" else "自然目录",
+                "save_location": bt_display_path(bt),
+                "seeding_policy_text": format_seeding_policy(task_seeding_policy(bt)),
+                "seeding_elapsed_text": format_seeding_duration(bt.get("seeding_elapsed", 0)),
+                "seeding_remaining_text": format_seeding_duration(bt["seeding_remaining"]) if bt.get("seeding_remaining") is not None else ("持续" if status == "sharing" else "—"),
+                "uploaded_text": format_bytes(bt.get("uploaded", 0)),
+                "upload_rate_text": (format_bytes(bt.get("upload_rate", 0)) + "/s") if status == "sharing" else "0 B/s"}
 
     @Slot('QVariant', result=str)
     def formatRate(self, value):
@@ -932,11 +1086,13 @@ class AppBackend(QObject):
         if not task:
             return {}
         result = {"task_id": task["id"], "generation": self._task_settings_generation,
-                  "name": task["title"], "directory": task.get("output_path", ""),
+                  "name": task["title"],
+                  "directory": bt_display_path(task["raw_options"]["bt"]) if is_bt_task(task) else task.get("output_path", ""),
                   "status": task["status"], "is_bt": is_bt_task(task), "is_http": is_file_task(task)}
         if is_bt_task(task):
             bt = task["raw_options"]["bt"]
             running = self._bt_engine.is_running(task["id"])
+            policy = task_seeding_policy(bt)
             result.update(files=[{**f, "selected": bool(p)} for f, p in zip(bt["files"], bt["priorities"])],
                 priorities=list(bt["priorities"]), download_limit=bt.get("download_limit", 0),
                 upload_limit=bt.get("upload_limit", 0), profile=deepcopy(bt.get("profile", {})),
@@ -946,9 +1102,17 @@ class AppBackend(QObject):
                 can_adopt=not running and not self._bt_engine.busy and not self._bt_engine.blocked(),
                 can_save=not running and not self._bt_engine.busy and not self._bt_engine.blocked(),
                 files_editable=not running and bt.get("attempt", 0) == 0,
-                can_share=not running and bool(bt.get("selected_complete")), private=bool(bt.get("private")),
+                can_share=not running and task["status"] == "completed" and bool(bt.get("selected_complete")),
+                can_stop_seeding=running and task["status"] == "sharing" and not bool(bt.get("stopping_seeding")),
+                stopping_seeding=bool(bt.get("stopping_seeding")),
+                is_sharing=task["status"] == "sharing",
+                layout_mode_text="独立任务目录（UUID）" if bt_layout_mode(bt) == "exclusive" else "自然目录",
+                save_location=bt_display_path(bt),
+                seeding_policy=policy,
+                seeding_policy_text=format_seeding_policy(policy),
+                private=bool(bt.get("private")),
                 options_revision=json.dumps([bt["priorities"], bt.get("download_limit", 0),
-                    bt.get("upload_limit", 0), bt.get("attempt", 0), bt.get("profile", {})], sort_keys=True))
+                    bt.get("upload_limit", 0), bt.get("attempt", 0), bt.get("profile", {}), policy], sort_keys=True))
         elif is_file_task(task):
             transfer = task["raw_options"][NAMESPACE]
             stopped = task["id"] not in self._queue.running_ids and not self._file_engine.is_running(task["id"])
@@ -1186,6 +1350,14 @@ class AppBackend(QObject):
             self._bt_engine.share(task_id)
 
     @Slot(str)
+    def startTaskSeeding(self, task_id: str) -> None:
+        self._bt_engine.share(task_id)
+
+    @Slot(str)
+    def stopTaskSeeding(self, task_id: str) -> None:
+        self._bt_engine.stop_seeding(task_id)
+
+    @Slot(str)
     def copyTaskUrl(self, task_id):
         task = self._queue.get_task(task_id)
         if task:
@@ -1343,6 +1515,14 @@ class AppBackend(QObject):
         return int(self._queue.summary()["active"])
 
     @Property(int, notify=stateChanged)
+    def downloadingCount(self) -> int:
+        return int(self._queue.summary().get("downloading_active", 0))
+
+    @Property(int, notify=stateChanged)
+    def seedingCount(self) -> int:
+        return int(self._queue.summary().get("sharing_active", 0))
+
+    @Property(int, notify=stateChanged)
     def completedCount(self) -> int:
         return int(self._queue.summary()["completed"])
 
@@ -1366,6 +1546,9 @@ class AppBackend(QObject):
             "fileDownloadLimit": model.limit_for("file"),
             "btDownloadLimit": model.limit_for("bt"),
             "btUploadLimit": model.limit_for("bt", "upload"),
+            "btSeedingMode": model.bt_seeding_policy()["mode"],
+            "btSeedingMinutes": model.bt_seeding_policy()["duration_minutes"],
+            "btSeedingSummary": format_seeding_policy(model.bt_seeding_policy()),
             "btRateStatus": self._bt_engine.rateStatus,
             "fileRateStatus": self._file_engine.rateStatus,
             "defaultQuality": _QUALITY_TO_LABEL.get(model.general.quality.value, "原始最高"),
@@ -1450,6 +1633,7 @@ class AppBackend(QObject):
 
     @Slot(dict)
     def _diagnostics_completed(self, result: dict[str, Any]) -> None:
+        self._last_diagnostics = dict(result)
         self._diagnostics_ok = bool(result.get("ok"))
         self._diagnostics_summary = str(result.get("summary") or "环境检测完成")
         proxy_result = result.get("proxy_available")
@@ -2712,6 +2896,12 @@ class AppBackend(QObject):
     def openTaskFolder(self, task_id: str) -> None:
         task = self._queue.get_task(task_id)
         if task:
+            if is_bt_task(task):
+                directory = bt_open_directory(task["raw_options"]["bt"]) or str(
+                    task.get("output_path") or self.btDownloadDirectory
+                )
+                self.openDirectory(directory)
+                return
             final_file = str(
                 task.get("final_filepath") or task.get("final_file_path") or ""
             )
@@ -2971,6 +3161,16 @@ class AppBackend(QObject):
             model.advanced.deno_path = str(changes.get("denoPath") or "deno")
             model.advanced.archive_directory = str(changes.get("archiveDirectory") or self._data_dir / "archives")
             model.advanced.concurrent_downloads = max(1, int(changes.get("maxConcurrent", 1)))
+            if "btSeedingMode" in changes or "btSeedingMinutes" in changes:
+                mode_val = str(changes.get("btSeedingMode", model.bt_seeding_policy()["mode"]))
+                minutes_raw = changes.get("btSeedingMinutes", model.bt_seeding_policy()["duration_minutes"])
+                if mode_val == "timed":
+                    if type(minutes_raw) not in (int, float) or not math.isfinite(minutes_raw) or int(minutes_raw) != minutes_raw:
+                        raise ValueError("做种时长需为整数分钟")
+                    minutes_int = int(minutes_raw)
+                else:
+                    minutes_int = 0
+                model.transfers["bt"]["seeding"] = new_seeding_policy(mode_val, minutes_int)
             if "queuePolicy" in changes:
                 from mediadock.core.queue_policy import validate_policy
                 policy = independent_policy(changes["queuePolicy"])
@@ -3034,10 +3234,11 @@ class AppBackend(QObject):
     def setCurrentDownloadDirectory(self, raw_path: str) -> None:
         current = str(raw_path or "").strip()
         path_changed = current != self._current_download_directory
+        if not path_changed:
+            return
         self._current_download_directory = current
-        disk_changed = self._refresh_current_disk_free()
-        if path_changed or disk_changed:
-            self.stateChanged.emit()
+        self._refresh_current_disk_free()
+        self.stateChanged.emit()
 
     @Slot(str, result=str)
     def chooseDownloadDirectory(self, current: str) -> str:

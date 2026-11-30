@@ -12,7 +12,7 @@ Item {
     property alias sourceText: source.text
     signal submissionStarted(string operationId)
     function submit(start) {
-        if (root.controller.enqueue(directory.text, start, 0, 0))
+        if (root.controller.enqueue(directory.text, start, 0, 0, btExclusiveLayout.checked))
             submissionStarted(root.controller.submission.operation_id)
     }
     Component.onCompleted: directory.text = backend.btDownloadDirectory
@@ -54,7 +54,7 @@ Item {
         }
         ListView {
             id: files; objectName: "btPreviewFiles"
-            Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 56
+            Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 40
             clip: true; reuseItems: true; boundsBehavior: Flickable.StopAtBounds
             model: root.controller.fileModel
             ScrollBar.vertical: ScrollBar {}
@@ -102,7 +102,22 @@ Item {
                 PrimaryButton { objectName: "btStart"; theme: root.theme; compact: true; primary: true; text: "下载"; enabled: root.controller.ready; onClicked: root.submit(true) }
             }
         }
-        Text { objectName: "btSubmissionStatus"; Accessible.role: Accessible.StaticText; Accessible.name: text; text: root.controller.submission.result === "FAIL" || root.controller.submission.phase === "workspace_visible" ? root.controller.message : "仅预览不下载内容；BT 下载期间可能上传，所选完成默认停止分享。"; textFormat: Text.PlainText; color: root.theme.text; font.pixelSize: 11; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; Layout.fillWidth: true }
+        RowLayout {
+            Layout.fillWidth: true; spacing: 8
+            CheckBox {
+                id: btExclusiveLayout; objectName: "btExclusiveLayout"
+                text: "使用独立任务目录 (UUID)"; checked: false
+                font.pixelSize: 11
+            }
+            Text {
+                objectName: "btTargetPreview"; Layout.fillWidth: true
+                readonly property var previewInfo: root.controller.ready ? root.controller.previewTarget(directory.text, btExclusiveLayout.checked) : ({})
+                text: previewInfo.display_path ? ((previewInfo.fallback ? "多根目录自动使用独立目录 → " : "目标位置：") + previewInfo.display_path) : ""
+                color: previewInfo.fallback ? root.theme.warning : root.theme.muted
+                font.pixelSize: 11; elide: Text.ElideMiddle; textFormat: Text.PlainText
+            }
+        }
+        Text { objectName: "btSubmissionStatus"; Accessible.role: Accessible.StaticText; Accessible.name: text; text: root.controller.submission.result === "FAIL" || root.controller.submission.phase === "workspace_visible" ? root.controller.message : "仅预览不下载内容；BT 下载期间可能上传，默认完成后自动做种（可在设置调整）。"; textFormat: Text.PlainText; color: root.theme.text; font.pixelSize: 11; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; Layout.fillWidth: true }
     }
     Dialog {
         id: supplementDialog; title: "本次 Magnet 公共来源"; modal: true; anchors.centerIn: Overlay.overlay

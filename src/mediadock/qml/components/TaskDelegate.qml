@@ -30,15 +30,19 @@ Rectangle {
     property string recoveryText: ""
     property string queueKind: "video"
     property string typeSummary: ""
+    property bool canStartSeeding: false
+    property bool canStopSeeding: false
+    property bool stoppingSeeding: false
+    property string displayLocation: ""
     property bool selected: false
     focus: selected
     property bool listMode: false
     readonly property bool intersectsTaskViewport: !ListView.view || (y + height > ListView.view.contentY && y < ListView.view.contentY + ListView.view.height)
     readonly property bool active: ["downloading", "merging", "checking", "sharing", "analyzing"].indexOf(status) >= 0
     readonly property bool canCancel: ["pending", "analyzing", "waiting_network", "downloading", "checking", "merging", "paused", "sharing"].indexOf(status) >= 0
-    readonly property string displayedPath: finalFilepath || expectedFilename
+    readonly property string displayedPath: displayLocation || finalFilepath || expectedFilename
     readonly property string displayedFilename: (displayedPath || "").replace(/\\/g, "/").split("/").pop()
-    readonly property bool hasReason: errorMessage.length > 0 || recoveryText.length > 0 || (status === "completed" && !fileExists)
+    readonly property bool hasReason: errorMessage.length > 0 || recoveryText.length > 0 || ((status === "completed" || status === "sharing") && !fileExists)
     Accessible.role: Accessible.Grouping
     Accessible.ignored: !visible || !intersectsTaskViewport
     Accessible.name: (mediaTitle || title) + " · " + (statusText || status)
@@ -58,6 +62,8 @@ Rectangle {
     signal settingsRequested(string taskId)
     signal copyUrlRequested(string taskId)
     signal shareRequested(string taskId)
+    signal startSeedingRequested(string taskId)
+    signal stopSeedingRequested(string taskId)
     signal filesRequested(string taskId)
 
     implicitHeight: listMode ? (hasReason ? 82 : 64) : 108
@@ -100,7 +106,7 @@ Rectangle {
                 Text { objectName: "taskStatusBadge"; text: root.statusText || root.status; color: root.status === "failed" ? root.theme.danger : root.status === "completed" ? root.theme.success : root.theme.info; font.pixelSize: 12 }
             }
             ProgressBar {
-                objectName: "taskProgress"; Layout.fillWidth: true; Layout.preferredHeight: 12; padding: 0; from: 0; to: 100; value: Math.max(0, root.progress)
+                objectName: "taskProgress"; Layout.fillWidth: true; Layout.minimumHeight: 12; Layout.preferredHeight: 12; Layout.maximumHeight: 12; padding: 0; from: 0; to: 100; value: Math.max(0, root.progress)
                 indeterminate: root.active && root.progress < 0
                 background: Rectangle { implicitHeight: 12; radius: 6; color: root.theme.surfaceAlt }
                 contentItem: Item {
@@ -119,11 +125,11 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true; visible: !root.listMode || root.hasReason
                 Text {
-                    objectName: "taskFilenameText"; Layout.fillWidth: true; text: root.errorMessage || root.recoveryText || root.displayedFilename; textFormat: Text.PlainText; color: root.errorMessage ? root.theme.danger : root.theme.muted; font.pixelSize: 11; elide: Text.ElideRight
+                    objectName: "taskFilenameText"; Layout.fillWidth: true; text: root.errorMessage || root.recoveryText || (root.queueKind === "bt" && root.displayedPath ? root.displayedPath : root.displayedFilename); textFormat: Text.PlainText; color: root.errorMessage ? root.theme.danger : root.theme.muted; font.pixelSize: 11; elide: Text.ElideRight
                     HoverHandler { id: reasonHover }
                     ToolTip.visible: reasonHover.hovered; ToolTip.text: text
                 }
-                Text { objectName: "taskFileMissingWarning"; visible: root.status === "completed" && !root.fileExists; text: "文件不存在"; color: root.theme.warning; font.pixelSize: 11 }
+                Text { objectName: "taskFileMissingWarning"; visible: (root.status === "completed" || root.status === "sharing") && !root.fileExists; text: "文件不存在"; color: root.theme.warning; font.pixelSize: 11 }
             }
         }
         Flow {
@@ -131,9 +137,20 @@ Rectangle {
             spacing: 6
             PrimaryButton {
                 objectName: "taskPrimaryAction"; theme: root.theme; compact: true; primary: true
-                text: root.active ? "暂停" : root.status === "pending" ? "开始" : root.status === "failed" || root.status === "cancelled" ? "重试" : "恢复"
-                visible: ["completed", "skipped"].indexOf(root.status) < 0
-                onClicked: root.active ? root.pauseRequested(root.taskId) : root.status === "pending" ? root.startRequested(root.taskId) : root.status === "failed" || root.status === "cancelled" ? root.retryRequested(root.taskId) : root.resumeRequested(root.taskId)
+                text: root.queueKind === "bt" && root.stoppingSeeding ? "停止中…"
+                    : root.queueKind === "bt" && root.canStopSeeding ? "停止做种"
+                    : root.queueKind === "bt" && root.canStartSeeding ? "开始做种"
+                    : root.active ? "暂停" : root.status === "pending" ? "开始" : root.status === "failed" || root.status === "cancelled" ? "重试" : "恢复"
+                visible: ["completed", "skipped"].indexOf(root.status) < 0 || root.canStartSeeding || root.canStopSeeding || root.stoppingSeeding
+                enabled: !(root.queueKind === "bt" && root.stoppingSeeding)
+                onClicked: {
+                    if (root.queueKind === "bt" && root.canStopSeeding) root.stopSeedingRequested(root.taskId)
+                    else if (root.queueKind === "bt" && root.canStartSeeding) seedConfirmation.open()
+                    else if (root.active) root.pauseRequested(root.taskId)
+                    else if (root.status === "pending") root.startRequested(root.taskId)
+                    else if (root.status === "failed" || root.status === "cancelled") root.retryRequested(root.taskId)
+                    else root.resumeRequested(root.taskId)
+                }
             }
             PrimaryButton { objectName: "taskFilesButton"; visible: root.queueKind === "bt"; theme: root.theme; compact: true; text: "文件管理"; onClicked: root.filesRequested(root.taskId) }
             PrimaryButton { id: moreButton; objectName: "taskMoreButton"; theme: root.theme; compact: true; implicitHeight: 32; text: "更多 ⋯"; onClicked: more.open()
@@ -187,6 +204,8 @@ Rectangle {
         function current() { return boundTaskId.length > 0 && boundTaskId === root.taskId && (!root.backend || root.backend.queueContainsTask(root.queueKind, boundTaskId)) }
         TaskMenuItem { objectName: "taskSettingsButton"; text: "任务设置"; onTriggered: if (more.current()) root.settingsRequested(more.boundTaskId) }
         TaskMenuItem { objectName: "taskDetailsButton"; text: "详情"; onTriggered: if (more.current()) root.detailsRequested(more.boundTaskId) }
+        TaskMenuItem { objectName: "taskStartSeedingMenuItem"; text: "开始做种"; visible: root.canStartSeeding; enabled: root.canStartSeeding; onTriggered: if (enabled && visible && more.current()) seedConfirmation.open() }
+        TaskMenuItem { objectName: "taskStopSeedingMenuItem"; text: "停止做种"; visible: root.canStopSeeding; enabled: root.canStopSeeding; onTriggered: if (enabled && visible && more.current()) root.stopSeedingRequested(more.boundTaskId) }
         TaskMenuItem { objectName: "taskOpenFolderButton"; text: "打开目录"; onTriggered: if (more.current()) root.openFolderRequested(more.boundTaskId) }
         TaskMenuItem { text: "复制 URL（脱敏）"; onTriggered: if (more.current()) root.copyUrlRequested(more.boundTaskId) }
         TaskMenuItem { objectName: "taskCancelMenuItem"; text: "取消任务"; visible: root.canCancel; enabled: root.canCancel; onTriggered: if (enabled && visible && more.current()) root.cancelRequested(more.boundTaskId) }
@@ -197,6 +216,7 @@ Rectangle {
         TaskMenuItem { objectName: "taskRemoveMenuItem"; text: "删除任务"; enabled: !root.active; onTriggered: if (enabled && more.current()) removeConfirmation.open() }
     }
             }
+            PrimaryButton { objectName: "taskOpenFolderCardButton"; visible: !root.listMode && root.queueKind === "bt" && (root.status === "completed" || root.status === "sharing"); theme: root.theme; compact: true; text: "打开目录"; onClicked: root.openFolderRequested(root.taskId) }
         }
     }
     component TaskMenuItem: MenuItem {
@@ -225,6 +245,20 @@ Rectangle {
         contentItem: Text { text: "确认从队列删除此任务记录？已有下载文件和断点不会在此删除。"; color: root.theme.text; wrapMode: Text.Wrap; textFormat: Text.PlainText; font.pixelSize: 13; verticalAlignment: Text.AlignVCenter }
         onAboutToShow: boundTaskId = root.taskId
         onAccepted: if (boundTaskId && (!root.backend || root.backend.queueContainsTask(root.queueKind, boundTaskId))) root.removeRequested(boundTaskId)
+        onClosed: boundTaskId = ""
+    }
+    Dialog {
+        id: seedConfirmation; objectName: "taskSeedConfirmation"; parent: Overlay.overlay; anchors.centerIn: parent; modal: true; title: "开始做种"
+        property string boundTaskId: ""; width: Math.min(440, parent.width - 32); implicitHeight: 220
+        standardButtons: Dialog.Yes | Dialog.No
+        onOpened: {
+            standardButton(Dialog.Yes).text = "开始做种"
+            standardButton(Dialog.No).text = "取消"
+            standardButton(Dialog.Yes).forceActiveFocus()
+        }
+        contentItem: Text { text: "确认继续分享此任务内容？将仅上传已验证可用的所选数据块并遵循现有网络与限速设置。"; color: root.theme.text; wrapMode: Text.Wrap; textFormat: Text.PlainText; font.pixelSize: 13; verticalAlignment: Text.AlignVCenter }
+        onAboutToShow: boundTaskId = root.taskId
+        onAccepted: if (boundTaskId && (!root.backend || root.backend.queueContainsTask(root.queueKind, boundTaskId))) root.startSeedingRequested(boundTaskId)
         onClosed: boundTaskId = ""
     }
 }

@@ -23,8 +23,8 @@ from mediadock.core.bt_metainfo import validate_nodes, validate_web_seeds, runti
 from mediadock.core.bt_trackers import configuration, edit, initial, native_rows, parse_list, rows, status_rows, preview_diagnostics
 
 from mediadock.core.bt_transfer import (
-    MAX_METADATA, hashes, local_directory, no_reparse, overlaps, priorities,
-    safe_relative, validate_files, verify_root,
+    MAX_METADATA, bt_native_save_path, bt_part_file_dir, hashes, local_directory,
+    no_reparse, overlaps, priorities, safe_relative, validate_files, verify_bt_storage,
 )
 from mediadock.core.bt_network import (
     PROTOCOL, HOST_VERSION, default_profile, validate_profile, validate_sources,
@@ -395,7 +395,7 @@ class Host:
                 if meta["hashes"] != bt["hashes"] or meta["files"] != bt["files"]:
                     raise BtInputError("BT 任务元数据不匹配")
                 priorities(bt["files"], bt["priorities"])
-                verify_root(bt["root"], task, bt["hashes"], bt["files"])
+                verify_bt_storage(bt, task, bt["hashes"], bt["files"])
                 peers = [] if info.priv() else bt.get("peers", [])
                 for peer in peers:
                     if not isinstance(peer, list) or len(peer) != 2 or type(peer[1]) is not int:
@@ -420,8 +420,8 @@ class Host:
                         resume_state = "corrupt_rechecking"
                 # Discard untrusted maps, peers, tracker and path data from resume.
                 params.ti = info
-                params.save_path = bt["root"]
-                params.part_file_dir = ""
+                params.save_path = bt_native_save_path(bt)
+                params.part_file_dir = bt_part_file_dir(bt, task)
                 params.renamed_files = {}
                 params.peers = []
                 params.banned_peers = []
@@ -671,10 +671,20 @@ class Host:
                         entry["phase"] = "file_operation_complete"
                         handle.pause()
                     else:
-                        entry["phase"] = "sharing" if entry["bt"]["share"] else "downloading"
-                        handle.unset_flags(lt.torrent_flags.upload_mode)
-                        for host, port in entry["peers"]:
-                            handle.connect_peer((host, port))
+                        meta = self.metadata(entry)
+                        selected = entry["bt"]["priorities"]
+                        progress = list(handle.file_progress(self.lt.file_progress_flags_t.piece_granularity)) if meta else []
+                        total = sum(f["size"] for f, p in zip(meta["files"], selected) if p) if meta else 0
+                        done = sum(n for n, p in zip(progress, selected) if p)
+                        if entry["bt"]["share"] and (total <= 0 or done != total or not handle.status().is_finished):
+                            entry["error"] = "所选文件内容缺失或校验未通过，无法做种；请检查文件或重新下载"
+                            entry["error_code"] = "bt_seed_verification_failed"
+                            handle.pause()
+                        else:
+                            entry["phase"] = "sharing" if entry["bt"]["share"] else "downloading"
+                            handle.unset_flags(lt.torrent_flags.upload_mode)
+                            for host, port in entry["peers"]:
+                                handle.connect_peer((host, port))
             elif isinstance(alert, lt.torrent_paused_alert):
                 entry["pause_confirmed"] = True
                 if pending and pending["stage"] == "pause":

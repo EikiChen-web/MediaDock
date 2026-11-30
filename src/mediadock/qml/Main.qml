@@ -188,10 +188,14 @@ ApplicationWindow {
                     objectName: "httpProxyStatus"
                     theme: window.appTheme
                     visible: backend.workspace !== "bt"
-                    readonly property bool needsProxy: backend.workspace === "http" ? backend.fileDownloadSettings.proxy_mode === "configured" : backend.settings.defaultRoute === "proxy"
-                    readonly property string routeLabel: backend.workspace === "http" ? "普通默认：" : "视频默认："
-                    text: routeLabel + (needsProxy ? (backend.proxyAvailable ? "代理可用" : "代理不可用") : "Direct")
-                    TapHandler { onTapped: backend.openSettings("network") }
+                    readonly property bool isBtWs: backend.workspace === "bt"
+                    readonly property bool isHttpWs: backend.workspace === "http"
+                    readonly property string btMode: backend.btController.network || "loopback"
+                    readonly property bool needsProxy: isBtWs ? (btMode === "socks5") : (isHttpWs ? backend.fileDownloadSettings.proxy_mode === "configured" : backend.settings.defaultRoute === "proxy")
+                    readonly property string routeLabel: isBtWs ? "BT 模式：" : (isHttpWs ? "普通默认：" : "视频默认：")
+                    readonly property string routeState: isBtWs ? (btMode === "direct" ? "Direct" : btMode === "loopback" ? "本机演示" : (backend.proxyAvailable ? "SOCKS5 可用" : "代理不可用")) : (needsProxy ? (backend.proxyAvailable ? "代理可用" : "代理不可用") : "Direct")
+                    text: routeLabel + routeState
+                    TapHandler { onTapped: backend.openSettings(isBtWs ? "bt" : "network") }
                     statusColor: !needsProxy || backend.proxyAvailable ? theme.success : theme.danger
                 }
                 StatusPill {
@@ -212,8 +216,8 @@ ApplicationWindow {
 
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: backend.diagnosticsOk ? 0 : diagnosticContent.implicitHeight + (backend.workspace === "bt" ? 4 : 22)
-            visible: !backend.diagnosticsOk
+            Layout.preferredHeight: backend.workspaceDiagnosticsOk ? 0 : diagnosticContent.implicitHeight + (backend.workspace === "bt" ? 4 : 22)
+            visible: !backend.workspaceDiagnosticsOk
             color: Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, theme.dark ? 0.08 : 0.12)
             clip: true
             Behavior on Layout.preferredHeight { enabled: backend.workspace !== "bt"; NumberAnimation { duration: 180 } }
@@ -222,7 +226,7 @@ ApplicationWindow {
                 anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                 anchors.leftMargin: 24; anchors.rightMargin: 24
                 Text { text: "环境提示"; color: theme.warning; font.weight: Font.DemiBold; font.pixelSize: 12 }
-                Text { Layout.fillWidth: true; text: backend.diagnosticsSummary || "正在检查 yt-dlp、FFmpeg、ffprobe、Deno、代理和下载目录…"; color: theme.text; font.pixelSize: 12; elide: Text.ElideRight }
+                Text { objectName: "workspaceDiagnosticsBanner"; Layout.fillWidth: true; text: backend.workspaceDiagnosticsSummary || "正在检查当前工作区环境…"; color: theme.text; font.pixelSize: 12; elide: Text.ElideRight }
                 PrimaryButton { theme: window.appTheme; compact: true; implicitHeight: window.compactBtHeight ? 24 : 32; text: "重新检测"; onClicked: backend.runDiagnostics() }
                 PrimaryButton { theme: window.appTheme; compact: true; implicitHeight: window.compactBtHeight ? 24 : 32; text: "查看设置"; onClicked: backend.openSettings("components") }
             }
@@ -473,7 +477,9 @@ ApplicationWindow {
                 Layout.preferredHeight: backend.workspace === "bt" ? 18 : 28
                 spacing: 16
                 Text { text: "等待 " + backend.waitingCount; color: theme.muted; font.pixelSize: 11 }
-                Text { text: "下载中 " + backend.activeCount; color: theme.info; font.pixelSize: 11 }
+                Text { text: "下载中 " + backend.downloadingCount; color: theme.info; font.pixelSize: 11 }
+                Text { visible: backend.workspace === "bt" || backend.seedingCount > 0; text: "做种中 " + backend.seedingCount; color: theme.success; font.pixelSize: 11 }
+                Text { visible: backend.seedingCount > 0; text: "活动 " + backend.activeCount; color: theme.muted; font.pixelSize: 11 }
                 Text { text: "已完成 " + backend.completedCount; color: theme.success; font.pixelSize: 11 }
                 Text { text: "失败 " + backend.failedCount; color: backend.failedCount > 0 ? theme.danger : theme.muted; font.pixelSize: 11 }
                 Text { text: backend.diskFreeText; color: theme.muted; font.pixelSize: 11; elide: Text.ElideRight; Layout.maximumWidth: 170 }

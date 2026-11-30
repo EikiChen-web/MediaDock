@@ -22,8 +22,22 @@ Dialog {
         boundTask = taskId; boundGeneration = generation; optionsRevision = details.options_revision || ""
         choices = (details.priorities || []).slice()
         confirmProfile.checked = false; confirmSharing.checked = false; tabs.currentIndex = 0; trackerPanel.clearSelection()
+        var sp = details.seeding_policy || ({mode: "off", duration_minutes: 0})
+        if (sp.mode === "off") taskSeedingPreset.currentIndex = 0
+        else if (sp.mode === "continuous") taskSeedingPreset.currentIndex = 4
+        else if (sp.duration_minutes === 30) taskSeedingPreset.currentIndex = 1
+        else if (sp.duration_minutes === 60) taskSeedingPreset.currentIndex = 2
+        else if (sp.duration_minutes === 120) taskSeedingPreset.currentIndex = 3
+        else { taskSeedingPreset.currentIndex = 5; taskSeedingMinutesSpin.value = Math.max(1, Number(sp.duration_minutes || 60)) }
         httpConnections.currentIndex = [1, 4, 8].indexOf(details.connections || 4)
         adoptHttpRoute.checked = false
+    }
+    function taskSeedingPolicyValue() {
+        var idx = taskSeedingPreset.currentIndex
+        if (idx === 0) return {schema: 1, mode: "off", duration_minutes: 0}
+        if (idx === 4) return {schema: 1, mode: "continuous", duration_minutes: 0}
+        var mins = idx === 1 ? 30 : idx === 2 ? 60 : idx === 3 ? 120 : taskSeedingMinutesSpin.value
+        return {schema: 1, mode: "timed", duration_minutes: Math.max(1, Number(mins))}
     }
     onOpened: load()
     onSessionChanged: if (visible) load()
@@ -79,9 +93,28 @@ Dialog {
                     PrimaryButton { theme: root.theme; text: "查看全局 BT 设置"; onClicked: root.backend.openSettings("bt") }
                     CheckBox { id: confirmProfile; objectName: "taskProfileConsent"; property string confirmedGeneration: ""; visible: !root.details.profile_matches; text: "确认本任务采用当前全局 profile（可能改变出口）"; onToggled: confirmedGeneration = checked ? (root.details.global_profile || {}).generation || "" : "" }
                     PrimaryButton { objectName: "taskAdoptProfile"; theme: root.theme; text: "采用当前全局 profile"; visible: !root.details.profile_matches; enabled: !!root.details.can_adopt && confirmProfile.checked && confirmProfile.confirmedGeneration === (root.details.global_profile || {}).generation; onClicked: { root.backend.adoptTaskProfile(root.taskId, root.generation, confirmProfile.confirmedGeneration, confirmProfile.checked); confirmProfile.checked = false } }
-                    Text { text: "所选内容完成后默认停止分享；手动分享保持现有的所选内容 / 完整 seed 语义。"; color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    Text { text: "存储方式：" + (root.details.layout_mode_text || "自然目录") + " · " + (root.details.save_location || root.details.directory || ""); textFormat: Text.PlainText; color: root.theme.muted; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+                    Text { text: "完成后自动做种策略："; color: root.theme.text; Layout.fillWidth: true }
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 8
+                        ThemedComboBox {
+                            id: taskSeedingPreset; objectName: "taskSeedingPreset"; theme: root.theme
+                            Layout.fillWidth: true; enabled: root.details.can_save || false
+                            model: ["关闭（完成后停止）", "30 分钟", "1 小时", "2 小时", "持续做种", "自定义时长（分钟）"]
+                        }
+                        SpinBox {
+                            id: taskSeedingMinutesSpin; objectName: "taskSeedingMinutes"
+                            visible: taskSeedingPreset.currentIndex === 5
+                            enabled: root.details.can_save || false
+                            from: 1; to: 10080; value: 60; editable: true
+                        }
+                    }
                     CheckBox { id: confirmSharing; objectName: "taskSharingConsent"; text: "确认继续分享此任务内容"; enabled: root.details.can_share || false }
-                    PrimaryButton { theme: root.theme; text: "继续分享"; enabled: !!root.details.can_share && confirmSharing.checked; onClicked: { root.backend.shareTask(root.taskId, root.generation, confirmSharing.checked); confirmSharing.checked = false } }
+                    RowLayout {
+                        spacing: 8
+                        PrimaryButton { theme: root.theme; text: "继续分享"; enabled: !!root.details.can_share && confirmSharing.checked; onClicked: { root.backend.shareTask(root.taskId, root.generation, confirmSharing.checked); confirmSharing.checked = false } }
+                        PrimaryButton { objectName: "taskStopSeedingButton"; theme: root.theme; text: root.details.stopping_seeding ? "正在停止做种…" : "停止做种"; visible: !!root.details.is_sharing; enabled: !!root.details.can_stop_seeding; onClicked: root.backend.stopTaskSeeding(root.taskId) }
+                    }
                 }
             }
         }
@@ -110,9 +143,9 @@ Dialog {
                     {connections: Number(httpConnections.currentText),
                      adopt_route: adoptHttpRoute.checked, route_revision: adoptHttpRoute.revision})) root.load()
             } }
-            PrimaryButton { objectName: "taskSettingsSave"; theme: root.theme; primary: true; text: "保存任务设置"; visible: !!root.details.is_bt && tabs.currentIndex === 0; enabled: root.details.can_save || false; onClicked: {
+            PrimaryButton { objectName: "taskSettingsSave"; theme: root.theme; primary: true; text: "保存任务设置"; visible: !!root.details.is_bt && (tabs.currentIndex === 0 || tabs.currentIndex === 3); enabled: root.details.can_save || false; onClicked: {
                 if (root.backend.saveTaskSettings(root.boundTask, root.boundGeneration, root.optionsRevision,
-                    {priorities: root.choices})) root.load()
+                    {priorities: root.choices, seeding_policy: root.taskSeedingPolicyValue()})) root.load()
             } }
             PrimaryButton { theme: root.theme; text: "关闭"; onClicked: root.close() }
         }

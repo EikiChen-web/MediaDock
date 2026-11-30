@@ -34,6 +34,8 @@ Dialog {
                 Text { text: "任务网络模式：" + root.backend.displayCode("network", root.details.network || ""); textFormat: Text.PlainText; color: root.theme.muted; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
                 Text { objectName: "btDhtExplanation"; text: (root.details.dht_text || "DHT状态无记录") + " · " + (root.details.private ? "PEX已禁用（私有种子限制）" : (root.details.profile || {}).pex ? "PEX已启用" : "PEX已禁用"); color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 Text { text: "Tracker 配置版本 / 引擎确认：" + (root.details.tracker_revision || 0) + " / " + (root.details.tracker_applied === null ? "待确认" : root.details.tracker_applied === undefined ? "未知" : root.details.tracker_applied); color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { objectName: "btLayoutDetails"; text: "目录模式：" + (root.details.layout_mode_text || "自然目录") + " · 保存位置：" + (root.details.save_location || "未记录"); textFormat: Text.PlainText; color: root.theme.text; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+                Text { objectName: "btSeedingDetails"; text: "做种策略：" + (root.details.seeding_policy_text || "—") + " · 累计上传：" + (root.details.uploaded_text || "0 B") + " · 上传速率：" + (root.details.upload_rate_text || "0 B/s") + " · 已做种：" + (root.details.seeding_elapsed_text || "0:00") + " · 剩余：" + (root.details.seeding_remaining_text || "—"); color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 Text { visible: root.details.private || false; text: "私有种子：仅授权 Tracker；其他节点发现和手动节点已禁用。"; color: root.theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 Text { text: root.details.error || ""; visible: text.length > 0; textFormat: Text.PlainText; color: root.theme.warning; wrapMode: Text.Wrap; Layout.fillWidth: true }
             }
@@ -46,6 +48,7 @@ Dialog {
         }
         RowLayout {
             PrimaryButton { theme: root.theme; text: "复制脱敏诊断"; onClicked: root.backend.copyBtDiagnostics() }
+            PrimaryButton { objectName: "btDetailsOpenFolder"; visible: !!(root.details.task_id); theme: root.theme; text: "打开目录"; onClicked: root.backend.openTaskFolder(root.details.task_id) }
             Item { Layout.fillWidth: true }
             PrimaryButton { theme: root.theme; text: "关闭"; onClicked: root.close() }
         }

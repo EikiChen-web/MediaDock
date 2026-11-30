@@ -191,7 +191,17 @@ class SystemDiagnostics(QObject):
         if tools["aria2"]["available"] and tools["aria2"]["version"] != "aria2 version 1.37.0":
             tools["aria2"].update(available=False, hint="需要 aria2 1.37.0")
         proxy_ok = cls._proxy_available(settings.get("proxyUrl", "http://127.0.0.1:7897"))
-        writable, disk_free = cls._directory_status(settings.get("downloadDirectory", r"G:\YouTube"))
+        default_dir = settings.get("downloadDirectory", r"G:\YouTube")
+        writable, disk_free = cls._directory_status(default_dir)
+        directories: dict[str, dict[str, Any]] = {}
+        for workspace, keys in (
+            ("video", ("videoDownloadDirectory", "videoDirectory")),
+            ("http", ("fileDownloadDirectory", "fileDirectory")),
+            ("bt", ("btDownloadDirectory", "btDirectory")),
+        ):
+            target = next((str(settings[k]) for k in keys if settings.get(k)), str(default_dir))
+            ws_writable, ws_free = cls._directory_status(target)
+            directories[workspace] = {"path": target, "writable": ws_writable, "disk_free": ws_free}
         missing = [name for name, probe in tools.items() if name != "aria2" and not probe["available"]]
         problems: list[str] = []
         if missing:
@@ -209,6 +219,7 @@ class SystemDiagnostics(QObject):
             "proxy_available": proxy_ok,
             "download_writable": writable,
             "disk_free": disk_free,
+            "directories": directories,
         }
 
 

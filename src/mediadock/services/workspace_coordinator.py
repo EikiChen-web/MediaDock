@@ -3,6 +3,8 @@ from copy import deepcopy
 import time
 from uuid import uuid4
 
+from mediadock.core.bt_transfer import assert_bt_targets_available, is_bt_task
+from mediadock.core.file_transfer import assert_target_available
 from mediadock.core.queue_identity import task_identity
 from mediadock.core.queue_policy import RECOMMENDED, validate_policy
 from .task_queue import TaskQueue, ACTIVE_STATUSES
@@ -63,7 +65,7 @@ class BtQueue(WorkspaceQueue):
 class DownloadCoordinator:
     _TASK_METHODS = frozenset({
         "start", "pause", "pause_task", "resume", "resume_task", "cancel", "cancel_task",
-        "retry", "retry_task", "update_bt", "observe_bt", "share_bt", "update_metadata",
+        "retry", "retry_task", "update_bt", "observe_bt", "share_bt", "stop_seeding", "update_metadata",
         "update_file_transfer", "update_progress", "mark_merging", "complete", "skip", "fail",
         "process_stopped", "hold_file_stop", "hold_bt_stop", "finish_file_removal", "remove",
         "prepare_bt_files", "admit_bt_files", "finish_bt_files",
@@ -132,6 +134,10 @@ class DownloadCoordinator:
             task = TaskQueue._prepare_task(task)
         if task.get("id") and self.get_task(task["id"]) is not None:
             raise ValueError("task already exists")
+        existing = self.tasks
+        assert_target_available(task, existing)
+        if is_bt_task(task):
+            assert_bt_targets_available(task, existing)
         return self.queue_for(task_identity(task)[1]).enqueue(task, start=start)
 
     add_task = enqueue
@@ -169,6 +175,9 @@ class DownloadCoordinator:
     def statistics(self):
         return {kind: {**queue.summary(), "total": queue.task_count, "active": len(queue.running_ids), "cap": queue.max_concurrent}
                 for kind, queue in self.queues.items()}
+
+    def has_waiting_bt_download(self, exclude_task_id=""):
+        return self.queues["bt"].has_waiting_bt_download(exclude_task_id=exclude_task_id)
 
     def summary(self):
         result = {}

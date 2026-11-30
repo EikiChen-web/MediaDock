@@ -69,7 +69,30 @@ ApplicationWindow {
         genericCookie.currentIndex = Math.max(0, genericCookie.values.indexOf(s.genericCookie || "none"))
         cookieFile.text = s.cookieFile || ""; toolsPage.load()
         archivePath.text = s.archiveDirectory || ""; fragmentConcurrency.value = s.fragmentConcurrent || 1; customArgs.text = s.customArgs || ""
+        var seedMode = s.btSeedingMode || "timed"
+        var seedMinutes = s.btSeedingMinutes === undefined ? 60 : Number(s.btSeedingMinutes)
+        if (seedMode === "off") btSeedingPreset.currentIndex = 0
+        else if (seedMode === "continuous") btSeedingPreset.currentIndex = 4
+        else if (seedMinutes === 30) btSeedingPreset.currentIndex = 1
+        else if (seedMinutes === 60) btSeedingPreset.currentIndex = 2
+        else if (seedMinutes === 120) btSeedingPreset.currentIndex = 3
+        else { btSeedingPreset.currentIndex = 5; btSeedingMinutesSpin.value = Math.max(1, seedMinutes || 60) }
         queuePane.load(); btPolicy.load(); btPane.load(); globalTrackers.load()
+        backend.refreshCacheStats()
+    }
+    function btSeedingModeValue() {
+        var idx = btSeedingPreset.currentIndex
+        if (idx === 0) return "off"
+        if (idx === 4) return "continuous"
+        return "timed"
+    }
+    function btSeedingMinutesValue() {
+        var idx = btSeedingPreset.currentIndex
+        if (idx === 0 || idx === 4) return 0
+        if (idx === 1) return 30
+        if (idx === 2) return 60
+        if (idx === 3) return 120
+        return btSeedingMinutesSpin.value
     }
     onClosing: { backend.saveSettingsGeometry(x, y, width, height); backend.btImports.cancelSources() }
     background: Rectangle { color: root.theme.surface; radius: root.theme.radiusLarge; border.width: 1; border.color: root.theme.border }
@@ -119,6 +142,34 @@ ApplicationWindow {
                         CheckBox { id: notificationCheck; text: "显示系统通知" }
                         CheckBox { id: awakeCheck; text: "下载时保持屏幕唤醒" }
                         CheckBox { id: restoreCheck; objectName: "settingsRestoreTasks"; text: "启动时恢复正常退出中断的任务" }
+                        Rectangle { Layout.fillWidth: true; height: 1; color: root.theme.border }
+                        ColumnLayout {
+                            objectName: "cacheManagementPane"
+                            Layout.fillWidth: true; spacing: 8
+                            Text { text: "缓存管理"; color: root.theme.text; font.pixelSize: 15 }
+                            Text {
+                                objectName: "cacheSizeSummary"
+                                text: "可清理图片缓存：" + (root.backend.cacheStats.formatted_total || "0 B")
+                                    + "（缩略图 " + (root.backend.cacheStats.file_count || 0) + " 项 · Qt 网络缓存 "
+                                    + (root.backend.cacheStats.network_count || 0) + " 项）"
+                                color: root.theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true
+                            }
+                            Text {
+                                text: "仅清理 ThumbnailCache 缩略图与 Qt 网络图片缓存；绝不删除数据库、设置、元数据、断点或下载文件。"
+                                color: root.theme.muted; font.pixelSize: 11; wrapMode: Text.Wrap; Layout.fillWidth: true
+                            }
+                            RowLayout {
+                                spacing: 10
+                                PrimaryButton { objectName: "cacheRefreshButton"; theme: root.theme; compact: true; text: "刷新"; enabled: !(root.backend.cacheStats.busy); onClicked: root.backend.refreshCacheStats() }
+                                PrimaryButton { objectName: "cacheClearButton"; theme: root.theme; compact: true; text: "清理缓存"; enabled: !(root.backend.cacheStats.busy); onClicked: cacheClearConfirm.open() }
+                            }
+                            Text {
+                                objectName: "cacheClearResult"
+                                visible: (root.backend.cacheLastResult.summary || "").length > 0
+                                text: root.backend.cacheLastResult.summary || ""
+                                color: root.theme.text; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true
+                            }
+                        }
                         ConcurrencySettingsPane { id: queuePane; theme: root.theme; backend: root.backend; Layout.fillWidth: true }
                     }
                 }
@@ -164,6 +215,29 @@ ApplicationWindow {
                         BtSettingsPane { id: btPane; theme: root.theme; controller: root.backend.btController; Layout.fillWidth: true }
                         Rectangle { Layout.fillWidth: true; height: 1; color: root.theme.border }
                         TrackerSourcesPane { id: globalTrackers; theme: root.theme; backend: root.backend; Layout.fillWidth: true }
+                        Rectangle { Layout.fillWidth: true; height: 1; color: root.theme.border }
+                        ColumnLayout {
+                            objectName: "btSeedingPane"
+                            Layout.fillWidth: true; spacing: 8
+                            Text { text: "下载完成后做种（仅作用于新 BT 任务）"; color: root.theme.text; font.pixelSize: 15 }
+                            Text {
+                                text: "默认推荐下载完成后定时做种 1 小时；已有旧任务与旧设置不追溯自动开启上传，仍可手动开始/停止做种。"
+                                color: root.theme.muted; font.pixelSize: 11; wrapMode: Text.Wrap; Layout.fillWidth: true
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 10
+                                ThemedComboBox {
+                                    id: btSeedingPreset; objectName: "settingsBtSeedingPreset"; theme: root.theme
+                                    Layout.fillWidth: true
+                                    model: ["关闭（完成后停止）", "30 分钟", "1 小时（默认）", "2 小时", "持续做种", "自定义时长（分钟）"]
+                                }
+                                SpinBox {
+                                    id: btSeedingMinutesSpin; objectName: "settingsBtSeedingMinutes"
+                                    visible: btSeedingPreset.currentIndex === 5
+                                    from: 1; to: 10080; value: 60; editable: true
+                                }
+                            }
+                        }
                         BtQueuePolicyPane { id: btPolicy; theme: root.theme; backend: root.backend; Layout.fillWidth: true }
                     }
                 }
@@ -218,8 +292,27 @@ ApplicationWindow {
                     youtubeCookie: ytCookie.values[ytCookie.currentIndex], bilibiliCookie: biliCookie.values[biliCookie.currentIndex], genericCookie: genericCookie.values[genericCookie.currentIndex],
                     cookieFile: cookieFile.text, ytDlpPath: toolsPage.pathDraft.ytDlpPath, ffmpegPath: toolsPage.pathDraft.ffmpegPath, denoPath: toolsPage.pathDraft.denoPath,
                     archiveDirectory: archivePath.text, fileDefaultConnections: Number(fileConnections.currentText), queuePolicy: queuePane.policy(btPolicy.policy()),
+                    btSeedingMode: root.btSeedingModeValue(), btSeedingMinutes: root.btSeedingMinutesValue(),
                     fragmentConcurrent: fragmentConcurrency.value, customArgs: customArgs.text, globalTrackers: globalTrackers.draft()})) root.close()
             }
         }
+    }
+    Dialog {
+        id: cacheClearConfirm; objectName: "cacheClearConfirmDialog"
+        parent: Overlay.overlay; anchors.centerIn: parent; modal: true
+        title: "清理缩略图与网络图片缓存"
+        width: Math.min(460, parent ? parent.width - 32 : 460); implicitHeight: 220
+        standardButtons: Dialog.Yes | Dialog.No
+        onOpened: {
+            standardButton(Dialog.Yes).text = "确认清理"
+            standardButton(Dialog.No).text = "取消"
+            standardButton(Dialog.No).forceActiveFocus()
+        }
+        contentItem: Text {
+            text: "仅清理可再生成的 ThumbnailCache 缩略图图片与 Qt 网络图片缓存，不会删除 mediadock.db、设置、种子元数据、断点或已下载文件。确认继续？"
+            color: root.theme.text; wrapMode: Text.Wrap; textFormat: Text.PlainText; font.pixelSize: 13
+            verticalAlignment: Text.AlignVCenter
+        }
+        onAccepted: root.backend.clearThumbnailCache()
     }
 }

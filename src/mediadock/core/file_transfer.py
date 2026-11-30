@@ -127,6 +127,8 @@ def assert_target_available(task: dict, others: list[dict]) -> None:
     identity = target_identity(target)
     if Path(target).exists():
         raise ValueError("目标冲突：文件已存在，请选择新文件名；不会覆盖或接管")
+    from mediadock.core.bt_transfer import bt_layout_schema, bt_owned_target_keys, normalize_windows_path_key, _paths_overlap
+    bt_key = normalize_windows_path_key(target)
     for other in others:
         if other.get("id") == task.get("id"):
             continue
@@ -134,3 +136,7 @@ def assert_target_available(task: dict, others: list[dict]) -> None:
             candidate = other["raw_options"][NAMESPACE]["target"]
             if target_identity(candidate) == identity:
                 raise ValueError("目标冲突：另一个未完成任务已占用此路径")
+        other_bt = (other.get("raw_options") or {}).get("bt")
+        if isinstance(other_bt, dict) and bt_layout_schema(other_bt) == 2:
+            if any(_paths_overlap(bt_key, owned) for owned in bt_owned_target_keys(other_bt)):
+                raise ValueError("目标冲突：已有 BT 任务占用此路径")

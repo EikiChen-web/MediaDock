@@ -20,7 +20,9 @@ INVENTORY_SHA = '92189054a7bd1e341898980bc28d72d6df84846ed1bf89475925f5506ab2f74
 def manifest():
     data = INVENTORY.read_bytes()
     assert hashlib.sha256(data).hexdigest() == INVENTORY_SHA
-    return json.loads(data)
+    value = json.loads(data)
+    value['protocol'] = 4
+    return value
 
 
 def component(root):
@@ -59,7 +61,7 @@ def test_schema2_real_fixed_host_read_only():
 @pytest.mark.parametrize('damage', [
     'missing', 'extra', 'hash', 'size', 'size_bool', 'duplicate', 'notice',
     'relative_escape', 'absolute', 'backslash', 'record_type', 'record_extra',
-    'protocol', 'protocol_type', 'version', 'libtorrent', 'python',
+    'protocol', 'r17_protocol3', 'protocol_type', 'version', 'libtorrent', 'python',
     'unknown_schema', 'schema_bool', 'schema_float', 'layout', 'layout_missing',
     'commit', 'snapshot', 'component', 'root_type', 'files_type', 'unknown_field',
     'duplicate_json_key', 'hash_type', 'manifest_oversize',
@@ -80,7 +82,8 @@ def test_schema2_rejects_untrusted_inventory(tmp_path, damage):
     elif damage == 'record_type': v['files'][0] = []
     elif damage == 'record_extra': v['files'][0]['unchecked'] = True
     elif damage == 'protocol': v['protocol'] = 2
-    elif damage == 'protocol_type': v['protocol'] = 3.0
+    elif damage == 'r17_protocol3': v['protocol'] = 3
+    elif damage == 'protocol_type': v['protocol'] = 4.0
     elif damage == 'version': v['host_version'] = '0.3.0-beta3'
     elif damage == 'libtorrent': v['libtorrent'] = '2.0.0'
     elif damage == 'python': v['python'] = '3.11.0'

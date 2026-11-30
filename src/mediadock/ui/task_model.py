@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 from mediadock.core.file_transfer import NAMESPACE, is_file_task
-from mediadock.core.bt_transfer import is_bt_task
+from mediadock.core.bt_seeding import format_seeding_duration
+from mediadock.core.bt_transfer import bt_display_path, is_bt_task
 from mediadock.core.queue_identity import task_identity
 from mediadock.core.recovery_intent import USER_START_HOLD
 from urllib.parse import urlsplit
@@ -122,6 +123,10 @@ class TaskListModel(QAbstractListModel):
     StatusTextRole = Qt.UserRole + 21
     QueueKindRole = Qt.UserRole + 22
     TypeSummaryRole = Qt.UserRole + 23
+    CanStartSeedingRole = Qt.UserRole + 24
+    CanStopSeedingRole = Qt.UserRole + 25
+    StoppingSeedingRole = Qt.UserRole + 26
+    DisplayLocationRole = Qt.UserRole + 27
 
     _ROLE_NAMES = {
         TaskIdRole: b"taskId",
@@ -147,6 +152,10 @@ class TaskListModel(QAbstractListModel):
         StatusTextRole: b"statusText",
         QueueKindRole: b"queueKind",
         TypeSummaryRole: b"typeSummary",
+        CanStartSeedingRole: b"canStartSeeding",
+        CanStopSeedingRole: b"canStopSeeding",
+        StoppingSeedingRole: b"stoppingSeeding",
+        DisplayLocationRole: b"displayLocation",
     }
 
     def __init__(self, tasks: list[Mapping[str, Any]] | None = None, parent=None) -> None:
@@ -179,7 +188,35 @@ class TaskListModel(QAbstractListModel):
                 return f"{host} · {transfer.get('connections', 1)} connections"
             if is_bt_task(task):
                 bt = options["bt"]
-                if task.get('status') not in {'analyzing', 'checking', 'downloading', 'sharing'}:
+                status = str(task.get("status") or "")
+                if status == "sharing":
+                    if bt.get("stopping_seeding"):
+                        return "正在停止做种并保存断点…"
+                    seed_kind = "完整做种" if bt.get("full_seed") else "部分内容做种"
+                    rate = int(bt.get("upload_rate") or 0)
+                    uploaded = int(bt.get("uploaded") or 0)
+                    elapsed = format_seeding_duration(bt.get("seeding_elapsed", 0))
+                    remaining_val = bt.get("seeding_remaining")
+                    time_text = (
+                        f"已做种 {elapsed} · 剩余 {format_seeding_duration(remaining_val)}"
+                        if remaining_val is not None
+                        else f"已做种 {elapsed} · 持续"
+                    )
+                    rate_text = f"↑ {format_bytes(rate)}/s" if rate > 0 else "等待下载方"
+                    peers = int(bt.get("connected_peers") or 0)
+                    seeds = int(bt.get("connected_seeds") or 0)
+                    return f"{seed_kind} · 已连接 {peers}（做种方 {seeds}） · {rate_text} · 已上传 {format_bytes(uploaded)} · {time_text}"
+                if status == "completed":
+                    prefix = "已完成" if bt.get("full_seed") else "所选内容已完成"
+                    uploaded = int(bt.get("uploaded") or 0)
+                    parts = [prefix]
+                    if uploaded > 0:
+                        parts.append(f"已上传 {format_bytes(uploaded)}")
+                    location = bt_display_path(bt)
+                    if location:
+                        parts.append(location)
+                    return " · ".join(parts)
+                if status not in {"analyzing", "checking", "downloading", "sharing"}:
                     return _status_text(task)
                 return (f"已连接 {bt.get('connected_peers', 0)}（做种方 {bt.get('connected_seeds', 0)}） · "
                         f"↑ {format_bytes(bt.get('upload_rate', 0))}/s")
@@ -253,20 +290,50 @@ class TaskListModel(QAbstractListModel):
             return str(task.get("author") or "")
         if role == self.FileExistsRole:
             return bool(task.get("file_exists", True))
+        if role == self.CanStartSeedingRole:
+            if not is_bt_task(task):
+                return False
+            bt = (task.get("raw_options") or {}).get("bt", {})
+            return (
+                str(task.get("status")) == "completed"
+                and bool(bt.get("selected_complete"))
+                and not bool(bt.get("stopping_seeding"))
+            )
+        if role == self.CanStopSeedingRole:
+            if not is_bt_task(task):
+                return False
+            bt = (task.get("raw_options") or {}).get("bt", {})
+            return str(task.get("status")) == "sharing" and not bool(bt.get("stopping_seeding"))
+        if role == self.StoppingSeedingRole:
+            if not is_bt_task(task):
+                return False
+            return bool((task.get("raw_options") or {}).get("bt", {}).get("stopping_seeding"))
+        if role == self.DisplayLocationRole:
+            if is_bt_task(task):
+                return bt_display_path((task.get("raw_options") or {}).get("bt", {}))
+            if is_file_task(task):
+                return str((task.get("raw_options") or {}).get(NAMESPACE, {}).get("target") or task.get("output_path") or "")
+            return str(task.get("final_filepath") or task.get("final_file_path") or task.get("output_path") or "")
         if role == self.RecoveryTextRole:
             if is_bt_task(task):
                 bt = task["raw_options"]["bt"]
-                phase = _status_text(task)
                 seeds = bt.get('connected_seeds', 0)
                 leechers = max(0, bt.get('connected_peers', 0) - seeds)
                 if task.get('status') in {'checking', 'downloading'} and bt.get('restoring'):
                     return '正在恢复；校验后更新进度'
                 if task.get('status') == 'sharing':
+                    if bt.get('stopping_seeding'):
+                        return '正在停止做种并确认保存断点，请稍候…'
                     waiting = '等待下载方 · ' if not bt.get('upload_rate', 0) and not leechers else ''
                     return f"{waiting}已连接下载方 {leechers} · 已连接做种方 {seeds}"
-                if task.get('status') == 'downloading' and bt.get('phase') == 'waiting_peers':
+                if task.get('status') in {'downloading', 'checking'} and bt.get('phase') == 'waiting_peers':
                     if bt.get('tracker_error'):
-                        return 'Tracker 返回错误；可在任务设置 → Tracker 查看。尚未连接不代表没有分享方。'
+                        rows = [r for r in (bt.get('tracker_status') or []) if isinstance(r, Mapping)]
+                        contacted = [r for r in rows if r.get('status') in {'ok', 'error'}]
+                        ok_count = sum(1 for r in contacted if r.get('status') == 'ok')
+                        if len(contacted) >= 2 and ok_count >= 1:
+                            return '部分 Tracker 返回错误，仍在尝试寻找节点；可在任务设置 → Tracker 查看详情。'
+                        return 'Tracker 返回错误，仍在尝试寻找节点；可在任务设置 → Tracker 查看详情。'
                     return '等待可连接节点；可在任务设置 → Tracker / BT 检查来源，不能据此判断无人分享。'
                 return ''
             if is_file_task(task) and task.get("status") == "downloading":

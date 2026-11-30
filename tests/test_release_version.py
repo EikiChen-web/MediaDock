@@ -14,7 +14,7 @@ def test_release_version_sources_are_consistent():
     assert project["project"]["version"] == __version__ == PACKAGE_VERSION == "0.3.0b2"
     assert APP_VERSION == HOST_VERSION == "0.3.0-beta2"
     assert RELEASE_LABEL == "v0.3.0-beta2"
-    assert WINDOWS_VERSION == "0.3.0.0" and PROTOCOL == 3
+    assert WINDOWS_VERSION == "0.3.0.0" and PROTOCOL == 4
 
 
 def test_inventory_compatibility_does_not_require_marketing_version_equality(tmp_path):

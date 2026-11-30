@@ -271,6 +271,19 @@ class AppSettings:
     def limit_for(self, kind: str, direction: str = "download") -> int:
         return rate_limit(self.transfers.get(kind, {}).get(direction + "_limit", 0))
 
+    def bt_seeding_policy(self) -> dict[str, Any]:
+        """Return the validated global default seeding policy for new BT tasks."""
+        from copy import deepcopy
+        from ..core.bt_errors import BtInputError
+        from ..core.bt_seeding import DEFAULT_SEEDING_POLICY, validate_seeding_policy
+        raw = self.transfers.get("bt", {}).get("seeding")
+        if not isinstance(raw, Mapping):
+            return deepcopy(DEFAULT_SEEDING_POLICY)
+        try:
+            return validate_seeding_policy(dict(raw))
+        except (TypeError, BtInputError):
+            return deepcopy(DEFAULT_SEEDING_POLICY)
+
     def to_dict(self) -> dict[str, Any]:
         return _enum_value(asdict(self))
 
@@ -324,6 +337,17 @@ def migrate_transfers(data: Mapping[str, Any], shared: str) -> dict[str, Any]:
         current["directory"] = str(current.get("directory") or specific or shared)
         for direction in (("download", "upload") if kind == "bt" else ("download",)):
             current[direction + "_limit"] = rate_limit(current.get(direction + "_limit", legacy.get(direction + "_limit", 0)))
+        if kind == "bt":
+            from ..core.bt_errors import BtInputError
+            from ..core.bt_seeding import DEFAULT_SEEDING_POLICY, validate_seeding_policy
+            seeding = current.get("seeding")
+            if isinstance(seeding, Mapping):
+                try:
+                    current["seeding"] = validate_seeding_policy(dict(seeding))
+                except BtInputError:
+                    current["seeding"] = deepcopy(DEFAULT_SEEDING_POLICY)
+            else:
+                current["seeding"] = deepcopy(DEFAULT_SEEDING_POLICY)
         result[kind] = current
     return result
 

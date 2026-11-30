@@ -32,6 +32,10 @@ ListView {
         fileExists: model.fileExists; currentItem: model.currentItem; totalItems: model.totalItems
         errorMessage: model.errorMessage; recoveryText: model.recoveryText
         queueKind: model.queueKind; typeSummary: model.typeSummary
+        canStartSeeding: model.canStartSeeding || false
+        canStopSeeding: model.canStopSeeding || false
+        stoppingSeeding: model.stoppingSeeding || false
+        displayLocation: model.displayLocation || ""
         selected: root.selectedTaskId === taskId
         onSelectedRequested: function(id) { root.selectedTaskId = id; root.backend.selectWorkspaceTask(root.workspaceKind, id) }
         onPauseRequested: function(id) { root.backend.pauseTask(id) }
@@ -47,6 +51,8 @@ ListView {
         onSettingsRequested: function(id) { root.backend.openTaskSettings(id) }
         onCopyUrlRequested: function(id) { root.backend.copyTaskUrl(id) }
         onShareRequested: function(id) { root.backend.btController.share(id) }
+        onStartSeedingRequested: function(id) { root.backend.startTaskSeeding(id) }
+        onStopSeedingRequested: function(id) { root.backend.stopTaskSeeding(id) }
         onFilesRequested: function(id) { root.backend.btController.openFiles(id) }
     }
     footer: Item { width: root.width; height: 6 }
