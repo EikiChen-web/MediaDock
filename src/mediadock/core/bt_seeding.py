@@ -75,3 +75,45 @@ def format_seeding_duration(seconds):
     if hours:
         return f"{hours:d}:{minutes:02d}:{secs:02d}"
     return f"{minutes:02d}:{secs:02d}"
+
+
+def verified_selected_bytes(bt):
+    """Return verified selected non-pad content size in bytes, or 0 if unavailable."""
+    if not isinstance(bt, dict):
+        return 0
+    files = bt.get("files") or []
+    prios = bt.get("priorities") or []
+    total = 0
+    for entry, prio in zip(files, prios):
+        if not prio or entry.get("pad"):
+            continue
+        size = entry.get("size")
+        if type(size) is int and size > 0:
+            total += size
+    if bt.get("selected_complete") and total > 0:
+        return total
+    progress = bt.get("file_progress") or []
+    if bt.get("file_verified") and progress:
+        verified = 0
+        for entry, prio, done in zip(files, prios, progress):
+            if not prio or entry.get("pad"):
+                continue
+            if type(done) is int and done > 0:
+                verified += done
+        if verified > 0:
+            return verified
+    return 0
+
+
+def format_share_ratio(uploaded_bytes, verified_bytes):
+    """Format share ratio (uploaded payload / verified selected content) or '不可用'."""
+    if (
+        isinstance(uploaded_bytes, bool)
+        or isinstance(verified_bytes, bool)
+        or not isinstance(uploaded_bytes, (int, float))
+        or not isinstance(verified_bytes, (int, float))
+    ):
+        return "不可用"
+    if uploaded_bytes < 0 or verified_bytes <= 0:
+        return "不可用"
+    return f"{float(uploaded_bytes) / float(verified_bytes):.2f}"

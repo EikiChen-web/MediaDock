@@ -383,8 +383,14 @@ class TaskQueue:
                     bt["share"] = False
                     bt["manual_share"] = False
                     bt["stopping_seeding"] = False
+                    bt["stop_seeding_reason"] = ""
                     bt["seeding_elapsed"] = 0
                     bt["seeding_remaining"] = None
+                    bt["upload_rate"] = 0
+                    bt["connected_peers"] = 0
+                    bt["connected_seeds"] = 0
+                    if original_status == "completed" or bt.get("selected_complete"):
+                        bt["download_completed_notified"] = True
                     task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
                     if original_status not in {"completed", "cancelled", "failed"}:
                         task["status"] = "paused"
@@ -599,7 +605,7 @@ class TaskQueue:
             successfully_started.extend(self.pump(only_task_id=only_task_id))
         if yield_auto_seeding_id is not None:
             try:
-                self.stop_seeding(yield_auto_seeding_id)
+                self.stop_seeding(yield_auto_seeding_id, reason="yielded")
             except Exception:
                 pass
         return successfully_started
@@ -1061,8 +1067,10 @@ class TaskQueue:
             bt["share"] = True
             bt["manual_share"] = True
             bt["stopping_seeding"] = False
+            bt["stop_seeding_reason"] = ""
             bt["seeding_elapsed"] = 0
             bt["seeding_remaining"] = None
+            bt["download_completed_notified"] = True
             task["raw_options"].pop(STARTUP_HOLD, None)
             task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
             task["error_code"] = ""
@@ -1073,7 +1081,7 @@ class TaskQueue:
         self.pump()
         return self.get_task(task_id) or snapshot
 
-    def stop_seeding(self, task_id: str) -> dict[str, Any]:
+    def stop_seeding(self, task_id: str, *, reason: str = "manual_stop") -> dict[str, Any]:
         """Request an orderly stop for a seeding BT task, keeping sharing status until stopped."""
         task_id = str(task_id)
         stop_active = False
@@ -1087,6 +1095,7 @@ class TaskQueue:
                 if bt.get("stopping_seeding"):
                     return deepcopy(task)
                 bt["stopping_seeding"] = True
+                bt["stop_seeding_reason"] = str(reason or "manual_stop")
                 task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
                 task["updated_at"] = _now()
                 self._persist(task)
@@ -1096,7 +1105,12 @@ class TaskQueue:
                 bt["share"] = False
                 bt["manual_share"] = False
                 bt["stopping_seeding"] = False
-                bt["phase"] = "completed"
+                bt["stop_seeding_reason"] = ""
+                bt["last_seeding_end_reason"] = "cancelled_pending"
+                bt["upload_rate"] = 0
+                bt["connected_peers"] = 0
+                bt["connected_seeds"] = 0
+                bt["phase"] = "selected_complete"
                 task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
                 task["wait_reason"] = ""
                 snapshot = self._set_status(task, "completed")
@@ -1107,9 +1121,13 @@ class TaskQueue:
             self._emit("bt_state", snapshot)
             self._stop_process(task_id)
             if not self._process_is_running(task_id):
-                self.complete(task_id, final_filepath=bt_display_path(snapshot["raw_options"]["bt"]))
+                self.finish_bt_seeding(
+                    task_id,
+                    reason=str(reason or "manual_stop"),
+                    final_filepath=bt_display_path(snapshot["raw_options"]["bt"]),
+                )
             return self.get_task(task_id) or snapshot
-        self._emit("completed", snapshot)
+        self._emit("seeding_ended", snapshot)
         if cancelled_pending:
             self.pump()
         return self.get_task(task_id) or snapshot
@@ -1320,6 +1338,85 @@ class TaskQueue:
         return snapshot
 
     complete_task = complete
+
+    def mark_bt_download_completed(
+        self,
+        task_id: str,
+        *,
+        final_filepath: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Record verified BT download completion once while task enters auto-seeding."""
+        task_id = str(task_id)
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None or not is_bt_task(task):
+                return None
+            bt = task["raw_options"]["bt"]
+            if bt.get("download_completed_notified"):
+                return None
+            bt["selected_complete"] = True
+            bt["download_completed_notified"] = True
+            task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
+            if final_filepath:
+                task["final_filepath"] = str(final_filepath)
+                task["final_file_path"] = str(final_filepath)
+            task["progress"] = 100.0
+            task["progress_indeterminate"] = False
+            task["eta"] = 0
+            task["updated_at"] = _now()
+            self._persist(task)
+            snapshot = deepcopy(task)
+            if self.database is not None:
+                history_snap = deepcopy(snapshot)
+                history_snap["status"] = "completed"
+                self.database.add_history(history_snap)
+        self._emit("download_completed", snapshot)
+        return snapshot
+
+    def finish_bt_seeding(
+        self,
+        task_id: str,
+        *,
+        reason: str = "manual_stop",
+        final_filepath: str | None = None,
+        schedule: bool = True,
+    ) -> dict[str, Any]:
+        """Return a stopped BT seeding task to completed without re-firing download completion."""
+        task_id = str(task_id)
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise KeyError(task_id)
+            if is_bt_task(task):
+                bt = task["raw_options"]["bt"]
+                bt["share"] = False
+                bt["manual_share"] = False
+                bt["stopping_seeding"] = False
+                bt["stop_seeding_reason"] = ""
+                bt["last_seeding_end_reason"] = str(reason or "manual_stop")
+                bt["upload_rate"] = 0
+                bt["connected_peers"] = 0
+                bt["connected_seeds"] = 0
+                bt["seeding_remaining"] = None
+                bt["selected_complete"] = True
+                bt["download_completed_notified"] = True
+                bt["phase"] = "selected_complete"
+                task["raw_options_json"] = json.dumps(task["raw_options"], ensure_ascii=False)
+            if final_filepath:
+                task["final_filepath"] = str(final_filepath)
+                task["final_file_path"] = str(final_filepath)
+            task["progress"] = 100.0
+            task["progress_indeterminate"] = False
+            task["speed"] = None
+            task["eta"] = 0
+            self._running.discard(task_id)
+            self._peer_wait.pop(task_id, None)
+            self._yield_cooldown.pop(task_id, None)
+            snapshot = self._set_status(task, "completed")
+        self._emit("seeding_ended", snapshot)
+        if schedule:
+            self.pump()
+        return snapshot
 
     def skip(
         self,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from mediadock.core.file_transfer import NAMESPACE, is_file_task
-from mediadock.core.bt_seeding import format_seeding_duration
+from mediadock.core.bt_seeding import format_seeding_duration, format_share_ratio, verified_selected_bytes
 from mediadock.core.bt_transfer import bt_display_path, is_bt_task
 from mediadock.core.queue_identity import task_identity
 from mediadock.core.recovery_intent import USER_START_HOLD
@@ -195,6 +195,7 @@ class TaskListModel(QAbstractListModel):
                     seed_kind = "完整做种" if bt.get("full_seed") else "部分内容做种"
                     rate = int(bt.get("upload_rate") or 0)
                     uploaded = int(bt.get("uploaded") or 0)
+                    ratio = format_share_ratio(uploaded, verified_selected_bytes(bt))
                     elapsed = format_seeding_duration(bt.get("seeding_elapsed", 0))
                     remaining_val = bt.get("seeding_remaining")
                     time_text = (
@@ -202,16 +203,17 @@ class TaskListModel(QAbstractListModel):
                         if remaining_val is not None
                         else f"已做种 {elapsed} · 持续"
                     )
-                    rate_text = f"↑ {format_bytes(rate)}/s" if rate > 0 else "等待下载方"
+                    rate_text = f"↑ {format_bytes(rate)}/s" if rate > 0 else "等待下载方 · 0 B/s"
                     peers = int(bt.get("connected_peers") or 0)
                     seeds = int(bt.get("connected_seeds") or 0)
-                    return f"{seed_kind} · 已连接 {peers}（做种方 {seeds}） · {rate_text} · 已上传 {format_bytes(uploaded)} · {time_text}"
+                    return f"{seed_kind} · 已连接 {peers}（做种方 {seeds}） · {rate_text} · 已上传 {format_bytes(uploaded)} · 分享率 {ratio} · {time_text}"
                 if status == "completed":
                     prefix = "已完成" if bt.get("full_seed") else "所选内容已完成"
                     uploaded = int(bt.get("uploaded") or 0)
                     parts = [prefix]
                     if uploaded > 0:
-                        parts.append(f"已上传 {format_bytes(uploaded)}")
+                        ratio = format_share_ratio(uploaded, verified_selected_bytes(bt))
+                        parts.append(f"已上传 {format_bytes(uploaded)}（分享率 {ratio}）")
                     location = bt_display_path(bt)
                     if location:
                         parts.append(location)
@@ -248,8 +250,15 @@ class TaskListModel(QAbstractListModel):
         if role == self.SpeedRole:
             if str(task.get('status')) in {'completed', 'skipped', 'paused', 'cancelled', 'failed'}:
                 return ''
-            if is_bt_task(task) and task['raw_options']['bt'].get('restoring'):
-                return ''
+            if is_bt_task(task):
+                bt = task['raw_options']['bt']
+                if bt.get('restoring'):
+                    return ''
+                if str(task.get('status')) == 'sharing':
+                    if bt.get('stopping_seeding'):
+                        return ''
+                    up_rate = int(bt.get('upload_rate') or 0)
+                    return f"↑ {format_bytes(up_rate)}/s" if up_rate > 0 else "0 B/s"
             speed = task.get("speed")
             return f"{format_bytes(speed)}/s" if speed else ""
         if role == self.SizeTextRole:
@@ -327,11 +336,18 @@ class TaskListModel(QAbstractListModel):
                     waiting = '等待下载方 · ' if not bt.get('upload_rate', 0) and not leechers else ''
                     return f"{waiting}已连接下载方 {leechers} · 已连接做种方 {seeds}"
                 if task.get('status') in {'downloading', 'checking'} and bt.get('phase') == 'waiting_peers':
-                    if bt.get('tracker_error'):
-                        rows = [r for r in (bt.get('tracker_status') or []) if isinstance(r, Mapping)]
-                        contacted = [r for r in rows if r.get('status') in {'ok', 'error'}]
-                        ok_count = sum(1 for r in contacted if r.get('status') == 'ok')
-                        if len(contacted) >= 2 and ok_count >= 1:
+                    rows = [r for r in (bt.get('tracker_status') or []) if isinstance(r, Mapping)]
+                    ok_count = sum(
+                        1 for r in rows
+                        if (r.get('status') == 'ok' or r.get('state') == '已收到响应') and not r.get('error_code')
+                    )
+                    error_count = sum(
+                        1 for r in rows
+                        if r.get('status') == 'error' or r.get('state') == '重试中' or bool(r.get('error_code'))
+                    )
+                    has_error = bool(bt.get('tracker_error')) or error_count > 0
+                    if has_error:
+                        if ok_count >= 1 and (error_count >= 1 or len(rows) >= 2):
                             return '部分 Tracker 返回错误，仍在尝试寻找节点；可在任务设置 → Tracker 查看详情。'
                         return 'Tracker 返回错误，仍在尝试寻找节点；可在任务设置 → Tracker 查看详情。'
                     return '等待可连接节点；可在任务设置 → Tracker / BT 检查来源，不能据此判断无人分享。'

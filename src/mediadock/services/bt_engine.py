@@ -68,6 +68,8 @@ class BtAttempt:
     announce_revision: int | None = None
     retry_stop: Event = field(default_factory=Event)
     file_operation: dict | None = None
+    base_uploaded: int = 0
+    attempt_uploaded_payload: int = 0
 
 
 class BtEngine(QObject):
@@ -890,12 +892,14 @@ class BtEngine(QObject):
         if "trackers" in bt:
             bt["trackers"]["applied_revision"] = None
         bt["phase"] = "checking"
+        base_uploaded = max(0, int(bt.get("uploaded") or 0)) if type(bt.get("uploaded")) is int else 0
         bt.update(restoring=True, upload_rate=0, connected_peers=0, connected_seeds=0, file_verified=False,
-                  seeding_elapsed=0, seeding_remaining=None, stopping_seeding=False)
+                  uploaded=base_uploaded, seeding_elapsed=0, seeding_remaining=None,
+                  stopping_seeding=False, stop_seeding_reason="")
         bt.setdefault("network_history", []).append({"attempt": bt["attempt"],
             "profile": deepcopy(self._profile), "requested_at": time.time(), "bound": False})
         self.queue.update_bt(task["id"], bt, phase="checking")
-        attempt = BtAttempt(task["id"], bt["attempt"], bt)
+        attempt = BtAttempt(task["id"], bt["attempt"], bt, base_uploaded=base_uploaded)
         self.attempts[task["id"]] = attempt
         attempt.thread = Thread(target=self._run, args=(attempt,), daemon=True, name="bt-task")
         attempt.thread.start()
@@ -1205,8 +1209,19 @@ class BtEngine(QObject):
                     self.managed_files.update_progress(value['file_progress'], value.get('file_transferred', []), value.get('file_verified', False))
                 return
             verified = value.get('file_verified') is True
+            raw_payload_up = value.get("payload_upload")
+            if type(raw_payload_up) is int and raw_payload_up >= 0:
+                if raw_payload_up > attempt.attempt_uploaded_payload:
+                    attempt.attempt_uploaded_payload = raw_payload_up
+                total_uploaded = attempt.base_uploaded + attempt.attempt_uploaded_payload
+            else:
+                raw_up = value.get("uploaded")
+                total_uploaded = max(
+                    attempt.base_uploaded,
+                    int(raw_up) if type(raw_up) is int and raw_up >= 0 else 0,
+                )
             bt.update(phase=value["phase"], restoring=not verified, upload_rate=value["upload_rate"] if verified else 0,
-                      uploaded=value["uploaded"], connected_peers=value["peers"], connected_seeds=value["connected_seeds"],
+                      uploaded=total_uploaded, connected_peers=value["peers"], connected_seeds=value["connected_seeds"],
                       full_seed=value["full_seed"],
                       resume_state=value["resume_state"], tracker_error=value["tracker_error"],
                       seeding_elapsed=value.get("seeding_elapsed", bt.get("seeding_elapsed", 0)),
@@ -1239,6 +1254,9 @@ class BtEngine(QObject):
                 # A fresh native check has not established current piece state.
                 # Keep persisted bytes/progress, but discard stale speed/ETA.
                 self.queue.update_progress(attempt.task, speed=None, eta=None)
+            if (value.get("complete") and value.get("phase") == "sharing"
+                    and not bt.get("manual_share") and not bt.get("download_completed_notified")):
+                self.queue.mark_bt_download_completed(attempt.task, final_filepath=bt_display_path(bt))
         elif kind == "stopped":
             del self.attempts[attempt.task]
             if attempt.file_operation:
@@ -1253,31 +1271,64 @@ class BtEngine(QObject):
                 self._finish_files(attempt.task)
                 return
             was_stopping_seeding = bool(bt.get("stopping_seeding"))
+            stop_reason = str(bt.get("stop_seeding_reason") or "")
+            was_manual_share = bool(bt.get("manual_share") or bt.get("share"))
+            already_notified_download = bool(bt.get("download_completed_notified")) or was_manual_share
             stop_complete = bool(value["finished"] or (value.get("verified_complete") and was_stopping_seeding))
+            if value.get("seeding_timed_out"):
+                end_reason = "timed_out"
+            elif value.get("yielded_for_download") or stop_reason == "yielded":
+                end_reason = "yielded"
+            elif was_stopping_seeding:
+                end_reason = stop_reason or "manual_stop"
+            else:
+                end_reason = "stopped"
+            latest = value.get("latest")
+            stop_receipt = value.get("stop")
+            traffic = stop_receipt.get("traffic") if isinstance(stop_receipt, dict) else None
+            latest_payload_up = latest.get("payload_upload") if isinstance(latest, dict) else None
+            stop_payload_up = traffic.get("payload_upload") if isinstance(traffic, dict) else None
+            saw_payload_counter = False
+            for candidate in (latest_payload_up, stop_payload_up):
+                if type(candidate) is int and candidate >= 0:
+                    saw_payload_counter = True
+                    if candidate > attempt.attempt_uploaded_payload:
+                        attempt.attempt_uploaded_payload = candidate
+            if saw_payload_counter or attempt.attempt_uploaded_payload > 0:
+                settled_uploaded = attempt.base_uploaded + attempt.attempt_uploaded_payload
+            elif isinstance(latest, dict) and type(latest.get("uploaded")) is int and latest["uploaded"] >= 0:
+                settled_uploaded = max(attempt.base_uploaded, int(latest["uploaded"]))
+            else:
+                settled_uploaded = attempt.base_uploaded
             bt.update(
                 phase="paused",
                 share=False,
                 manual_share=False,
                 stopping_seeding=False,
+                stop_seeding_reason="",
                 upload_rate=0,
+                connected_peers=0,
+                connected_seeds=0,
+                uploaded=settled_uploaded,
                 seeding_elapsed=value.get("seeding_elapsed", bt.get("seeding_elapsed", 0)),
                 seeding_remaining=None,
             )
-            if isinstance(value.get("latest"), dict) and "uploaded" in value["latest"]:
-                bt["uploaded"] = max(int(bt.get("uploaded", 0)), int(value["latest"].get("uploaded") or 0))
             if value["stop"] and value["stop"].get("resume_saved"):
                 bt["resume_generation"] = bt.get("resume_generation", 0) + 1
             if value["error"] and value.get("error_code") == "bt_seed_verification_failed":
                 bt.update(selected_complete=False, full_seed=False, phase="failed")
             elif stop_complete and not value["error"]:
-                bt.update(selected_complete=True, phase="selected_complete")
+                bt.update(selected_complete=True, download_completed_notified=True, phase="selected_complete")
             self.queue.update_bt(attempt.task, bt)
             if self.queue.finish_file_removal(attempt.task):
                 return
             if value["error"]:
                 self.queue.fail(attempt.task, code=value.get("error_code") or "bt_recovery_required", message=value["error"])
             elif stop_complete and task["status"] not in {"paused", "cancelled"}:
-                self.queue.complete(attempt.task, final_filepath=bt_display_path(bt))
+                if already_notified_download:
+                    self.queue.finish_bt_seeding(attempt.task, reason=end_reason, final_filepath=bt_display_path(bt))
+                else:
+                    self.queue.complete(attempt.task, final_filepath=bt_display_path(bt))
             else:
                 self.queue.process_stopped(attempt.task, schedule=attempt.task not in self._file_pending)
             if attempt.task in self._file_pending:

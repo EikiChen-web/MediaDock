@@ -139,6 +139,7 @@ ApplicationWindow {
                         ThemedComboBox { id: themeCombo; objectName: "settingsThemeCombo"; theme: root.theme; Layout.fillWidth: true; property var values: ["dark", "light", "system"]; model: ["深色", "浅色", "跟随系统"] }
                         Text { text: "下载完成后"; color: root.theme.muted }
                         ThemedComboBox { id: completionCombo; objectName: "settingsCompletionCombo"; theme: root.theme; Layout.fillWidth: true; property var values: ["none", "open_folder", "exit"]; model: ["不执行操作", "打开文件夹", "退出 MediaDock"] }
+                        Text { Layout.columnSpan: 2; Layout.fillWidth: true; text: "BT 开启定时做种时，“退出 MediaDock”会待计划做种结束且队列空闲后执行；持续做种不会自动退出。"; color: root.theme.muted; font.pixelSize: 11; wrapMode: Text.Wrap }
                         CheckBox { id: notificationCheck; text: "显示系统通知" }
                         CheckBox { id: awakeCheck; text: "下载时保持屏幕唤醒" }
                         CheckBox { id: restoreCheck; objectName: "settingsRestoreTasks"; text: "启动时恢复正常退出中断的任务" }

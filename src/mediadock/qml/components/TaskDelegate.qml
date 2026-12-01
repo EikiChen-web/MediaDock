@@ -117,7 +117,7 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
                 Text { objectName: "taskTypeSummary"; Layout.fillWidth: true; text: root.typeSummary; color: root.theme.muted; font.pixelSize: 11; elide: Text.ElideRight }
-                Text { objectName: "taskSpeedText"; text: root.speed || (root.status === "completed" ? "已完成" : root.active ? "速度待更新" : ""); color: root.theme.text; font.pixelSize: 12 }
+                Text { objectName: "taskSpeedText"; text: root.speed || (root.status === "completed" ? "已完成" : root.status === "sharing" ? (root.stoppingSeeding ? "正在停止" : "0 B/s") : root.active ? "速度待更新" : ""); color: root.theme.text; font.pixelSize: 12 }
                 Text { text: root.sizeText; color: root.theme.muted; font.pixelSize: 12 }
                 Text { text: root.eta && root.status !== "completed" ? "剩余 " + root.eta : ""; color: root.theme.muted; font.pixelSize: 12 }
                 Text { visible: root.totalItems > 1; text: root.currentItem + "/" + root.totalItems; color: root.theme.muted; font.pixelSize: 11 }

@@ -65,7 +65,8 @@ class BtQueue(WorkspaceQueue):
 class DownloadCoordinator:
     _TASK_METHODS = frozenset({
         "start", "pause", "pause_task", "resume", "resume_task", "cancel", "cancel_task",
-        "retry", "retry_task", "update_bt", "observe_bt", "share_bt", "stop_seeding", "update_metadata",
+        "retry", "retry_task", "update_bt", "observe_bt", "share_bt", "stop_seeding",
+        "mark_bt_download_completed", "finish_bt_seeding", "update_metadata",
         "update_file_transfer", "update_progress", "mark_merging", "complete", "skip", "fail",
         "process_stopped", "hold_file_stop", "hold_bt_stop", "finish_file_removal", "remove",
         "prepare_bt_files", "admit_bt_files", "finish_bt_files",

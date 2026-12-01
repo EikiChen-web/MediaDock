@@ -69,8 +69,10 @@ from mediadock.services.bt_import_service import BtImportService
 from mediadock.core.bt_seeding import (
     format_seeding_duration,
     format_seeding_policy,
+    format_share_ratio,
     new_seeding_policy,
     task_seeding_policy,
+    verified_selected_bytes,
 )
 from mediadock.core.bt_transfer import (
     bt_display_path,
@@ -511,7 +513,11 @@ class AppBackend(QObject):
         self._disk_refresh_timer.start()
         self._refresh_task_file_watches()
         self._network_status = "网络检测中"
-        self._status_message = "就绪"
+        self._workspace_status_messages: dict[str, str] = {
+            "video": "就绪",
+            "http": "就绪",
+            "bt": "就绪",
+        }
         self._exit_prepared = False
         self._exit_draining = False
         self._exit_async_phase = ""
@@ -808,13 +814,13 @@ class AppBackend(QObject):
     def diagnosticsSummary(self) -> str:
         return self._diagnostics_summary
 
-    def _evaluate_workspace_diagnostics(self) -> tuple[bool, str]:
+    def _evaluate_workspace_diagnostics(self, workspace: str | None = None) -> tuple[bool, str]:
         result = self._last_diagnostics
         if not result:
             return self._diagnostics_ok, self._diagnostics_summary
         dirs = result.get("directories") or {}
         tools = result.get("tools") or {}
-        ws = self._workspace
+        ws = workspace if workspace in {"video", "http", "bt"} else self._workspace
         if ws == "bt":
             problems: list[str] = []
             bt_dir = dirs.get("bt")
@@ -913,7 +919,6 @@ class AppBackend(QObject):
             "formatted_remaining": remaining_text,
             "summary": summary,
         }
-        self._status_message = summary
         self.toastRequested.emit(summary, "warning" if errors else "info")
         self.cacheChanged.emit()
         self.stateChanged.emit()
@@ -1049,9 +1054,10 @@ class AppBackend(QObject):
                 "rate_status": self._bt_engine.rateStatus, "rate_source": "BT 全局会话",
                 "full_seed": bt.get("full_seed", False), "private": bt.get("private", False),
                 "host_version": bt.get("host_version", HOST_VERSION), "profile": bt.get("profile", {}),
-                "connections_current": task.get('status') in {'checking', 'downloading', 'sharing', 'analyzing'},
-                "connected_downloaders": max(0, bt.get("connected_peers", 0) - bt.get("connected_seeds", 0)),
-                "connected_seeds": bt.get("connected_seeds", 0), "network_status": bt.get("network_status", {}),
+                "connections_current": status in {'checking', 'downloading', 'sharing', 'analyzing'},
+                "connected_downloaders": max(0, bt.get("connected_peers", 0) - bt.get("connected_seeds", 0)) if status in {'checking', 'downloading', 'sharing', 'analyzing'} else 0,
+                "connected_seeds": bt.get("connected_seeds", 0) if status in {'checking', 'downloading', 'sharing', 'analyzing'} else 0,
+                "network_status": bt.get("network_status", {}),
                 "can_adopt": not self._bt_engine.is_running(task["id"]) and not self._bt_engine.switching,
                 "profile_matches": bt.get("profile", {}) == self._bt_engine.networkProfile,
                 "layout_mode_text": "独立任务目录（UUID）" if bt_layout_mode(bt) == "exclusive" else "自然目录",
@@ -1060,6 +1066,7 @@ class AppBackend(QObject):
                 "seeding_elapsed_text": format_seeding_duration(bt.get("seeding_elapsed", 0)),
                 "seeding_remaining_text": format_seeding_duration(bt["seeding_remaining"]) if bt.get("seeding_remaining") is not None else ("持续" if status == "sharing" else "—"),
                 "uploaded_text": format_bytes(bt.get("uploaded", 0)),
+                "share_ratio_text": format_share_ratio(int(bt.get("uploaded") or 0), verified_selected_bytes(bt)),
                 "upload_rate_text": (format_bytes(bt.get("upload_rate", 0)) + "/s") if status == "sharing" else "0 B/s"}
 
     @Slot('QVariant', result=str)
@@ -1486,9 +1493,25 @@ class AppBackend(QObject):
     def currentDownloadDirectory(self) -> str:
         return self._current_download_directory
 
+    @property
+    def _status_message(self) -> str:
+        return self._workspace_status_messages.get(self._workspace, "就绪")
+
+    @_status_message.setter
+    def _status_message(self, value: str) -> None:
+        self._workspace_status_messages[self._workspace] = str(value or "就绪")
+
+    def _set_workspace_status(self, workspace: str | None, message: str) -> None:
+        target = workspace if workspace in self._workspace_status_messages else self._workspace
+        self._workspace_status_messages[target] = str(message or "就绪")
+
     @Property(str, notify=stateChanged)
     def statusMessage(self) -> str:
-        return self._status_message
+        return self._workspace_status_messages.get(self._workspace, "就绪")
+
+    @Slot(str, result=str)
+    def workspaceStatusMessage(self, kind: str) -> str:
+        return self._workspace_status_messages.get(kind, "就绪")
 
     @Property(str, notify=stateChanged)
     def logsText(self) -> str:
@@ -1655,7 +1678,9 @@ class AppBackend(QObject):
             lines.append(f"{marker} {name}: {detail} [{probe.get('source') or 'unavailable'}]\n  {path}")
         self._tool_status_text = "\n".join(lines)
         self._network_status = "代理可用" if self._proxy_available else "代理不可用"
-        self._status_message = self._diagnostics_summary
+        for ws in ("video", "http", "bt"):
+            if self._workspace_status_messages.get(ws) in {"就绪", "正在运行环境检测"}:
+                self._workspace_status_messages[ws] = self._evaluate_workspace_diagnostics(ws)[1]
         self._queue.set_proxy_available(self._proxy_available)
         self._log.append(self._diagnostics_summary, level="info", source="环境")
         self.stateChanged.emit()
@@ -1679,8 +1704,13 @@ class AppBackend(QObject):
         self._proxy_available = available
         self._network_status = "代理可用" if available else "代理不可用"
         self._queue.set_proxy_available(available)
-        if self._workspace != 'bt' and self._settings_model.network.default_route is ProxyMode.PROXY:
-            self._status_message = "代理已恢复" if available else "代理不可用；使用代理的任务将等待网络"
+        proxy_msg = "代理已恢复" if available else "代理不可用；使用代理的任务将等待网络"
+        if self._settings_model.network.default_route is ProxyMode.PROXY:
+            self._set_workspace_status("video", proxy_msg)
+        if self._settings_model.file_downloads.proxy_mode == "configured":
+            self._set_workspace_status("http", proxy_msg)
+        if self._bt_engine.network == "socks5":
+            self._set_workspace_status("bt", proxy_msg)
         self.stateChanged.emit()
 
     @Slot(str, result=str)
@@ -1827,7 +1857,7 @@ class AppBackend(QObject):
 
     def _playlist_analysis_started(self) -> None:
         self._playlist_analysis_busy = True
-        self._status_message = "正在读取播放列表条目…"
+        self._set_workspace_status("video", "正在读取播放列表条目…")
         self.stateChanged.emit()
 
     def _playlist_analysis_completed(self, result: dict[str, Any]) -> None:
@@ -1842,7 +1872,7 @@ class AppBackend(QObject):
         self._playlist_result = dict(result or {})
         self._playlist_model.set_result(self._playlist_result)
         self.refreshPlaylistRecords()
-        self._status_message = "播放列表分析完成"
+        self._set_workspace_status("video", "播放列表分析完成")
         self.stateChanged.emit()
 
     def _playlist_analysis_failed(self, code: str, message: str, raw: str) -> None:
@@ -1858,7 +1888,7 @@ class AppBackend(QObject):
             return
         self._playlist_result = {}
         self._playlist_model.clear()
-        self._status_message = message
+        self._set_workspace_status("video", message)
         self._log.append(raw or message, level="error", source="播放列表分析")
         self.toastRequested.emit(message, "error")
         self.stateChanged.emit()
@@ -2312,7 +2342,7 @@ class AppBackend(QObject):
         if request.connectivity_test:
             self.toastRequested.emit(f"{request.connectivity_test}连通性测试成功", "info")
             self._connectivity_test = ""
-        self._status_message = "分析完成"
+        self._set_workspace_status("video", "分析完成")
         self.stateChanged.emit()
 
     def _analysis_failed(self, code: str, message: str, raw: str) -> None:
@@ -2329,7 +2359,7 @@ class AppBackend(QObject):
         self._clear_analysis_view()
         self._analysis_url = ""
         self._analysis_scope = ""
-        self._status_message = message
+        self._set_workspace_status("video", message)
         # MediaAnalyzer already streamed stderr through logLine. Append the
         # user-facing outcome once, not the full stderr transcript a second time.
         self._log.append(message, level="error", source="分析")
@@ -2349,7 +2379,7 @@ class AppBackend(QObject):
         self._clear_analysis_view()
         self._analysis_url = ""
         self._analysis_scope = ""
-        self._status_message = "分析已取消"
+        self._set_workspace_status("video", "分析已取消")
         self._connectivity_test = ""
         self.stateChanged.emit()
 
@@ -3016,15 +3046,46 @@ class AppBackend(QObject):
                 waiting.discard(task_id)
         else:
             self._request_task_thumbnail(task)
-        if event in {"removed", "completed", "skipped"}:
+        if event in {"removed", "completed", "download_completed", "seeding_ended", "skipped"}:
             self._refresh_task_file_watches()
+        task_workspace = str(task.get("queue_kind") or self._workspace)
         if event == "waiting_network":
-            self._status_message = "代理不可用：YouTube 任务正在等待网络"
+            self._set_workspace_status(task_workspace, "代理不可用：YouTube 任务正在等待网络")
+        elif event == "download_completed":
+            media_title = task.get("media_title") or task.get("title") or task.get("url")
+            final_filepath = task.get("final_filepath") or task.get("final_file_path")
+            self._set_workspace_status(task_workspace, f"下载完成，已开始自动做种：{media_title}")
+            self.toastRequested.emit(f"下载完成：{media_title}", "info")
+            self._notifications.download_completed(
+                str(media_title or "任务"),
+                str(final_filepath or task.get("output_path") or ""),
+            )
+            completion_action = self._settings_model.general.completion_behavior
+            if completion_action == "open_folder":
+                QTimer.singleShot(0, lambda task_id=str(task.get("id")): self.openTaskFolder(task_id))
+        elif event == "seeding_ended":
+            media_title = task.get("media_title") or task.get("title") or task.get("url")
+            bt = (task.get("raw_options") or {}).get("bt") or {}
+            reason = str(bt.get("last_seeding_end_reason") or "manual_stop")
+            if reason == "timed_out":
+                end_message = f"定时做种已结束：{media_title}"
+            elif reason == "yielded":
+                end_message = f"已暂停自动做种，优先启动等待中的 BT 下载：{media_title}"
+            else:
+                end_message = f"已停止做种：{media_title}"
+            self._set_workspace_status(task_workspace, end_message)
+            self.toastRequested.emit(end_message, "info")
+            completion_action = self._settings_model.general.completion_behavior
+            if completion_action == "exit" and reason == "timed_out":
+                summary = self._queue.summary()
+                if int(summary["active"]) == 0 and int(summary["waiting"]) == 0 and not self._engine_router.has_active_processes:
+                    QTimer.singleShot(300, self._quit_if_idle)
         elif event == "completed":
             media_title = task.get("media_title") or task.get("title") or task.get("url")
             final_filepath = task.get("final_filepath") or task.get("final_file_path")
-            self._status_message = f"下载完成：{media_title}"
-            self.toastRequested.emit(self._status_message, "info")
+            done_message = f"下载完成：{media_title}"
+            self._set_workspace_status(task_workspace, done_message)
+            self.toastRequested.emit(done_message, "info")
             self._notifications.download_completed(
                 str(media_title or "任务"),
                 str(final_filepath or task.get("output_path") or ""),
@@ -3037,11 +3098,12 @@ class AppBackend(QObject):
                 if int(summary["active"]) == 0 and int(summary["waiting"]) == 0 and not self._engine_router.has_active_processes:
                     QTimer.singleShot(300, self._quit_if_idle)
         elif event == "failed":
-            self._status_message = str(task.get("error_message") or "下载失败")
-            self.toastRequested.emit(self._status_message, "error")
+            fail_message = str(task.get("error_message") or "下载失败")
+            self._set_workspace_status(task_workspace, fail_message)
+            self.toastRequested.emit(fail_message, "error")
             self._notifications.download_failed(
                 str(task.get("title") or task.get("url") or "任务"),
-                self._status_message,
+                fail_message,
             )
         self._keep_awake.set_active(
             self._settings_model.general.keep_awake

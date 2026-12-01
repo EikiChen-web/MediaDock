@@ -735,6 +735,12 @@ class Host:
                 entry["tracker_state"] = "announcing"
             elif isinstance(alert, lt.tracker_reply_alert):
                 entry["tracker_state"] = "ok"
+                try:
+                    live_rows = status_rows(entry["tracker_config"], handle.trackers(), self.profile)
+                    remaining_error = next((r["error_code"] for r in live_rows if r.get("error_code")), 0)
+                    entry["tracker_error"] = int(remaining_error or 0)
+                except Exception:
+                    entry["tracker_error"] = 0
         for task, pending in list(self.pending.items()):
             if time.monotonic() > pending["deadline"]:
                 self.reply(pending["request"], error="BT 停止确认超时；保留任务占用")
