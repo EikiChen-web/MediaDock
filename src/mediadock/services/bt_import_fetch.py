@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import closing
 import hashlib
 import http.client
 import ipaddress
@@ -14,7 +15,7 @@ from urllib.parse import urljoin, urlsplit
 import zlib
 
 from mediadock.core.bt_network import validate_profile
-from mediadock.core.file_transfer import validate_url
+from mediadock.core.file_transfer import validate_http_proxy, validate_url
 from mediadock.services.import_dns import resolve_ipv4
 
 
@@ -22,26 +23,33 @@ class ImportFailure(ValueError):
     pass
 
 
-def checked_url(value, profile):
+def checked_url(value, profile, *, tracker_proxy=False):
     try:
         value = validate_url(value)
         p = urlsplit(value)
         host = p.hostname.encode("idna").decode("ascii")
-        port = p.port or (443 if p.scheme == "https" else 80)
-        if p.fragment or p.username is not None or p.password is not None or ":" in host:
+        port = p.port if p.port is not None else (443 if p.scheme == "https" else 80)
+        if not port or p.netloc.endswith(":") or p.fragment or p.username is not None or p.password is not None or ":" in host:
             raise ValueError()
-        if profile["mode"] == "loopback":
+        if tracker_proxy and p.scheme != "https":
+            raise ImportFailure("HTTP 代理仅支持获取 HTTPS Tracker 文本来源")
+        if profile["mode"] == "loopback" and not tracker_proxy:
             if host != "127.0.0.1":
                 raise ValueError()
         else:
             try:
-                if not ipaddress.IPv4Address(host).is_global:
+                address = ipaddress.IPv4Address(host)
+                if not address.is_global or address.is_multicast:
                     raise ValueError()
             except ipaddress.AddressValueError:
-                if ("." not in host or host.lower() == "localhost" or host.lower().endswith((".local", ".internal", ".localhost"))
-                        or not re.fullmatch(r"[a-zA-Z0-9.-]+", host)):
+                name = host.lower().rstrip(".")
+                if ("." not in name or name.endswith((".local", ".internal", ".localhost", ".localdomain", ".lan", ".home", ".corp", ".arpa"))
+                        or len(name) > 253 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in name.split("."))
+                        or re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*", name)):
                     raise ValueError()
         return value, host, port
+    except ImportFailure:
+        raise
     except (ValueError, UnicodeError, AttributeError):
         raise ImportFailure("导入 URL 或网络地址策略拒绝；仅支持无认证 HTTP/HTTPS") from None
 
@@ -137,6 +145,8 @@ def connect_socket(host, port, profile, timeout, budget=None):
         if budget is None:
             raise ImportFailure("Direct DNS 需要有界请求上下文") from None
         ips = resolve_ipv4(host, budget.cancel, budget.deadline)
+    if profile["mode"] == "direct" and any(ipaddress.IPv4Address(ip) in ipaddress.IPv4Network("198.18.0.0/15") for ip in ips):
+        raise ImportFailure("Direct DNS 返回 Fake-IP 保留地址，无法直连")
     if not ips or any((ip != "127.0.0.1" if profile["mode"] == "loopback" else not ipaddress.IPv4Address(ip).is_global) for ip in ips):
         raise ImportFailure("导入目标地址策略拒绝")
     # Pin the checked address, avoiding a second resolve at connect time.
@@ -152,28 +162,65 @@ class FetchResult:
     not_modified: bool = False
 
 
-def fetch(value, profile, cancel, *, limit, etag="", modified="", total_timeout=20):
+def tracker_proxy_endpoint(value):
+    value = validate_http_proxy(value)
+    if not value:
+        raise ImportFailure("尚未配置 HTTP 代理，请先保存网络设置")
+    parsed = urlsplit(value)
+    if ":" in parsed.hostname:
+        raise ImportFailure("当前列表获取仅支持 IPv4 HTTP 代理端点")
+    return parsed.hostname, parsed.port or 80
+
+
+def _tracker_tunnel(endpoint, host, port, budget, timeout):
+    proxy_host, proxy_port = endpoint
+    # Resolve only the explicitly selected proxy. CONNECT carries the target name.
+    try:
+        if proxy_host.lower() == "localhost":
+            address = "127.0.0.1"
+        else:
+            try:
+                address = str(ipaddress.IPv4Address(proxy_host))
+            except ipaddress.AddressValueError:
+                address = resolve_ipv4(proxy_host, budget.cancel, budget.deadline)[0]
+        tunnel = http.client.HTTPConnection(proxy_host, proxy_port, timeout=timeout)
+        tunnel.set_tunnel(host, port)
+        with closing(tunnel):
+            tunnel.sock = budget.attach(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+            tunnel.sock.settimeout(timeout)
+            tunnel.sock.connect((address, proxy_port))
+            tunnel._tunnel()
+            sock, tunnel.sock = tunnel.sock, None
+            return sock
+    except (OSError, IndexError, ValueError, http.client.HTTPException):
+        budget.check()
+        raise ImportFailure("配置的 HTTP 代理不可用或拒绝 CONNECT；未回退直连") from None
+
+
+def fetch(value, profile, cancel, *, limit, etag="", modified="", total_timeout=20, tracker_proxy=None):
     profile = validate_profile(profile)
     deadline = time.monotonic() + total_timeout
     budget = ReadBudget(cancel, deadline)
     try:
-        return _fetch(value, profile, cancel, limit=limit, etag=etag, modified=modified, budget=budget)
+        endpoint = tracker_proxy_endpoint(tracker_proxy) if tracker_proxy is not None else None
+        return _fetch(value, profile, cancel, limit=limit, etag=etag, modified=modified, budget=budget, endpoint=endpoint)
     finally:
         budget.close()
 
 
-def _fetch(value, profile, cancel, *, limit, etag, modified, budget):
+def _fetch(value, profile, cancel, *, limit, etag, modified, budget, endpoint):
     deadline = budget.deadline
     current = value
     for redirect in range(6):
         if cancel.is_set() or time.monotonic() >= deadline:
             raise ImportFailure("导入已取消或超时")
-        current, host, port = checked_url(current, profile)
+        current, host, port = checked_url(current, profile, tracker_proxy=bool(endpoint))
         parsed = urlsplit(current)
         connection = http.client.HTTPConnection(host, port, timeout=min(5, max(.01, deadline-time.monotonic())))
         response = None
         try:
-            sock = connect_socket(host, port, profile, connection.timeout, budget)
+            sock = (_tracker_tunnel(endpoint, host, port, budget, connection.timeout) if endpoint else
+                    connect_socket(host, port, profile, connection.timeout, budget))
             connection.sock = sock
             if parsed.scheme == "https":
                 connection.sock = budget.attach(ssl.create_default_context().wrap_socket(sock, server_hostname=host, do_handshake_on_connect=False))
@@ -194,9 +241,9 @@ def _fetch(value, profile, cancel, *, limit, etag, modified, budget):
                 if not location or redirect == 5:
                     raise ImportFailure("导入重定向为空或超限")
                 target = urljoin(current, location)
-                checked_url(target, profile)
                 if parsed.scheme == "https" and urlsplit(target).scheme != "https":
                     raise ImportFailure("拒绝 HTTPS 降级重定向")
+                checked_url(target, profile, tracker_proxy=bool(endpoint))
                 current = target
                 # Validators belong to the source, not a different redirect.
                 etag = modified = ""
@@ -243,6 +290,9 @@ def _fetch(value, profile, cancel, *, limit, etag, modified, budget):
             return FetchResult(bytes(body), validator("ETag"), validator("Last-Modified"), hashlib.sha256(body).hexdigest())
         except ImportFailure:
             raise
+        except ssl.SSLError:
+            budget.check()
+            raise ImportFailure("导入 TLS 握手或证书验证失败") from None
         except (OSError, http.client.HTTPException, UnicodeError, ValueError, zlib.error):
             budget.check()
             raise ImportFailure("导入网络/TLS/响应错误；不会回退直连") from None

@@ -183,6 +183,9 @@ def test_two_switches_cancel_save_restart_and_single_header(backend, qapp, theme
         window.findChild(QObject, 'globalManualTrackers').setProperty('text', 'http://127.0.0.1/a\nhttp://127.0.0.1/a\ninvalid')
         window.findChild(QObject, 'trackerSourceUrl').setProperty('text', 'https://ngosang.github.io/trackerslist/trackers_all.txt')
         assert window.findChild(QObject, 'globalManualTrackerCounts').property('text') == '有效 1 · 重复 1 · 无效 1 · 当前模式不可用 0'
+        window.findChild(QObject, 'cleanTrackerDraft').clicked.emit()
+        assert window.findChild(QObject, 'globalManualTrackers').property('text') == 'http://127.0.0.1/a'
+        assert not backend.btImports.globalSettings['manual_text']
         window.findChild(QObject, 'settingsDialog').close(); settle(qapp)
         assert not backend.btImports.globalSettings['manual_enabled'] and not backend.btImports.globalSettings['url_enabled']
         backend.openSettings('bt'); settle(qapp)

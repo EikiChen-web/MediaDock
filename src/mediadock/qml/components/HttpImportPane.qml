@@ -65,6 +65,7 @@ Item {
                         Layout.fillWidth: true
                         TextField { id: directory; objectName: "fileDownloadDirectory"; Layout.fillWidth: true; color: root.theme.text; selectByMouse: true; onTextEdited: root.directoryEdited = true }
                         PrimaryButton { theme: root.theme; compact: true; text: "浏览"; onClicked: { var chosen = root.backend.chooseDownloadDirectory(directory.text); if (chosen) { root.directoryEdited = true; directory.text = chosen } } }
+                        DownloadDirectoryMenu { theme: root.theme; backend: root.backend; kind: "file"; defaultDirectory: backend.fileDownloadDirectory; onSelected: path => { root.directoryEdited = true; directory.text = path } }
                     }
                     RowLayout {
                         Text { text: "连接数"; color: root.theme.muted }

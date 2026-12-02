@@ -78,6 +78,7 @@ class BtEngine(QObject):
     toastRequested = Signal(str)
     metadataFinished = Signal(object, str)
     taskCreated = Signal(str, str)
+    directoryAccepted = Signal(str)
     fileManagementChanged = Signal()
     fileManagementRequested = Signal()
 
@@ -870,7 +871,8 @@ class BtEngine(QObject):
                 if self.closed.is_set():
                     self._discard_reservation(task)
                     return
-                self.emit_event(generation, "created", {"task": task, "start": start, "operation_id": operation_id})
+                self.emit_event(generation, "created", {"task": task, "start": start, "operation_id": operation_id,
+                                                        "selected_parent": directory})
             except Exception as error:
                 message = str(error) if isinstance(error, BtInputError) else "BT 保存目录不可用；请检查目录和写入权限后重试"
                 self.emit_event(generation, "created", {"error": message, "error_type": type(error).__name__,
@@ -1147,6 +1149,8 @@ class BtEngine(QObject):
                 self._reserved = None
                 self.preview = None
                 self._submission_step("database_queue", "PASS", task_id=value["task"]["id"])
+                if value.get("selected_parent"):
+                    self.directoryAccepted.emit(value["selected_parent"])
                 if value["start"]:
                     try:
                         self.queue.start(value["task"]["id"])

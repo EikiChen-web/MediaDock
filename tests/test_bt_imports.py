@@ -169,7 +169,7 @@ def test_profile_switch_rejects_late_fetch(backend, qapp):
         assert not service.sourcePreview
 
 
-def test_invalid_source_counts_visible_but_cannot_replace_valid_cache(backend, qapp):
+def test_mixed_source_counts_visible_and_filtered_cache_usable(backend, qapp):
     service = backend.btImports
     with server() as (url, _):
         assert service.fetchSource(url+"/nosuffix")
@@ -180,8 +180,10 @@ def test_invalid_source_counts_visible_but_cannot_replace_valid_cache(backend, q
         until(qapp, lambda: not service.source_cancel)
         assert {key: service.sourcePreview[key] for key in ("valid", "duplicate", "invalid", "unavailable")} == {"valid": 1, "duplicate": 1, "invalid": 1, "unavailable": 0}
         assert service.sourcePreview["labels"]
-        assert not service.saveSource() and not service.applySource(["unrelated"])
-        assert service.sources_data == [original]
+        assert service.saveSource() and not service.applySource(["unrelated"])
+        assert service.sources_data[0] == original
+        assert service.sources_data[1]["urls"] == original["urls"]
+        assert service.globalSourceStatus(url+"/invalid-line")["cache_valid"]
 
 
 @pytest.mark.parametrize("path", ["/drip-header", "/drip-chunk"])

@@ -237,6 +237,7 @@ class AppBackend(QObject):
     taskSettingsChanged = Signal()
     queueLayoutChanged = Signal()
     taskTrackersChanged = Signal()
+    downloadDirectoriesChanged = Signal()
     trackerProjectionReady = Signal(int, str, int, object)
     exitReady = Signal()
     toastRequested = Signal(str, str)
@@ -331,6 +332,7 @@ class AppBackend(QObject):
             save_import_directory=lambda value: self._settings_service.set('bt_import_directory', value, save=True),
             read_seeding_policy=lambda: self._settings_model.bt_seeding_policy())
         self._bt_engine.stateChanged.connect(self._request_state_update)
+        self._bt_engine.directoryAccepted.connect(lambda path: self._remember_download_directory("bt", path))
         self._bt_engine.blocked = lambda: self._exit_prepared or self._lifecycle_gate or (hasattr(self, "_tool_updates") and self._tool_updates.updating)
         self._bt_engine.toastRequested.connect(lambda message: self.toastRequested.emit(message, "info"))
         self._bt_details_id = ""
@@ -1461,7 +1463,10 @@ class AppBackend(QObject):
             model.file_downloads.default_connections = connections
             model.network.default_route = ProxyMode.PROXY if configured else ProxyMode.DIRECT
             model.network.proxy_url = proxy
+            proxy_changed = model.network.proxy_url != self._settings_model.network.proxy_url
             self._settings_service.save_model(model)
+            if proxy_changed:
+                self._bt_imports.cancelSources()
             self._settings_model = self._settings_service.load_model()
             self.stateChanged.emit()
             return True
@@ -1488,6 +1493,71 @@ class AppBackend(QObject):
     @Property(str, notify=stateChanged)
     def fileDownloadDirectory(self) -> str:
         return self._settings_model.directory_for("file")
+
+    @Property("QVariantMap", notify=downloadDirectoriesChanged)
+    def lastDownloadDirectories(self):
+        return {kind: self._settings_model.transfers[kind].get("last_download_directory", "")
+                for kind in ("video", "file", "bt")}
+
+    @Slot(str, result=str)
+    def recallDownloadDirectory(self, kind):
+        value = self._settings_model.transfers.get(kind, {}).get("last_download_directory", "")
+        if not value:
+            self.toastRequested.emit("尚未记录上次下载目录", "info")
+            return ""
+        if self._directory_writable(value):
+            return value
+        self.toastRequested.emit("上次目录暂不可用，请浏览或选默认目录", "warning")
+        return ""
+
+    @staticmethod
+    def _directory_writable(value):
+        try:
+            path = Path(value)
+            if not path.is_absolute() or not path.is_dir():
+                return False
+            if os.name != "nt":
+                return os.access(path, os.W_OK | os.X_OK)
+            # Request FILE_ADD_FILE on the directory without creating a probe file.
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                           wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+            kernel.CreateFileW.restype = wintypes.HANDLE
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel.CreateFileW(str(path), 0x0002, 7, None, 3, 0x02000000, None)
+            if handle == wintypes.HANDLE(-1).value:
+                return False
+            kernel.CloseHandle(handle)
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def _remember_download_directory(self, kind, directory):
+        if not directory or self._settings_model.transfers[kind].get("last_download_directory") == directory:
+            return
+        try:
+            path = Path(directory)
+            if not path.is_absolute():
+                return
+            if os.name == "nt" and any(part.endswith((" ", ".")) or Path(part).is_reserved()
+                                       or any(c in '<>:"|?*' or ord(c) < 32 for c in part)
+                                       for part in path.parts[1:]):
+                return
+            # New video/file destinations can be created on start. Never create them to record a choice.
+            ancestor = path
+            while not ancestor.exists() and ancestor.parent != ancestor:
+                ancestor = ancestor.parent
+            if not self._directory_writable(ancestor):
+                return
+            model = AppSettings.from_dict(self._settings_model.to_dict())
+            model.transfers[kind]["last_download_directory"] = str(path)
+            self._settings_service.save_model(model)
+            self._settings_model = model
+            self.downloadDirectoriesChanged.emit()
+        except (OSError, ValueError):
+            self.toastRequested.emit("任务已加入队列，上次下载目录未保存", "warning")
 
     @Property(str, notify=stateChanged)
     def currentDownloadDirectory(self) -> str:
@@ -2566,6 +2636,8 @@ class AppBackend(QObject):
             except (TypeError, ValueError, OSError) as exc:
                 skipped.append(f"{entry.get('title') or '未命名视频'}（{exc}）")
 
+        if added:
+            self._remember_download_directory("video", added[-1]["output_path"])
         if immediate and added:
             self._queue.pump(kind="video")
         exclusions = ""
@@ -2638,7 +2710,8 @@ class AppBackend(QObject):
                 assert_target_available(task, self._queue.tasks + staged)
                 staged.append(task)
             for task in staged:
-                self._queue.enqueue(task)
+                accepted = self._queue.enqueue(task)
+                self._remember_download_directory("file", accepted["output_path"])
             if immediate:
                 self._queue.pump(kind="http")
             self.toastRequested.emit(f"已加入 {len(staged)} 个普通文件任务", "info")
@@ -2745,6 +2818,7 @@ class AppBackend(QObject):
             if not immediate:
                 task.raw_options[USER_START_HOLD] = True
             snapshot = self._queue.enqueue(task, start=bool(immediate))
+            self._remember_download_directory("video", snapshot["output_path"])
             started_task = self._queue.get_task(str(snapshot.get("id") or ""))
             if immediate and str((started_task or {}).get("status") or "") == "failed":
                 self.stateChanged.emit()
@@ -3241,10 +3315,15 @@ class AppBackend(QObject):
             model.advanced.custom_yt_dlp_args = _parse_custom_arguments(str(changes.get("customArgs") or ""))
             policy_changed = model.queue != self._settings_model.queue
             extensions = {}
+            tracker_notice = ""
+            route_changed = model.network.proxy_url != self._settings_model.network.proxy_url
             if "globalTrackers" in changes:
-                extensions["bt_global_trackers"] = self._bt_imports.validateGlobalSettings(changes["globalTrackers"])
+                trackers = self._bt_imports.validateGlobalSettings(changes["globalTrackers"])
+                extensions["bt_global_trackers"] = trackers
+                tracker_notice = self._bt_imports.manualSaveNotice(changes["globalTrackers"])
+                route_changed |= any(trackers[key] != self._bt_imports.globalSettings[key] for key in ("source_url", "fetch_route", "url_enabled"))
             self._settings_service.save_model(model, extensions=extensions)
-            self._bt_imports.stateChanged.emit()
+            self._bt_imports.settingsSaved(tracker_notice, route_changed)
             self._settings_model = self._settings_service.load_model()
             self._bt_engine.set_global_limits(self._settings_model.limit_for("bt"), self._settings_model.limit_for("bt", "upload"))
             self._file_engine.set_global_limit(self._settings_model.limit_for("file"))
@@ -3264,6 +3343,8 @@ class AppBackend(QObject):
             self._record_service.invalidate()
             self.refreshPlaylistRecords()
             self._status_message = "设置已保存；BT / 普通下载整体限速将经引擎确认生效，未运行时下次启动生效；视频每任务默认限速在下次启动 / 恢复生效"
+            if tracker_notice:
+                self._status_message = "设置已保存；" + tracker_notice
             self.toastRequested.emit(self._status_message, "info")
             self.runDiagnostics()
             self.stateChanged.emit()

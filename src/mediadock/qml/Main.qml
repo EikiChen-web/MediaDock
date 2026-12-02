@@ -323,6 +323,7 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     TextField { id: pathField; objectName: "mainDownloadDirectoryField"; Layout.fillWidth: true; implicitHeight: 38; text: backend.currentDownloadDirectory; color: theme.text; selectByMouse: true; onTextChanged: backend.setCurrentDownloadDirectory(text) }
                                     PrimaryButton { theme: window.appTheme; compact: true; text: "浏览"; onClicked: { var chosen = backend.chooseDownloadDirectory(pathField.text); if (chosen) pathField.text = chosen } }
+                                    DownloadDirectoryMenu { theme: window.appTheme; backend: window.backend; kind: "video"; defaultDirectory: backend.downloadDirectory; onSelected: path => pathField.text = path }
                                     PrimaryButton { theme: window.appTheme; compact: true; text: "打开"; onClicked: backend.openDirectory(pathField.text) }
                                 }
                                 CheckBox { id: forceDirect; text: "本次强制直连"; visible: false }

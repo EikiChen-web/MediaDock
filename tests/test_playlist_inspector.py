@@ -269,6 +269,7 @@ def test_batch_selection_creates_independent_single_tasks_with_context(
     assert all(task["kind"] == TaskKind.SINGLE.value for task in tasks)
     assert all("list=" not in task["url"] and "index=" not in task["url"] for task in tasks)
     assert all(task["output_path"] == str(tmp_path / "当前目录") for task in tasks)
+    assert backend._settings_service.load_model(reload=True).transfers["video"]["last_download_directory"] == str(tmp_path / "当前目录")
     assert all(task["quality"] == "1080p" and task["container"] == "mp4" for task in tasks)
     assert all(task["raw_options"]["playlist_context"]["playlist_id"] == "PL123" for task in tasks)
     assert all(task["raw_options"]["download_scope"] == "current_video" for task in tasks)

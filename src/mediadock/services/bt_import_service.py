@@ -13,11 +13,11 @@ from uuid import uuid4
 from PySide6.QtCore import QObject, Property, Signal, Slot, Qt, QTimer
 
 from mediadock.core.bt_transfer import MAX_METADATA, no_reparse
-from mediadock.core.bt_trackers import MAX_TRACKERS, available, configuration, edit, parse_list, safe_label
+from mediadock.core.bt_trackers import MAX_TRACKERS, available, configuration, edit, normalize_url, parse_list, safe_label
 from mediadock.core.bt_preview_input import local_torrent, valid_magnet
-from mediadock.services.bt_import_fetch import fetch, checked_url
+from mediadock.services.bt_import_fetch import fetch, checked_url, tracker_proxy_endpoint
 
-GLOBAL_DEFAULTS = {"version": 0, "manual_enabled": False, "manual_text": "", "url_enabled": False, "source_url": ""}
+GLOBAL_DEFAULTS = {"version": 0, "manual_enabled": False, "manual_text": "", "url_enabled": False, "source_url": "", "fetch_route": "bt"}
 
 
 class RequestCancel:
@@ -62,6 +62,7 @@ class BtImportService(QObject):
         self.cancel = Event()
         self.items = []
         self._source_preview = None
+        self._preview_url = ""
         self._message = "导入使用当前明确选择的 BT 网络 profile"
         self.pending = {}
         self.preview_id = None
@@ -73,6 +74,7 @@ class BtImportService(QObject):
         self.source_cancel = {}
         self.source_requests = {}
         self.cache_requests = set()
+        self.latest_source_key = None
         self.auto_select_generation = None
         self.input_text = ""
         self.input_error = ""
@@ -117,7 +119,7 @@ class BtImportService(QObject):
     def sourcePreview(self):
         value = self._source_preview
         return {**{key: value[key] for key in ("valid", "duplicate", "invalid", "unavailable")},
-                "labels": [safe_label(url) for url in value.get("urls", [])],
+                "source_url": self._preview_url, "labels": [safe_label(url) for url in value.get("urls", [])],
                 "etag_cached": bool(value.get("etag")), "fetched_at": value.get("fetched_at", 0)} if value else {}
 
     @Property(str, notify=stateChanged)
@@ -221,15 +223,16 @@ class BtImportService(QObject):
         self.cancelBatch()
         self.engine.cancelPreview()
 
-    def _submit(self, kind, identity, source, profile, cancel, generation, cache=None):
+    def _submit(self, kind, identity, source, profile, cancel, generation, cache=None, route=None, *, background=False):
         if len(self.pending) >= 32:
             raise ValueError("导入请求额度已满，请等待旧请求停止")
         key = uuid4().hex
         def work():
             result, error = None, ""
             try:
+                options = {"tracker_proxy": route[1]} if route and route[0] == "http_proxy" else {}
                 result = fetch(source, profile, RequestCancel(cancel, self.lifetime), limit=MAX_METADATA if kind == "torrent" else 1024**2,
-                               etag=(cache or {}).get("etag", ""), modified=(cache or {}).get("modified", ""))
+                               etag=(cache or {}).get("etag", ""), modified=(cache or {}).get("modified", ""), **options)
                 if kind == "torrent":
                     if not result.body.startswith(b"d"):
                         raise ValueError("不是有效种子文件")
@@ -246,15 +249,17 @@ class BtImportService(QObject):
                     parsed = parse_list(result.body.decode("utf-8-sig", "strict"), profile)
                     result = {**parsed, "etag": result.etag, "modified": result.modified,
                               "digest": result.digest, "fetched_at": time.time()}
-                    if not parsed["valid"] or parsed["invalid"]:
-                        error = "不是有效 Tracker 列表；保留最近缓存"
+                    if not parsed["valid"]:
+                        error = "Tracker 列表没有有效地址；保留最近缓存"
+            except UnicodeDecodeError:
+                error, result = "Tracker 列表不是有效 UTF-8；保留最近缓存", None
             except Exception as failure:
                 # Known policy messages carry no input URL. Native/parser/network
                 # exception strings must never enter owner-thread UI diagnostics.
                 error = str(failure) if type(failure) is ValueError or failure.__class__.__name__ in {"ImportFailure", "BtInputError"} else "导入失败；原缓存保留"
                 result = None
             packet = {"key": key, "kind": kind, "id": identity, "source": source, "generation": generation,
-                      "profile": profile, "value": result, "error": error, "cancelled": cancel.is_set()}
+                      "profile": profile, "route": route, "value": result, "error": error, "cancelled": cancel.is_set()}
             if not self.lifetime.is_set():
                 try:
                     self.resultReady.emit(packet)
@@ -267,6 +272,8 @@ class BtImportService(QObject):
         self.pending[key] = future
         if kind == "source":
             self.source_requests[identity] = (key, cancel)
+            if not background:
+                self.latest_source_key = key
 
     @Slot(str, bool, result=bool)
     def importText(self, text, explicit_urls=False):
@@ -349,29 +356,45 @@ class BtImportService(QObject):
 
     @Slot(str, result=bool)
     def fetchSource(self, url):
+        return self._fetch_source(url, self.globalSettings["fetch_route"])
+
+    def _source_route(self, selection):
+        if selection not in {"bt", "http_proxy"}:
+            raise ValueError("未知的列表获取方式")
+        proxy = self.settings.get("network.proxy_url", "") if selection == "http_proxy" else None
+        if selection == "http_proxy":
+            tracker_proxy_endpoint(proxy)
+        saved = self.globalSettings
+        return selection, proxy, saved["fetch_route"], saved["source_url"], saved["url_enabled"]
+
+    def _fetch_source(self, url, selection, *, background=False):
         if self.closed or self.engine.blocked() or self.engine.switching:
             return False
 
         try:
-            checked_url(url, self.engine.networkProfile)
+            route = self._source_route(selection)
+            checked_url(url, self.engine.networkProfile, tracker_proxy=selection == "http_proxy")
             source = next((item for item in self.sources_data if item["url"] == url), None)
             identity = source["id"] if source else uuid4().hex
-            if identity in self.source_cancel:
+            if identity in self.source_cancel and not self.source_cancel[identity].is_set():
                 return False
             if len(self.pending) >= 32:
                 raise ValueError("导入请求额度已满")
             cancel = Event()
             self.source_cancel[identity] = cancel
-            self._submit("source", identity, url, self.engine.networkProfile, cancel, self.generation, source)
+            self._submit("source", identity, url, self.engine.networkProfile, cancel, self.generation, source, route,
+                         background=background)
             self.last_source_request = (identity, url)
             if source:
                 source["last_attempt_at"] = time.time()
                 self.settings.set("tracker_sources", self.sources_data, save=True)
-            self._source_preview = None
+            if not background:
+                self._source_preview = None
             self.stateChanged.emit()
             return True
         except ValueError as error:
-            self._message = str(error)
+            if not background:
+                self._message = str(error)
             self.stateChanged.emit()
             return False
 
@@ -381,14 +404,19 @@ class BtImportService(QObject):
         return self.fetchSource(source["url"]) if source else False
 
     @Slot(str, result=bool)
-    def fetchGlobalSource(self, url):
+    @Slot(str, str, result=bool)
+    def fetchGlobalSource(self, url, route=None):
+        return self._fetch_global_source(url, self.globalSettings["fetch_route"] if route is None else route)
+
+    def _fetch_global_source(self, url, route, *, background=False):
         url = url.strip()
         if not any(item["url"] == url for item in self.sources_data) and len(self.sources_data) >= 10:
-            self._message = "最多保存 10 个 Tracker 来源；请先移除不再使用的来源"
+            if not background:
+                self._message = "最多保存 10 个 Tracker 来源；请先移除不再使用的来源"
             self.stateChanged.emit()
             return False
         previous = set(self.pending)
-        if not self.fetchSource(url):
+        if not self._fetch_source(url, route, background=background):
             return False
         self.cache_requests.update(set(self.pending) - previous)
         identity, _ = self.last_source_request
@@ -408,7 +436,18 @@ class BtImportService(QObject):
     def manualCounts(self, text):
         try:
             parsed = parse_list(text, self.engine.networkProfile)
-            return {key: parsed[key] for key in ("valid", "duplicate", "invalid", "unavailable")}
+            reasons = []
+            if parsed["invalid"]:
+                for number, line in enumerate(text.splitlines(), 1):
+                    line = line.strip()
+                    if not line or line.startswith(("#", ";")):
+                        continue
+                    try:
+                        normalize_url(line)
+                    except ValueError as failure:
+                        reasons.append(f"第 {number} 行 · {failure}")
+            return {**{key: parsed[key] for key in ("valid", "duplicate", "invalid", "unavailable")},
+                    "diagnostics": "\n".join(reasons), "clean_text": "\n".join(parsed["urls"])}
         except ValueError as error:
             return {"valid": 0, "duplicate": 0, "invalid": 1, "unavailable": 0, "error": str(error)}
 
@@ -418,10 +457,13 @@ class BtImportService(QObject):
         if any(not isinstance(draft.get(key), str) for key in ("manual_text", "source_url")):
             raise ValueError("全局 Tracker 输入无效")
         value = {key: draft[key] for key in ("manual_enabled", "manual_text", "url_enabled", "source_url")}
+        value["fetch_route"] = draft.get("fetch_route", self.globalSettings["fetch_route"])
+        if value["fetch_route"] not in ("bt", "http_proxy"):
+            raise ValueError("未知的列表获取方式")
         value["source_url"] = value["source_url"].strip()
-        parsed = parse_list(value["manual_text"], self.engine.networkProfile)
-        if value["manual_enabled"] and (parsed["invalid"] or not parsed["valid"]):
-            raise ValueError("启用全局手动 Tracker 需要有效列表；请移除无效条目")
+        stats = self.manualCounts(value["manual_text"])
+        value["manual_text"] = stats.get("clean_text", "")
+        value["manual_enabled"] = value["manual_enabled"] and bool(stats["valid"])
         if value["source_url"]:
             # Syntax/transport validation only. Opening or saving never fetches.
             from mediadock.core.bt_network import new_profile
@@ -436,6 +478,24 @@ class BtImportService(QObject):
         value["version"] = int(prior["version"]) + int(any(prior[key] != value[key] for key in value))
         return value
 
+    def manualSaveNotice(self, draft):
+        stats = self.manualCounts(draft["manual_text"])
+        if stats.get("error"):
+            return "手动 Tracker 来源未启用，输入未保存：" + stats["error"]
+        notes = []
+        if draft["manual_enabled"] and not stats["valid"]:
+            notes.append("手动 Tracker 来源未启用：没有有效地址")
+        if stats["invalid"] or stats["duplicate"]:
+            notes.append(f"已忽略 {stats['invalid']} 个无效条目、合并 {stats['duplicate']} 个重复条目")
+        return "；".join(notes)
+
+    def settingsSaved(self, notice, route_changed):
+        if route_changed:
+            self.cancelSources()
+        if notice:
+            self._message = notice
+        self.stateChanged.emit()
+
     @Slot(str, result="QVariantMap")
     def globalSourceStatus(self, url):
         source = next((item for item in self.sources_data if item["url"] == url.strip()), None)
@@ -448,12 +508,13 @@ class BtImportService(QObject):
             valid = False
             parsed = {}
         return {"cache_valid": valid, "fetched_at": source.get("fetched_at", 0), "digest": source.get("digest", ""),
-                "valid": parsed.get("valid", 0), "duplicate": source.get("duplicate", 0), "unavailable": parsed.get("unavailable", 0),
+                "valid": parsed.get("valid", 0), "duplicate": source.get("duplicate", 0), "invalid": source.get("invalid", 0),
+                "unavailable": parsed.get("unavailable", 0),
                 "message": "优先使用最近有效缓存；自动刷新间隔至少 24 小时" if valid else "无有效缓存；本次未附加 URL 来源"}
 
     @Slot(result=bool)
     def saveSource(self):
-        if not self._source_preview or not self._source_preview["valid"] or self._source_preview["invalid"]:
+        if not self._source_preview or not self._source_preview["valid"]:
             return False
         identity, url = self._pending_source
         prior = next((item for item in self.sources_data if item["id"] == identity), None)
@@ -483,6 +544,8 @@ class BtImportService(QObject):
         cancel = self.source_cancel.pop(identity, None)
         if cancel:
             cancel.set()
+        if getattr(self, "_pending_source", (None,))[0] == identity:
+            self._source_preview = None
         self.sources_data = [item for item in self.sources_data if item["id"] != identity]
         self.settings.set("tracker_sources", self.sources_data, save=True)
         self.stateChanged.emit()
@@ -498,7 +561,7 @@ class BtImportService(QObject):
     def _apply_source_to(self, identities, source):
         if self.closed or self.engine.blocked() or self.engine.switching:
             return False
-        if not source or not source.get("urls") or not source.get("valid", 0) or source.get("invalid", 0):
+        if not source or not source.get("urls") or not source.get("valid", 0):
             self._message = "此来源无有效缓存；本任务未添加 Tracker，请先获取有效列表"
             self.stateChanged.emit()
             return False
@@ -509,7 +572,10 @@ class BtImportService(QObject):
                 if not task or "bt" not in task["raw_options"] or task["raw_options"]["bt"].get("private") is not False:
                     raise ValueError("Tracker 列表只能应用到已确认 public BT 任务")
                 bt = deepcopy(task["raw_options"]["bt"])
-                bt["trackers"] = edit(bt, "add", text="\n".join(source["urls"]), source="imported")
+                urls = [url for url in source["urls"] if available(url, bt["profile"])]
+                if not urls:
+                    raise ValueError("此来源在所选任务的网络模式下没有可用 Tracker")
+                bt["trackers"] = edit(bt, "add", text="\n".join(urls), source="imported")
                 prepared.append((identity, bt))
             for identity, bt in prepared:
                 self.engine.queue.update_bt(identity, bt)
@@ -583,6 +649,10 @@ class BtImportService(QObject):
             self.source_cancel.pop(packet["id"], None)
             self.source_requests.pop(packet["id"], None)
             packet["cancelled"] = packet["cancelled"] or request[1].is_set()
+            try:
+                packet["cancelled"] |= packet["route"] != self._source_route(packet["route"][0])
+            except ValueError:
+                packet["cancelled"] = True
         valid = not self.closed and not packet["cancelled"] and packet["generation"] == self.generation and packet["profile"] == self.engine.networkProfile
         if not valid:
             if packet["kind"] == "torrent" and packet["value"]:
@@ -597,6 +667,16 @@ class BtImportService(QObject):
                     item.update(packet["value"])
                 self._next_metadata()
         else:
+            foreground = packet["key"] == self.latest_source_key
+            if not foreground:
+                # Concurrent refreshes may update their own saved record, never another preview.
+                source = next((item for item in self.sources_data if item["id"] == packet["id"] and item["url"] == packet["source"]), None)
+                if source and not packet["error"]:
+                    source.update(deepcopy(packet["value"]))
+                    self.settings.set("tracker_sources", self.sources_data, save=True)
+                self.stateChanged.emit()
+                return
+            self._preview_url = packet["source"]
             if packet["error"]:
                 self._source_preview = packet["value"]
                 self._message = packet["error"]
@@ -636,20 +716,21 @@ class BtImportService(QObject):
         if self.closed or self.engine.blocked() or self.engine.switching:
             return
         self._next_metadata()
+        settings = self.globalSettings
         for source in self.sources_data:
             if source.get("auto") and time.time() - max(source.get("fetched_at", 0), source.get("last_attempt_at", 0)) >= 86400:
-                self.fetchSource(source["url"])
-        settings = self.globalSettings
+                self._fetch_source(source["url"], settings["fetch_route"], background=True)
         if settings["url_enabled"] and settings["source_url"]:
             source = next((item for item in self.sources_data if item["url"] == settings["source_url"]), None)
             if source is None or time.time() - max(source.get("fetched_at", 0), source.get("last_attempt_at", 0)) >= 86400:
-                self.fetchGlobalSource(settings["source_url"])
+                self._fetch_global_source(settings["source_url"], settings["fetch_route"], background=True)
 
     @Slot()
     def cancelSources(self):
         for cancel in self.source_cancel.values():
             cancel.set()
         self._source_preview = None
+        self.latest_source_key = None
         self.stateChanged.emit()
 
     def begin_close(self):

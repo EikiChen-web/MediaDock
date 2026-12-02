@@ -96,6 +96,7 @@ Item {
                 Layout.fillWidth: true
                 TextField { id: directory; objectName: "btDirectory"; Accessible.name: "BT 保存目录"; Layout.fillWidth: true; implicitHeight: 32; placeholderText: "本次保存目录"; selectByMouse: true; onTextEdited: root.directoryEdited = true }
                 PrimaryButton { objectName: "btBrowseDirectory"; theme: root.theme; compact: true; text: "浏览"; onClicked: { var path = root.backend.chooseDownloadDirectory(directory.text); if (path) { root.directoryEdited = true; directory.text = path } } }
+                DownloadDirectoryMenu { theme: root.theme; backend: root.backend; kind: "bt"; defaultDirectory: backend.btDownloadDirectory; onSelected: path => { root.directoryEdited = true; directory.text = path } }
             }
             RowLayout {
                 PrimaryButton { objectName: "btEnqueue"; theme: root.theme; compact: true; text: "仅加入队列"; enabled: root.controller.ready; onClicked: root.submit(false) }

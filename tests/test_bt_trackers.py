@@ -164,7 +164,7 @@ def test_unknown_udp_magnet_http_supplement_participates_before_socks_policy_rej
             "metadata_key": key, "trackers": [{"url": r["url"], "tier": r["tier"]} for r in config["original"]],
             "tracker_config": config, "files": [{"index": 0, "path": "owned.bin", "size": 1, "pad": False, "symlink": False}]}
     info = SimpleNamespace(trackers=lambda: [SimpleNamespace(url=r["url"], tier=r["tier"]) for r in config["original"]], priv=lambda: False,
-                           nodes=lambda: [])
+                           nodes=lambda: [], web_seeds=lambda: [])
     host.load_info = lambda _: info; host.describe = lambda _, source_trackers=None: {**meta, **({"trackers": source_trackers} if source_trackers is not None else {})}
     host.identity = lambda _: meta["hashes"]
     host.resume_path = lambda _: tmp_path / "missing.resume"
@@ -206,7 +206,9 @@ def test_private_metadata_alert_converges_without_another_status_request(tmp_pat
     host.load_info = lambda _: info
     host.describe = lambda _, source_trackers=None: {"private": True, "trackers": [{"url": row["url"], "tier": row["tier"]} for row in config["original"]],
                                "hashes": {"v1": "a"*40}, "files": []}
-    entry = {"handle": handle, "preview": True, "tracker_config": config, "original_blob": b"owned-torrent",
+    from test_bt_metainfo_rc5 import encode
+    blob = encode({b"info": {b"name": b"owned", b"private": 1, b"length": 1, b"piece length": 16384, b"pieces": b"x" * 20}})
+    entry = {"handle": handle, "preview": True, "tracker_config": config, "original_blob": blob,
              "discovery_started": time.monotonic(), "discovery": {}, "peers": []}
     host.entries = {"preview": entry}
     host.poll()
