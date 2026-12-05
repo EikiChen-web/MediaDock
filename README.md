@@ -112,5 +112,5 @@ src/mediadock 包含 core、models、services、sites、ui、QML 和资源；tes
 [LICENSE-AUDIT](packaging/rc8-bottest/LICENSE-AUDIT.md) 中尚未证实的 corresponding
 source/relinking/notice 义务继续为 UNPROVEN。源码协作不授权公开二进制分发。
 
-历史截图 [docs/interface.png](docs/interface.png) 保留原字节，展示旧版空队列界面及
-本地目录路径；它不是当前 RC8 UI 的验收截图，其上传披露例外仍待所有者批准。
+历史截图 [docs/interface.png](docs/interface.png) 展示旧版空队列界面，路径已改为通用示例；
+它不是当前 RC8 UI 的验收截图。

@@ -258,7 +258,7 @@ def test_after_move_info_contains_final_path() -> None:
     payload = {
         "id": "abc123",
         "title": "测试标题",
-        "filepath": r"G:\YouTube\作者\测试标题 [abc123].mkv",
+        "filepath": r"C:\Users\Alex\Downloads\作者\测试标题 [abc123].mkv",
         "resolution": "3840x2160",
         "vcodec": "vp9",
         "ext": "mkv",

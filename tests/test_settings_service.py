@@ -3,14 +3,14 @@ from __future__ import annotations
 import json
 
 from mediadock.models.enums import ContainerFormat, CookieMode, ProxyMode, QualityPreset, SiteType
-from mediadock.models.settings import AppSettings
+from mediadock.models.settings import AppSettings, default_download_directory
 from mediadock.services.settings_service import DEFAULT_SETTINGS, SettingsService
 
 
 def test_defaults_match_first_run_requirements(tmp_path) -> None:
     service = SettingsService(tmp_path / "settings.json")
 
-    assert service.get("download_directory") == r"G:\YouTube"
+    assert service.get("download_directory") == default_download_directory()
     assert service.get("network.proxy_url") == "http://127.0.0.1:7897"
     assert service.get("cookie_mode") == "firefox"
     assert service.get("default_quality") == "original"

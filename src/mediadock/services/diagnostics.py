@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 
 from mediadock.core.network_checker import NetworkChecker, is_loopback_host
 from mediadock.core.tool_resolver import ResolvedTool, ToolResolver
+from mediadock.models.settings import default_download_directory
 
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -191,7 +192,7 @@ class SystemDiagnostics(QObject):
         if tools["aria2"]["available"] and tools["aria2"]["version"] != "aria2 version 1.37.0":
             tools["aria2"].update(available=False, hint="需要 aria2 1.37.0")
         proxy_ok = cls._proxy_available(settings.get("proxyUrl", "http://127.0.0.1:7897"))
-        default_dir = settings.get("downloadDirectory", r"G:\YouTube")
+        default_dir = settings.get("downloadDirectory", default_download_directory())
         writable, disk_free = cls._directory_status(default_dir)
         directories: dict[str, dict[str, Any]] = {}
         for workspace, keys in (

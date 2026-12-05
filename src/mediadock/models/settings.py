@@ -30,6 +30,12 @@ def _default_data_directory() -> str:
     return str(Path.home() / "AppData" / "Local" / "MediaDock")
 
 
+def default_download_directory() -> str:
+    """Return a generic first-run download folder (the user's Downloads directory)."""
+
+    return str(Path.home() / "Downloads")
+
+
 def _enum_value(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(key): _enum_value(item) for key, item in value.items()}
@@ -60,7 +66,7 @@ def _coerce_optional_enum(enum_type: type, value: Any) -> Any:
 
 @dataclass
 class GeneralSettings:
-    download_directory: str = r"G:\YouTube"
+    download_directory: str = field(default_factory=default_download_directory)
     quality: QualityPreset = QualityPreset.ORIGINAL
     container: ContainerFormat = ContainerFormat.MKV
     theme: Theme = Theme.DARK

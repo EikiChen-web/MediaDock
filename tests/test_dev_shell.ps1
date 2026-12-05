@@ -109,7 +109,7 @@ try {
     }.GetNewClosure()
 
     # A WindowsApps alias after the project executable must be ignored.
-    $WindowsAppsPython = "C:\Users\EikiChen\AppData\Local\Microsoft\WindowsApps\python.exe"
+    $WindowsAppsPython = "C:\Users\Alex\AppData\Local\Microsoft\WindowsApps\python.exe"
     $AliasSecondResolver = {
         param([string]$Name)
         [pscustomobject]@{
